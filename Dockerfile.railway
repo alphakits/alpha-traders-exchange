@@ -13,6 +13,9 @@ RUN if [ ! -f railway.json ]; then cp scripts/build-fixtures/railway-worker-conf
     if [ ! -f railway.web.json ]; then cp scripts/build-fixtures/railway-web-config.json railway.web.json; fi
 RUN npm ci --include=dev
 
+# Verify bounded live market data, reconnect behavior, and the compact room shell.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/crypto-market-data.test.ts src/lib/crypto-market-snapshot.test.ts src/lib/crypto-market-client.test.ts src/app/api/market/prices/route.test.ts src/components/layout/focused-trade-shell.test.tsx
+
 # Require integrated counter-offer UI and engine regressions before promotion.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 --no-file-parallelism src/components/sections/trade-room/trade-terms-panel.test.tsx src/components/sections/usdt-exchange/seller-trade-request-card.test.tsx src/lib/trade-financials.test.ts src/lib/trade-terms-quote.test.ts src/lib/price-offer.test.ts src/__tests__/price-offer-lifecycle.test.ts src/__tests__/trade-room-actions.test.ts src/__tests__/face-to-face-trade-completion.test.ts src/lib/smart-trade-guidance.test.ts src/components/sections/usdt-exchange/counter-offer-visibility.test.tsx
 

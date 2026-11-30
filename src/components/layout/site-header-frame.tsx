@@ -7,6 +7,8 @@ import { Link, usePathname } from "@/i18n/navigation";
 import type { AppLocale } from "@/i18n/routing";
 import { BRAND_NAME } from "@/lib/brand";
 import { isFocusedTradeRoomPath } from "@/lib/focused-trade-room-path";
+import { CryptoMarketTicker } from "./crypto-market-ticker";
+import "./crypto-market-ticker.css";
 
 export function SiteHeaderFrame({
   locale, brand, accountControls, navigation, tradeStatus, announcement,
@@ -28,6 +30,7 @@ export function SiteHeaderFrame({
         ? "alpha-site-header sticky top-0 z-40 border-b border-white/10 bg-[#070707]/95 backdrop-blur-xl"
         : "alpha-site-header sticky top-0 z-40 border-b border-white/10 bg-gradient-to-b from-[#070707]/95 to-[#050505]/85 shadow-[0_14px_40px_rgba(0,0,0,0.35)] backdrop-blur-xl"}
     >
+      {!focused ? <CryptoMarketTicker locale={locale} /> : null}
       <div className={focused
         ? "relative mx-auto flex min-h-14 max-w-[1180px] items-center justify-between gap-2 px-3 py-1 sm:px-4"
         : "section-container relative flex min-h-16 flex-wrap items-center justify-between gap-x-1.5 gap-y-2 py-2 sm:gap-x-3"}>

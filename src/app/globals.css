@@ -32,7 +32,12 @@ body {
 
 html {
   overflow-x: clip;
-  scroll-padding-top: calc(5rem + var(--safe-area-top));
+  scroll-padding-top: calc(5rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem));
+}
+
+/* Reserve anchor clearance for the compact market row without changing room shells. */
+html:has(.alpha-site-header [data-market-ticker]) {
+  --market-ticker-offset: 2rem;
 }
 
 /* Auth pages have a separate brand row. Keep the offer visible after it scrolls away. */
@@ -57,17 +62,17 @@ header + [data-mentorship-announcement] {
 
 /* Keep anchors and keyboard focus below the additional sticky row. */
 html:has(.alpha-site-header [data-mentorship-announcement]) {
-  scroll-padding-top: calc(8rem + var(--safe-area-top));
+  scroll-padding-top: calc(8rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem));
 }
 @media (min-width: 80rem) {
   html:has(.alpha-site-header [data-mentorship-announcement]) {
-    scroll-padding-top: calc(11rem + var(--safe-area-top));
+    scroll-padding-top: calc(11rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem));
   }
 }
 
 /* Native keyboard focus must clear the sticky header and phone navigation. */
 .usdt-requests-workspace :is(a, button, input, select, textarea, summary, [tabindex]) {
-  scroll-margin-block: calc(8rem + var(--safe-area-top)) calc(7rem + var(--safe-area-bottom));
+  scroll-margin-block: calc(8rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem)) calc(7rem + var(--safe-area-bottom));
 }
 
 /* WebKit's native select surface can ignore the dark field background. Keep
@@ -92,7 +97,7 @@ html:has(.alpha-site-header [data-mentorship-announcement]) {
    clear of both sticky rows without hiding navigation overflow. */
 @media (min-width: 80rem) {
   html {
-    scroll-padding-top: calc(8rem + var(--safe-area-top));
+    scroll-padding-top: calc(8rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem));
   }
 }
 

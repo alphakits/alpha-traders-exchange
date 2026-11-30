@@ -1,0 +1,92 @@
+"use client";
+
+import Image from "next/image";
+import { Pause, Play } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { AppLocale } from "@/i18n/routing";
+import { cryptoMarketStore } from "@/lib/crypto-market-client";
+import { MARKET_ASSETS, formatMarketChange, formatMarketPrice } from "@/lib/crypto-market-data";
+
+// Speed is a distance per second: adding more currencies must not accelerate it.
+export const MARKET_TICKER_SPEED = 32;
+const JPEG_ASSETS = new Set(["HYPE", "XLM", "NEAR"]);
+
+export function CryptoMarketTicker({ locale }: { locale: AppLocale }) {
+  const { quotes, status, updatedAt } = useSyncExternalStore(
+    cryptoMarketStore.subscribe, cryptoMarketStore.getSnapshot, cryptoMarketStore.getServerSnapshot,
+  );
+  const [paused, setPaused] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const group = useRef<HTMLUListElement>(null);
+  const isAr = locale === "ar";
+  const statusLabel = status === "live"
+    ? (isAr ? "أسعار السوق مباشرة" : "Live market prices")
+    : status === "loading"
+      ? (isAr ? "جارٍ تحديث الأسعار" : "Updating prices")
+      : status === "delayed"
+        ? (isAr ? "الأسعار متأخرة — جارٍ الاتصال" : "Prices delayed — reconnecting")
+        : (isAr ? "الأسعار غير متاحة مؤقتًا" : "Prices temporarily unavailable");
+  const updatedLabel = updatedAt === null ? "" : new Date(updatedAt).toLocaleTimeString(
+    "en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" },
+  );
+  const description = `${statusLabel}. ${isAr ? "المصدر: Binance. الأسعار بـ USDT والتغير خلال 24 ساعة" : "Source: Binance. Prices in USDT; 24-hour change"}${updatedLabel ? `. ${isAr ? "آخر تحديث" : "Last update"}: ${updatedLabel}` : ""}`;
+
+  useEffect(() => {
+    const element = group.current;
+    const host = root.current;
+    if (!element || !host) return;
+    const measure = () => {
+      const width = element.getBoundingClientRect().width;
+      if (width > 0) host.style.setProperty("--market-ticker-duration", `${width / MARKET_TICKER_SPEED}s`);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const items = (duplicate = false) => MARKET_ASSETS.map((asset) => {
+    const quote = quotes[asset.symbol];
+    return (
+      <li className="alpha-market-ticker__quote" key={asset.symbol} data-symbol={duplicate ? undefined : asset.symbol}>
+        <Image src={`/images/market/${asset.ticker.toLowerCase()}.${JPEG_ASSETS.has(asset.ticker) ? "jpg" : "png"}`} alt="" width={16} height={16}
+          unoptimized className="alpha-market-ticker__coin" />
+        <span className="alpha-market-ticker__symbol" title={asset.name}>{asset.ticker}</span>
+        <span className="alpha-market-ticker__price" title={quote ? formatMarketPrice(quote.price) : undefined}>{quote ? formatMarketPrice(quote.price) : "—"}</span>
+        <span className="alpha-market-ticker__change" title={quote ? formatMarketChange(quote.changePercent) : undefined} data-direction={quote ? (quote.changePercent > 0 ? "up" : quote.changePercent < 0 ? "down" : "flat") : "flat"}>
+          {quote ? formatMarketChange(quote.changePercent) : "—"}
+        </span>
+      </li>
+    );
+  });
+
+  return (
+    <div ref={root} className="alpha-market-ticker" data-market-ticker data-paused={paused ? "true" : undefined}
+      data-status={status} role="region" aria-label={isAr ? "أسعار العملات الرقمية" : "Cryptocurrency prices"} dir="ltr">
+      <span className="alpha-market-ticker__unit" title={description}>
+        <span className="alpha-market-ticker__status" aria-hidden="true" />USDT
+      </span>
+      <div className="alpha-market-ticker__viewport" tabIndex={0}
+        aria-label={isAr ? "الأسعار بـ USDT والتغير خلال 24 ساعة. أوقف الحركة لقراءة الأسعار" : "Prices in USDT and 24-hour changes. Pause movement to read prices"}>
+        <div className="alpha-market-ticker__track">
+          <ul ref={group} className="alpha-market-ticker__group" aria-live="off">{items()}</ul>
+          <ul className="alpha-market-ticker__group" aria-hidden="true">{items(true)}</ul>
+        </div>
+      </div>
+      <button type="button" className="alpha-market-ticker__pause" onClick={() => setPaused((value) => !value)}
+        aria-pressed={paused} aria-label={paused ? (isAr ? "تشغيل شريط الأسعار" : "Resume price ticker") : (isAr ? "إيقاف حركة شريط الأسعار" : "Pause price ticker")}
+        title={`${paused ? (isAr ? "تشغيل الحركة" : "Resume movement") : (isAr ? "إيقاف الحركة" : "Pause movement")} · ${description}`}>
+        {paused ? <Play size={12} aria-hidden="true" /> : <Pause size={12} aria-hidden="true" />}
+      </button>
+      <span className="sr-only" role="status" aria-live="polite">{statusLabel}</span>
+      {status === "delayed" || status === "unavailable" ? <span className="alpha-market-ticker__notice" dir={isAr ? "rtl" : "ltr"}>
+        {status === "delayed" ? (isAr ? "متأخر" : "Delayed") : (isAr ? "غير متاح" : "Unavailable")}
+        {status === "delayed" && updatedAt !== null ? <time dateTime={new Date(updatedAt).toISOString()} dir="ltr"> · {updatedLabel}</time> : null}
+      </span> : null}
+    </div>
+  );
+}
