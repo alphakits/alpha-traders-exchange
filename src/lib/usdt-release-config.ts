@@ -1,3 +1,4 @@
+import { getDeploymentEnvironment } from "./deployment-environment";
 import { parseStagingEmailAllowlist } from "./email-preview-safety";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -36,7 +37,7 @@ export function validateUsdtReleaseConfig(env: Environment): string[] {
     for (const key of ["RESEND_API_KEY", "EMAIL_FROM"] as const) {
       if (!env[key]?.trim()) errors.push(`Buy Requests email delivery requires ${key}.`);
     }
-    if (env.VERCEL_ENV === "preview" && !parseStagingEmailAllowlist(env.ALPHA_EMAIL_STAGING_ALLOWLIST)) {
+    if (getDeploymentEnvironment(env) === "preview" && !parseStagingEmailAllowlist(env.ALPHA_EMAIL_STAGING_ALLOWLIST)) {
       errors.push("Preview email delivery requires ALPHA_EMAIL_STAGING_ALLOWLIST with exact, comma-separated approved email addresses.");
     }
   }

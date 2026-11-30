@@ -315,6 +315,14 @@ function networkRejection(request: NextRequest, verdict: Exclude<NetworkVerdict,
 export async function enforceNetworkAccess(request: NextRequest): Promise<NextResponse | null> {
   const mode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   if (mode === "off") return null;
+  // Only the production worker may reach this machine-only readiness handler.
+  // The handler authenticates the bearer and never dispatches any work.
+  if (request.method === "GET" && request.nextUrl.pathname === "/api/internal/scheduler-readiness"
+      && !request.nextUrl.search && request.headers.get("host") === "web.railway.internal:8080"
+      && process.env.RAILWAY_PROJECT_ID === "c3c9e98d-d371-40f8-91f0-63c9e7d0a262"
+      && process.env.RAILWAY_ENVIRONMENT_ID === "c8e5aa0e-4dc1-4149-9926-770e502c4f98"
+      && process.env.RAILWAY_SERVICE_ID === "e995e76b-b2fe-48ff-a7c8-a96b49cc6709") return null;
+
   const pathname = request.nextUrl.pathname.replace(/\/$/, "");
   if (Object.hasOwn(MACHINE_METHODS, pathname)
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;

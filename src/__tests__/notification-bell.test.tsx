@@ -180,18 +180,26 @@ describe("Notification bell conversation navigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
     await screen.findByRole("button", { name: "Mark as read" });
     expect(screen.getByRole("button", { name: "Mark as read" })).toBeTruthy();
+    expect(screen.getByText("Could not save this notification as read. Please try again.")).toBeTruthy();
     expect(navigation.push).not.toHaveBeenCalled();
   });
 
-  it("accepts an explicit unread change after the server confirmed the read", async () => {
+  it("accepts an explicitly newer unread change after the server confirmed the read", async () => {
     const notice = {
       id: "read-then-unread", userId: "buyer-1", category: "listing",
       title: "A listing alert", message: "A guest fixture notification.",
-      relatedListingId: "listing-public", isRead: false, createdAt: new Date().toISOString(),
+      relatedListingId: "listing-public", isRead: false, createdAt: "2026-11-28T06:00:00.000Z",
     };
-    const payload = { notifications: [notice], unreadCount: 1 };
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-      new Response(JSON.stringify(init?.method === "PATCH" ? {} : payload), { status: 200 })));
+    const readAt = "2026-11-28T06:01:00.000Z";
+    const reopened = { ...notice, updatedAt: "2026-11-28T06:02:00.000Z" };
+    let saved = false;
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        saved = true;
+        return new Response(JSON.stringify({ notification: { ...notice, isRead: true, updatedAt: readAt } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ notifications: [saved ? reopened : notice], unreadCount: 1 }), { status: 200 });
+    }));
     render(<NotificationBell locale="en" />);
     const bell = screen.getByRole("button", { name: "Notifications" });
     fireEvent.click(bell);
@@ -200,21 +208,31 @@ describe("Notification bell conversation navigation", () => {
     fireEvent.click(bell);
     await act(async () => {
       notificationStream.onNotifications?.(new MessageEvent("notifications", { data: JSON.stringify({ notifications: [], unreadCount: 0 }) }));
-      notificationStream.onNotifications?.(new MessageEvent("notifications", { data: JSON.stringify(payload) }));
+      notificationStream.onNotifications?.(new MessageEvent("notifications", { data: JSON.stringify({ notifications: [reopened], unreadCount: 1 }) }));
     });
     fireEvent.click(bell);
-    expect(screen.getByRole("button", { name: "Mark as read" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Mark as read" })).toBeTruthy();
   });
 
-  it.each(["one", "all"] as const)("accepts authoritative unread data after a confirmed %s read", async (action) => {
+  it.each(["one", "all"] as const)("accepts a newer authoritative unread revision after a confirmed %s read", async (action) => {
     const notice = {
       id: "authoritative-unread", userId: "buyer-1", category: "listing",
       title: "A listing alert", message: "A guest fixture notification.",
-      isRead: false, createdAt: new Date().toISOString(),
+      isRead: false, createdAt: "2026-11-28T06:00:00.000Z",
     };
-    const payload = { notifications: [notice], unreadCount: 1 };
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-      new Response(JSON.stringify(init?.method === "PATCH" ? {} : payload), { status: 200 }));
+    const readAt = "2026-11-28T06:01:00.000Z";
+    let saved = false;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        saved = true;
+        return new Response(JSON.stringify(action === "all"
+          ? { updatedAt: readAt, notificationIds: [notice.id] }
+          : { notification: { ...notice, isRead: true, updatedAt: readAt } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        notifications: [{ ...notice, updatedAt: saved ? "2026-11-28T06:02:00.000Z" : notice.createdAt }], unreadCount: 1,
+      }), { status: 200 });
+    });
     vi.stubGlobal("fetch", fetchMock);
     render(<NotificationBell locale="en" />);
     const bell = screen.getByRole("button", { name: "Notifications" });
@@ -224,13 +242,68 @@ describe("Notification bell conversation navigation", () => {
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
     fireEvent.click(bell);
-    // The full Notification Center subsequently marked this item unread.
-    // Reopening must trust the new server read even without an empty stream.
     fireEvent.click(bell);
     await screen.findByRole("button", { name: "Mark as read" });
     expect(screen.getByText("1 unread")).toBeTruthy();
     expect(fetchMock.mock.calls.filter(([, init]) => !init?.method)).toHaveLength(2);
     expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it.each(["one", "all"] as const)("does not revive a confirmed %s read after an empty snapshot and an old GET", async (action) => {
+    const notice = {
+      id: "durable-client-read", userId: "buyer-1", category: "listing",
+      title: "A listing alert", message: "A delayed snapshot.",
+      isRead: false, createdAt: "2026-11-28T06:00:00.000Z",
+    };
+    const payload = { notifications: [notice], unreadCount: 1 };
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(
+      JSON.stringify(init?.method === "PATCH"
+        ? action === "all" ? { updatedAt: "2026-11-28T06:01:00.000Z", notificationIds: [notice.id] }
+          : { notification: { ...notice, updatedAt: "2026-11-28T06:01:00.000Z" } }
+        : payload), { status: 200 },
+    )));
+    render(<NotificationBell locale="en" />);
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    await screen.findByRole("button", { name: "Mark as read" });
+    fireEvent.click(screen.getByRole("button", { name: action === "all" ? "Mark all as read" : "Mark as read" }));
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(bell);
+    await act(async () => {
+      notificationStream.onNotifications?.(new MessageEvent("notifications", { data: JSON.stringify({ notifications: [], unreadCount: 0 }) }));
+      notificationStream.onNotifications?.(new MessageEvent("notifications", { data: JSON.stringify(payload) }));
+    });
+    fireEvent.click(bell);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
+    expect(screen.queryByText("1 unread")).toBeNull();
+  });
+
+  it("reports a timed-out read write and allows retry without replaying it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const notice = {
+        id: "timeout-read", userId: "buyer-1", category: "listing",
+        title: "A listing alert", message: "An update.",
+        isRead: false, createdAt: "2026-11-28T06:00:00.000Z",
+      };
+      let finish!: (response: Response) => void;
+      const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => init?.method === "PATCH"
+        ? new Promise<Response>((resolve) => { finish = resolve; })
+        : Promise.resolve(new Response(JSON.stringify({ notifications: [notice], unreadCount: 1 }), { status: 200 })));
+      vi.stubGlobal("fetch", fetchMock);
+      render(<NotificationBell locale="en" />);
+      fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(screen.getByText("Could not save this notification as read. Please try again.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Mark as read" })).toBeTruthy();
+      await act(async () => { finish(new Response("{}", { status: 200 })); });
+      expect(screen.getByRole("button", { name: "Mark as read" })).toBeTruthy();
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a legacy lifecycle notice without a trade snapshot and preserves its request ID", async () => {

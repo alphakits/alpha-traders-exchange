@@ -7,7 +7,7 @@ import { appendDueDemandExpiryNotifications, changeDemand, createDemand, readDem
 import type { AlphaExchangeDb, AlphaExchangeNotification } from "@/types/alpha-exchange";
 import type { MarketSnapshot } from "@/types/market";
 
-export const DEMAND_TABLES: readonly SnapshotTableName[] = ["users", "listings", "purchase_requests", "commissions", "marketplace_enforcement_records", "usdt_demands", "notifications"];
+export const DEMAND_TABLES: readonly SnapshotTableName[] = ["users", "listings", "purchase_requests", "commissions", "audit_logs", "marketplace_enforcement_records", "usdt_demands", "notifications"];
 let localQueue: Promise<unknown> = Promise.resolve();
 export async function mutateDemands<T>(mutate: (db: AlphaExchangeDb) => T, beforeMutation?: () => Promise<void>) {
   assertDemandEnabled();

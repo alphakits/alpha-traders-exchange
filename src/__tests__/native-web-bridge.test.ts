@@ -94,3 +94,28 @@ it("parses explicit notification management actions and rejects missing user sco
     expect(parseWebToNativeBridgeMessage({ type, version: 1, locale: "ar" })).toBeNull();
   }
 });
+
+
+describe("native notification state protocol", () => {
+  const common = { version: 1, userId: "user-1", bridgeSessionId: "random-document", requestId: "random-request" };
+  const state = { type: "alpha.web.notification-state", ...common,
+    notifications: [{ id: "notification-1", revision: "2026-11-28T10:00:00.000Z", isRead: true }] };
+  it("round trips bounded state requests and owned replies with a document nonce", () => {
+    const request = { type: "alpha.native.notification-state-request", ...common, notificationIds: ["notification-1"] };
+    expect(parseNativeToWebBridgeMessage(JSON.stringify(request))).toEqual(request);
+    expect(parseWebToNativeBridgeMessage(JSON.stringify(state))).toEqual(state);
+    const session = { type: "alpha.web.session", version: 1, authenticated: true,
+      userId: common.userId, bridgeSessionId: common.bridgeSessionId, locale: "en" };
+    expect(parseWebToNativeBridgeMessage(session)).toEqual(session);
+  });
+  it("rejects missing nonces, unknown read states, invalid revisions, duplicate IDs and oversized batches", () => {
+    expect(parseWebToNativeBridgeMessage({ ...state, bridgeSessionId: undefined })).toBeNull();
+    expect(parseWebToNativeBridgeMessage({ ...state, requestId: "" })).toBeNull();
+    expect(parseWebToNativeBridgeMessage({ ...state, notifications: [{ ...state.notifications[0], isRead: "true" }] })).toBeNull();
+    expect(parseWebToNativeBridgeMessage({ ...state, notifications: [{ ...state.notifications[0], revision: "today" }] })).toBeNull();
+    expect(parseWebToNativeBridgeMessage({ ...state, notifications: [state.notifications[0], state.notifications[0]] })).toBeNull();
+    expect(parseWebToNativeBridgeMessage({ ...state, notifications: Array.from({ length: 26 }, (_, i) => ({ ...state.notifications[0], id: `n-${i}` })) })).toBeNull();
+    expect(parseNativeToWebBridgeMessage({ type: "alpha.native.notification-state-request", ...common, notificationIds: [] })).toBeNull();
+    expect(parseNativeToWebBridgeMessage({ type: "alpha.native.notification-state-request", ...common, notificationIds: Array.from({ length: 26 }, (_, i) => `n-${i}`) })).toBeNull();
+  });
+});

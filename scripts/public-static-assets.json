@@ -1,0 +1,701 @@
+{
+  "revision": "ff07c63bf74e6390343e9fd0214964cdb381200e",
+  "assets": [
+    {
+      "path": ".well-known/security.txt",
+      "bytes": 283,
+      "sha256": "265b2473a4bcfb64de7db8865373e062005a55dfd8ad8af3791eb7d50054a48f"
+    },
+    {
+      "path": "audio/mark-ict-mentorship-original.m4a",
+      "bytes": 3735255,
+      "sha256": "3161e277227d38020ec9ca6364c0c68ad118e6a82b02edbd89052a453607e51d"
+    },
+    {
+      "path": "browser-update.html",
+      "bytes": 4414,
+      "sha256": "a9c17b2e5305224b3f2ff7e88cec7e5c62242341679733814a0558376b81fbb9"
+    },
+    {
+      "path": "file.svg",
+      "bytes": 391,
+      "sha256": "2b67812c325c199a02536cdbeea0c593a72f707d323b72ee3e08dbab06753bd4"
+    },
+    {
+      "path": "files/course/academy-course-notes.html",
+      "bytes": 2015,
+      "sha256": "69eb5d2a738f83d8068dcad160334c1d5d1e95d2f71a9de21cc53750e3074577"
+    },
+    {
+      "path": "files/course/alpha-traders-full-files-examples.pptx",
+      "bytes": 4568274,
+      "sha256": "188317a8d6c3ac9086e65c95b35019e5e92a0ca4ccf447b54aa2329953b8d555"
+    },
+    {
+      "path": "files/course/pdfs/candles-foundation.pdf",
+      "bytes": 51812,
+      "sha256": "f68184680dfd77b2cc45c02392fb6306ecd04057923531b9a042d7f3b773d3a6"
+    },
+    {
+      "path": "files/course/pdfs/chart-patterns-rsi-integration.pdf",
+      "bytes": 51840,
+      "sha256": "bbb81b4c43b959adcfded7fdeb918df3258ccf124ea47750435ca0c752ddaf55"
+    },
+    {
+      "path": "files/course/pdfs/full-files-examples-workbook.pdf",
+      "bytes": 51899,
+      "sha256": "cc2dfd7d703eef7f67183339638ee063c0d0f5d8970cc5a091089d3e5d3412ee"
+    },
+    {
+      "path": "files/course/pdfs/full-strategy-time-frame-explained.pdf",
+      "bytes": 51851,
+      "sha256": "9a4b4841b666b640f4aea9119df494a9d9366ddf6b9e301cd2857c88aa675a6a"
+    },
+    {
+      "path": "files/course/pdfs/support-resistance-engine.pdf",
+      "bytes": 51841,
+      "sha256": "122dbc52bad067fdeebb028c3b862223efc8d74abb4e50eddb90f83e1407d521"
+    },
+    {
+      "path": "files/course/pdfs/trendline-precision.pdf",
+      "bytes": 51798,
+      "sha256": "b65f0e3a54e4362b6bebbc51e3357b41d08d5b51711d29721ebea2283e14b03d"
+    },
+    {
+      "path": "globe.svg",
+      "bytes": 1035,
+      "sha256": "b614b9bf183925957661ac851498fe1d8029fd43a62fbfed86f9e2624a57e7cf"
+    },
+    {
+      "path": "images/brand/alpha-ict-mentorship-social.png",
+      "bytes": 48299,
+      "sha256": "bd77d0a0fb5831fbe8b7b6345eba068e1ce353dacf1f984eab0c7611400a94ba"
+    },
+    {
+      "path": "images/brand/alpha-traders-app-icon-1024.png",
+      "bytes": 238504,
+      "sha256": "47346c7eb545dcf0372fffe7825ff6ebe82a701e6e6531f9dbc43b191a89a322"
+    },
+    {
+      "path": "images/brand/alpha-traders-app-icon-maskable-1024.png",
+      "bytes": 134968,
+      "sha256": "3251d430ad99135d7e754891bfd68358da19effceaa0f3dc99d49cb8fd6a0b3c"
+    },
+    {
+      "path": "images/brand/alpha-traders-logo-192.png",
+      "bytes": 45150,
+      "sha256": "c73f7405b922f121b49c1416fefc8550322ced9d3e46dee711adcc42203fdf82"
+    },
+    {
+      "path": "images/brand/alpha-traders-logo-512.png",
+      "bytes": 288827,
+      "sha256": "e2d02b50ee93956c92bf7473d355753a3fc36245785a094700b99c8f7811808f"
+    },
+    {
+      "path": "images/brand/alpha-traders-logo-maskable-512.png",
+      "bytes": 192639,
+      "sha256": "972592ec84b50cc8e11c4d412d1f22b4d7a081b9cd2c0f5d6f9d4d0666916403"
+    },
+    {
+      "path": "images/brand/alpha-traders-logo.png",
+      "bytes": 288827,
+      "sha256": "e2d02b50ee93956c92bf7473d355753a3fc36245785a094700b99c8f7811808f"
+    },
+    {
+      "path": "images/brand/alpha-traders-logo.webp",
+      "bytes": 57456,
+      "sha256": "bb69f864631856389ef12db64633e15a44685b800295c49d3ab3aac6f240d953"
+    },
+    {
+      "path": "images/brand/mentorship-invitation-header.webp",
+      "bytes": 59522,
+      "sha256": "46fde12cccae231e53d39de54928831cdfdb675bcc506d3a2b59837b854b7351"
+    },
+    {
+      "path": "images/community/tiktok-preview-1.png",
+      "bytes": 34375,
+      "sha256": "cff6d50e82eeaf7f576b24b308bc7914a67973a88c1e5cf4c9787f65884eb1f0"
+    },
+    {
+      "path": "images/community/tiktok-preview-2.png",
+      "bytes": 88545,
+      "sha256": "78c7d2273bd2ee56b8761eb13708175159da35706575795d8b6d08e574eaaf0e"
+    },
+    {
+      "path": "images/community/tiktok-preview-3.png",
+      "bytes": 53944,
+      "sha256": "38a06d415f28d11474299b28cdf52f12c8a968320cb4392fbec389f67b05ba8e"
+    },
+    {
+      "path": "images/course-materials/image1.jpeg",
+      "bytes": 83709,
+      "sha256": "4b1fe322450d88795db9eff48b4beea45712a97537b531b1a5e947a93036b902"
+    },
+    {
+      "path": "images/course-materials/image10.png",
+      "bytes": 68615,
+      "sha256": "4c3d2586f9d5c6908900ed9fe1414890c102c58d269d12d27e57fc56b06b0bea"
+    },
+    {
+      "path": "images/course-materials/image11.png",
+      "bytes": 27573,
+      "sha256": "8e57fd3180d42b9711af4e490fe5030042fd6dec706d0b90e32ad1cc845f65d1"
+    },
+    {
+      "path": "images/course-materials/image12.png",
+      "bytes": 80319,
+      "sha256": "64d4c89c961a91c46708254e8a1a775f61f816fad5b8147c30c9d578192b8e7c"
+    },
+    {
+      "path": "images/course-materials/image13.png",
+      "bytes": 28511,
+      "sha256": "c49bb55f33d26e32a6d099193863ddb8785a92f79eb75ac73cd153f971fcfa88"
+    },
+    {
+      "path": "images/course-materials/image14.png",
+      "bytes": 66577,
+      "sha256": "5ec0134180a5c86039913ac4ef30a5c356347faec9f19711bf08f3752f9ffbc4"
+    },
+    {
+      "path": "images/course-materials/image15.png",
+      "bytes": 28538,
+      "sha256": "52f60f3f2d0668f68edb80200f263bc61914e064c0c29f95af4daf4d22963333"
+    },
+    {
+      "path": "images/course-materials/image16.png",
+      "bytes": 21755,
+      "sha256": "a29aaf49bdf09a73d5e74ad505b6692d1e299d1e3510b6afd626f963e44673f2"
+    },
+    {
+      "path": "images/course-materials/image17.png",
+      "bytes": 26729,
+      "sha256": "2dc0365d508c19dc2e1e89e6d9a163c1733b9ede2b953d964432a93843cfbfbe"
+    },
+    {
+      "path": "images/course-materials/image18.png",
+      "bytes": 40099,
+      "sha256": "cc88a2568efa63c8d66889ced5766ab61bba041ad79ef47bf52a621f61b981df"
+    },
+    {
+      "path": "images/course-materials/image19.png",
+      "bytes": 18538,
+      "sha256": "5d6b8b23ca190e3af737e536173b9b3e15f203952db407b5be8494772d86d13b"
+    },
+    {
+      "path": "images/course-materials/image2.png",
+      "bytes": 78710,
+      "sha256": "7068dc483e36c691bad481906d03ab096a8e5fa46211689969da1b7e0854d494"
+    },
+    {
+      "path": "images/course-materials/image20.jpeg",
+      "bytes": 340720,
+      "sha256": "34075fec1fffb323d2ff49cc9a666c57d7138bbe4603bdbf4f7eb0e687a424e2"
+    },
+    {
+      "path": "images/course-materials/image21.png",
+      "bytes": 2092,
+      "sha256": "9daee920f40938da4b7e4418b652bfdb9a4aa447fd431f1ce949098bc0ac560d"
+    },
+    {
+      "path": "images/course-materials/image22.png",
+      "bytes": 31915,
+      "sha256": "d3681be34e5df259b83c8483b3e0fa34933668f0344272e39c4e7860df68726c"
+    },
+    {
+      "path": "images/course-materials/image23.png",
+      "bytes": 32645,
+      "sha256": "7ccefad34f4d88d7c79536983e2b52554b0fcb9236baa2f7b439844914bc0b90"
+    },
+    {
+      "path": "images/course-materials/image24.png",
+      "bytes": 48221,
+      "sha256": "ab4302fa7029d815751f92ba0e5d61ca651e2dbe6b60b30c04acc849460fea82"
+    },
+    {
+      "path": "images/course-materials/image25.png",
+      "bytes": 71377,
+      "sha256": "3e06e4dc2d026d921dcfd38402c12e40f00ddbcf20ae2470ec103ca3b9dce7d6"
+    },
+    {
+      "path": "images/course-materials/image26.png",
+      "bytes": 77664,
+      "sha256": "72c6d1d1ef5400d5583c637225f03a7ea013c62b9bdb2c9e2060c1b581610ac7"
+    },
+    {
+      "path": "images/course-materials/image27.png",
+      "bytes": 63204,
+      "sha256": "08b149c0429d33cf233ef7c899aa3c5a5186bfd5b80116f6a632b2ea7d5ccddb"
+    },
+    {
+      "path": "images/course-materials/image28.png",
+      "bytes": 56904,
+      "sha256": "0ca5f7e4969d577a0a2dd5f30fb0bc8031960c47801023ba4b9cba2c7e030cbf"
+    },
+    {
+      "path": "images/course-materials/image29.png",
+      "bytes": 69645,
+      "sha256": "4b709e08ec9a4fe899869e84e31407f0359d04affc6cfce59e4df249ebc42218"
+    },
+    {
+      "path": "images/course-materials/image3.png",
+      "bytes": 59653,
+      "sha256": "735afb87ddd7f08b86f90a7b09d8c15a23cd6aa9f8f8762bbe7153271c1ca992"
+    },
+    {
+      "path": "images/course-materials/image30.png",
+      "bytes": 57991,
+      "sha256": "13b73e5cfbd499cda3ac3b39b78cc920c7675b242d72bc229a7e70a90a56ba9f"
+    },
+    {
+      "path": "images/course-materials/image31.png",
+      "bytes": 69404,
+      "sha256": "f7eeb5afb4c4b28d962cf3f6e6ca8875950167a1791859f32a27644c4badf35a"
+    },
+    {
+      "path": "images/course-materials/image32.png",
+      "bytes": 97150,
+      "sha256": "6abd9f79f5c695c6a7c1efdd5318b4a58c85c32fe342bba4ff8829b53923b47d"
+    },
+    {
+      "path": "images/course-materials/image33.png",
+      "bytes": 36382,
+      "sha256": "d9beba2c6565d6c49f3d8962eafcb74cc67e7f2ed9397220e3cba4755c9a5fab"
+    },
+    {
+      "path": "images/course-materials/image34.png",
+      "bytes": 98826,
+      "sha256": "9dc7f4437999661265b4f823707d4d181a4bd196f895b70b7de667b98e4e5cf1"
+    },
+    {
+      "path": "images/course-materials/image35.png",
+      "bytes": 175895,
+      "sha256": "a4b5496ab2ba1560859745b65712e3c73049852a78a4639e212fa269beba0ca6"
+    },
+    {
+      "path": "images/course-materials/image36.png",
+      "bytes": 192033,
+      "sha256": "843e4381ba3b47b288c191a7326c11418b0487d20c870b50acdee14bf98ab935"
+    },
+    {
+      "path": "images/course-materials/image37.png",
+      "bytes": 177759,
+      "sha256": "a67bf2198432f12f8e2225716399b62b432c20e8f75788e373332078d128c0ae"
+    },
+    {
+      "path": "images/course-materials/image38.png",
+      "bytes": 195533,
+      "sha256": "c6886e61ef70e97f5716c45903a636f4f78cd1bc2b8687b2513749c11dd31245"
+    },
+    {
+      "path": "images/course-materials/image39.png",
+      "bytes": 179618,
+      "sha256": "ebdcfe101bf2d0c0dbbaf25b5790c09f26562bf01a721b6397c29a265f98136b"
+    },
+    {
+      "path": "images/course-materials/image4.png",
+      "bytes": 50421,
+      "sha256": "fc91f6e664b0cfff4d6dc4ae6e16fd5ac0687e5b0fd6ddbd529d1b0bec8f3253"
+    },
+    {
+      "path": "images/course-materials/image40.png",
+      "bytes": 82216,
+      "sha256": "0d50ee53b65c7add4b6dbbb6fcbb8bee0a66138aa670a5b1266da33b9cee1e2b"
+    },
+    {
+      "path": "images/course-materials/image41.png",
+      "bytes": 42257,
+      "sha256": "873e02c14864dcf07e3b64c784fe0fa72b59778c1558ea53a1c83f2d2d36d6bd"
+    },
+    {
+      "path": "images/course-materials/image42.png",
+      "bytes": 75909,
+      "sha256": "a75eea492657757affcb103560e63bdfb497cc1352b014078a7699c179c5f6a4"
+    },
+    {
+      "path": "images/course-materials/image43.png",
+      "bytes": 87704,
+      "sha256": "40b07a5b1f4f32fdf03a43cb19190b76746de547c19a0042a9e12b29c9a8f1a0"
+    },
+    {
+      "path": "images/course-materials/image44.png",
+      "bytes": 232714,
+      "sha256": "16c0110f1a05f34fa637c46d29d9899fd4d83419b09756e7eb5ee86d20ec243c"
+    },
+    {
+      "path": "images/course-materials/image45.png",
+      "bytes": 105335,
+      "sha256": "38c631fc4cffcc9f81a9d23e677e6e5dd9db3dfb8f390cdea2257a873ef96f3c"
+    },
+    {
+      "path": "images/course-materials/image46.png",
+      "bytes": 130320,
+      "sha256": "69b29366206646496490e27741785ad48288e62bdb4bd0df93fa35cd71171764"
+    },
+    {
+      "path": "images/course-materials/image47.png",
+      "bytes": 156038,
+      "sha256": "053cc2ba1489d2762c408834f4b1cb5036d2890c3d4ee78fbbb1107e31c7f0c0"
+    },
+    {
+      "path": "images/course-materials/image48.png",
+      "bytes": 100237,
+      "sha256": "65e69a8cce657e3082f35f08d077dc4510ddddef81135386508a8ce9bf51feb0"
+    },
+    {
+      "path": "images/course-materials/image49.png",
+      "bytes": 80419,
+      "sha256": "6a233e0453be059833fab1d1ea1b34d7b9b3acb2774d183e1e3055d5d12b0705"
+    },
+    {
+      "path": "images/course-materials/image5.png",
+      "bytes": 14820,
+      "sha256": "6a9ffb977a8487d963fe8ea9439606534d06b7e6f5e7b358cf77a61614ceab2a"
+    },
+    {
+      "path": "images/course-materials/image50.png",
+      "bytes": 46581,
+      "sha256": "4182f3e01c03f2ece452cb7de202967a3c74d0017b4835abcc267c6329fe5e3a"
+    },
+    {
+      "path": "images/course-materials/image51.png",
+      "bytes": 83419,
+      "sha256": "36f0b45ea079ab039b911b8a1660cb4ec0a57dd1f65ac1cf99295d9661e70bb9"
+    },
+    {
+      "path": "images/course-materials/image52.png",
+      "bytes": 59222,
+      "sha256": "fbbf094e8eba538340dda1bfe400fdb624196530f4d9b6f309f37ec2f8fde901"
+    },
+    {
+      "path": "images/course-materials/image53.png",
+      "bytes": 93952,
+      "sha256": "9ad6011eabccd24166a236c90b0b5c7ce9e647d1bf3250ce6727e04ed6ece367"
+    },
+    {
+      "path": "images/course-materials/image6.png",
+      "bytes": 66443,
+      "sha256": "56861e152ff711565b9397eb67d1d1433b9c4d71c4d3db5c594a8c91fae89c20"
+    },
+    {
+      "path": "images/course-materials/image7.png",
+      "bytes": 54295,
+      "sha256": "557db781c417211d218924b2251b7037942aaa441b9eeb9ad619be12ad182f3a"
+    },
+    {
+      "path": "images/course-materials/image8.png",
+      "bytes": 44248,
+      "sha256": "d71337ebe2f3bd48a4657ca8d8e4bf15347e3633b8788ec630def76472999fb3"
+    },
+    {
+      "path": "images/course-materials/image9.png",
+      "bytes": 28783,
+      "sha256": "2d363c479b1c19882f7f01f686ef4e51b01432ac0f8bd239f8eaf38da0e71d0c"
+    },
+    {
+      "path": "images/course-materials/webp/image1.webp",
+      "bytes": 34642,
+      "sha256": "ef650d93e3f7b602f8b987fb74b654b0b873dba31b36bd20755ba62a299b1ca4"
+    },
+    {
+      "path": "images/course-materials/webp/image10.webp",
+      "bytes": 41260,
+      "sha256": "8341ee3cc768ef54303e8f77d3fec2235450dfa16dc617880b24c672afa03651"
+    },
+    {
+      "path": "images/course-materials/webp/image11.webp",
+      "bytes": 4948,
+      "sha256": "a6789e78845b884df1a5639c580afe0bdd64f91a1ec017cab5f7093fed9f41ac"
+    },
+    {
+      "path": "images/course-materials/webp/image12.webp",
+      "bytes": 51408,
+      "sha256": "a5e073d67d715630da019aab39b89cc43b69d0e48e4b2f813df21784142024d9"
+    },
+    {
+      "path": "images/course-materials/webp/image13.webp",
+      "bytes": 5578,
+      "sha256": "e68981b29da7f5e63b8a5bae3f3afbb772975edcbfb6e9756a04c7fa4794e427"
+    },
+    {
+      "path": "images/course-materials/webp/image14.webp",
+      "bytes": 41414,
+      "sha256": "95ba0ca09a6e46d7a57f1f448cb2ad5b1684b8fc6c3d3dfe942f746f19db0395"
+    },
+    {
+      "path": "images/course-materials/webp/image15.webp",
+      "bytes": 5128,
+      "sha256": "501e8b51b13c1cde97251cd2c86e7f99d7f743b81a0a9fedf1c3b2f815770809"
+    },
+    {
+      "path": "images/course-materials/webp/image16.webp",
+      "bytes": 20774,
+      "sha256": "0de1336c74534bf88d9852f5eee77b1f2dfa251dcb11a923d1de0b65d7ab3d0d"
+    },
+    {
+      "path": "images/course-materials/webp/image17.webp",
+      "bytes": 4436,
+      "sha256": "aabdc36c82cdf8c2db1d62ba60828b8b4b20be3a9760190e343fa15e902331d8"
+    },
+    {
+      "path": "images/course-materials/webp/image18.webp",
+      "bytes": 5872,
+      "sha256": "a1bcde90f9f7b51dcba14f502fae1945c0f5f4b5e961621290b147b3bbb70d5d"
+    },
+    {
+      "path": "images/course-materials/webp/image19.webp",
+      "bytes": 10604,
+      "sha256": "e124d369c30268bb425e37f154fa81b1641183c404c15b32765ddf8bcbafd1c4"
+    },
+    {
+      "path": "images/course-materials/webp/image2.webp",
+      "bytes": 45712,
+      "sha256": "de984733a9834a7d442e63d12332527dd830a8fa6eaec0b68df803b580db07c4"
+    },
+    {
+      "path": "images/course-materials/webp/image20.webp",
+      "bytes": 239490,
+      "sha256": "e8ed82b8ac9d6f64228067e0d9ecbe9e5d80fae2f757a47cdc010aa0094a2692"
+    },
+    {
+      "path": "images/course-materials/webp/image21.webp",
+      "bytes": 1362,
+      "sha256": "f7e229092affe6f59e88023d25138629bdf41491b9546167184cd64a90570dc4"
+    },
+    {
+      "path": "images/course-materials/webp/image22.webp",
+      "bytes": 9040,
+      "sha256": "d30d0e9f404c98b484e2db1f49ddd9b79eea32a1a612fa62f4b0913268eebb84"
+    },
+    {
+      "path": "images/course-materials/webp/image23.webp",
+      "bytes": 8610,
+      "sha256": "95de73b7b1f3deee515a6cfb273d852acda509a98bda081eac817d9724746b72"
+    },
+    {
+      "path": "images/course-materials/webp/image24.webp",
+      "bytes": 11850,
+      "sha256": "10124003ca9aad51722696b5448f0f5485549945a4b1416721c3d800f16d2beb"
+    },
+    {
+      "path": "images/course-materials/webp/image25.webp",
+      "bytes": 48932,
+      "sha256": "d91d7a15f19bf52ded39a61f956b0e51111dfcef7566013083f9558eaca86ae2"
+    },
+    {
+      "path": "images/course-materials/webp/image26.webp",
+      "bytes": 42850,
+      "sha256": "0e861dd7c40366bf0e30d6bd2c22f08c30b2c4ac83207cc01911526500ea1b21"
+    },
+    {
+      "path": "images/course-materials/webp/image27.webp",
+      "bytes": 10490,
+      "sha256": "c2757aabd1af0b1d32ffe637edc1bcb42ca85008e4d52f984a025039cff3376d"
+    },
+    {
+      "path": "images/course-materials/webp/image28.webp",
+      "bytes": 8604,
+      "sha256": "93f1e66f553bbb261153ef54b02236ba7207edb665b7f938d9c9cd2b3341a26b"
+    },
+    {
+      "path": "images/course-materials/webp/image29.webp",
+      "bytes": 39758,
+      "sha256": "cd480ddeb524af8e0c788fcffefef299f9297998d3cfaaf008f9d31253d91866"
+    },
+    {
+      "path": "images/course-materials/webp/image3.webp",
+      "bytes": 10864,
+      "sha256": "2dc86351c0c14fcc3c787b690472b6cf9a226bb786f954ad31dd7b2f9ceb3797"
+    },
+    {
+      "path": "images/course-materials/webp/image30.webp",
+      "bytes": 10614,
+      "sha256": "8a6a88766bc731012a6b942b56b345a1579b4ea4b5343b6ae307b9bbe5c841b7"
+    },
+    {
+      "path": "images/course-materials/webp/image31.webp",
+      "bytes": 37174,
+      "sha256": "e7aedbd613be83de6579598ff6da4418ffbf14e8e63064ec298d1f2ef4cb0d4f"
+    },
+    {
+      "path": "images/course-materials/webp/image32.webp",
+      "bytes": 12932,
+      "sha256": "5092c9b5b800aa4c231ced042e563440c50d47eca31212156f9711de8c2859ff"
+    },
+    {
+      "path": "images/course-materials/webp/image33.webp",
+      "bytes": 23876,
+      "sha256": "59cd4f85cec3f47f7034a9707dae5d52273f6c270215c318da8cf71dc9057832"
+    },
+    {
+      "path": "images/course-materials/webp/image34.webp",
+      "bytes": 13162,
+      "sha256": "e44b0edbc86eea73c9d06a54e8c1113e1b2d657334291917daafb04e039ae1c9"
+    },
+    {
+      "path": "images/course-materials/webp/image35.webp",
+      "bytes": 15882,
+      "sha256": "d16a7987c5236d2956d145f3a84e2615116a47986000b3ac041cc748de593de6"
+    },
+    {
+      "path": "images/course-materials/webp/image36.webp",
+      "bytes": 18070,
+      "sha256": "3daf54cd4c65c2da2398a7d477801c94229f67c380c22eee998c60a9d959e84a"
+    },
+    {
+      "path": "images/course-materials/webp/image37.webp",
+      "bytes": 14784,
+      "sha256": "21a928d007c8f0098170b8f0a170d250604047366d1ca6bc4350665e1059c301"
+    },
+    {
+      "path": "images/course-materials/webp/image38.webp",
+      "bytes": 17874,
+      "sha256": "ebe0960d6dffef5061552ad475d77b839adea580661c2a7ff747435b4cddde8b"
+    },
+    {
+      "path": "images/course-materials/webp/image39.webp",
+      "bytes": 15188,
+      "sha256": "55f77eccdee88bea02b60530d0e3dfe3d59a8985093711e0e60de0753ed97306"
+    },
+    {
+      "path": "images/course-materials/webp/image4.webp",
+      "bytes": 8944,
+      "sha256": "e3bd5f7df487a340d9e9f70f456e19b3a508cecb525616f8d49af34f8121e7ca"
+    },
+    {
+      "path": "images/course-materials/webp/image40.webp",
+      "bytes": 47198,
+      "sha256": "f36b684dcd3265198ca8772923b3bee249fdefd961e9d50797d68f49ef704a9b"
+    },
+    {
+      "path": "images/course-materials/webp/image41.webp",
+      "bytes": 15194,
+      "sha256": "89922c1cb3c7344d7b792f7a10dfcdc0621a2f823a84f7cd0fd9a610ab0eec82"
+    },
+    {
+      "path": "images/course-materials/webp/image42.webp",
+      "bytes": 47784,
+      "sha256": "26201a3d294d029f62e2954834bffccfbe9f901ebc7202b6d5cfb456d9d06a2e"
+    },
+    {
+      "path": "images/course-materials/webp/image43.webp",
+      "bytes": 43282,
+      "sha256": "4964223c6bc23b897964b2dd4cc8a6dc55b52d96d9449027057570f5fcb86e8e"
+    },
+    {
+      "path": "images/course-materials/webp/image44.webp",
+      "bytes": 15120,
+      "sha256": "5a37cb9a0aa4de3b06aa2b5011022afc96d8b9222f9cb4051a4d6fee8da032aa"
+    },
+    {
+      "path": "images/course-materials/webp/image45.webp",
+      "bytes": 58238,
+      "sha256": "c47fe5f41daaefc4e1cd5a60efd14eaf02f994deca13a6a1e83a23ede7d650ef"
+    },
+    {
+      "path": "images/course-materials/webp/image46.webp",
+      "bytes": 26350,
+      "sha256": "f39fd0face344b57daa075a2201af8759b135278ee26b0e258ed7e6cfac9d792"
+    },
+    {
+      "path": "images/course-materials/webp/image47.webp",
+      "bytes": 97594,
+      "sha256": "f8dde383a76e41021be76322df726b1e55396503994ec3b7ba618bec4003e0b3"
+    },
+    {
+      "path": "images/course-materials/webp/image48.webp",
+      "bytes": 38552,
+      "sha256": "aea2ce77a2090b7b2c2411670bb8774bddda03bf37d8af407fa264babd7a5796"
+    },
+    {
+      "path": "images/course-materials/webp/image49.webp",
+      "bytes": 51270,
+      "sha256": "be633b021cb785a2c08254ff7fa1eecf2c0cbcf228bdbfab8fcaa64a0b9c4f14"
+    },
+    {
+      "path": "images/course-materials/webp/image5.webp",
+      "bytes": 9930,
+      "sha256": "b364a96234c067249d36b29e280fe52e1cc54a1c6c28d91d64dd8670489ca4aa"
+    },
+    {
+      "path": "images/course-materials/webp/image50.webp",
+      "bytes": 33938,
+      "sha256": "29cab46beca340715c6f3f2bd0c8aa3e93dc82e1124991b7f99ed212deb2169d"
+    },
+    {
+      "path": "images/course-materials/webp/image51.webp",
+      "bytes": 51378,
+      "sha256": "c929e2cede60fd459b6b04712cb35e1d5251592ce619163cf80e209aed6d1b02"
+    },
+    {
+      "path": "images/course-materials/webp/image52.webp",
+      "bytes": 46270,
+      "sha256": "cd1a834c42773e546dea3c789be9cde1241a5c035e41b4cf5f9300d20613cfe7"
+    },
+    {
+      "path": "images/course-materials/webp/image53.webp",
+      "bytes": 48502,
+      "sha256": "a226ce4a2e2d727ee13182d17c6824f5be94435872a18c5159410b57fa7c904c"
+    },
+    {
+      "path": "images/course-materials/webp/image6.webp",
+      "bytes": 41078,
+      "sha256": "a9b25b3b10a2d0eebb740d2d30c8d34aa7474d49cb950b672b35da973022913c"
+    },
+    {
+      "path": "images/course-materials/webp/image7.webp",
+      "bytes": 8412,
+      "sha256": "77e46fe1abbe4e231674ee3b92e34ce20b9772fd0d5f5d9f9f483ab0b30e2695"
+    },
+    {
+      "path": "images/course-materials/webp/image8.webp",
+      "bytes": 24488,
+      "sha256": "5d230569fe37117c61853be06b1bbfedc9896ae9560695dc9d747d98555def02"
+    },
+    {
+      "path": "images/course-materials/webp/image9.webp",
+      "bytes": 5128,
+      "sha256": "50c3cd48435e32de74ce8d392d77702e95eaf20b8572d42de13c8da17db58c71"
+    },
+    {
+      "path": "images/hero/hero-trading-office.png",
+      "bytes": 1949727,
+      "sha256": "c81cec89f424a00dc582d8982caaccb14e44546e0d5da813bc6168b03285e54e"
+    },
+    {
+      "path": "images/hero/hero-trading-office.webp",
+      "bytes": 109624,
+      "sha256": "03c24411aa915aa507ed9b5f142c8a7e8794df9bf5cb8da33bf62bbe8d7da46a"
+    },
+    {
+      "path": "llms.txt",
+      "bytes": 5596,
+      "sha256": "5eabde1a7152dfea2337d2893854e010707fd030d28dc5bdc49a2ec42ffc9eae"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 1581,
+      "sha256": "bfd991d666ee0d560e0f72cab21073645a0580cb7feb47fa922e81d7e48bd388"
+    },
+    {
+      "path": "next.svg",
+      "bytes": 1375,
+      "sha256": "55995dfad6ecb4945a1e856ddca03c5e16aa5bf13fd21b4df6a74ae79357bcfc"
+    },
+    {
+      "path": "uploads/admin/.gitkeep",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "vercel.svg",
+      "bytes": 128,
+      "sha256": "f081337b2fee635b455b63275406a3e7f39d6a014e25ad90dab5a67e62a12ac4"
+    },
+    {
+      "path": "window.svg",
+      "bytes": 385,
+      "sha256": "644768c4aaeb4767bce293344eeb0c125fb804a94d801440424072202d85e3a1"
+    }
+  ],
+  "textLineEndings": "Git production LF; equivalent local Windows CRLF text is normalized before hash recording. Binary assets unchanged."
+}

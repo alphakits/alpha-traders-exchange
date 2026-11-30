@@ -12,6 +12,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatListingId } from "@/lib/format-id";
+import { executeOwnerDashboardAction, prepareOwnerDashboardAction, reconcileOwnerDashboardOperations, isOwnerDashboardActionInFlight } from "@/lib/owner-dashboard-action";
+import { readOwnerPendingOperations } from "@/lib/owner-pending-operation";
+import { readOwnerDashboardJson } from "@/lib/owner-dashboard-read";
 import {
   marketplacePaymentMethodLabelsForLocale,
   spokenLanguageLabelForLocale,
@@ -42,6 +45,10 @@ export function OwnerPendingListingsDashboard({ locale = "en" }: { locale?: "ar"
   const [reasonByListingId, setReasonByListingId] = useState<Record<string, string>>({});
   const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
+  const readGeneration = useRef(0);
+  const actionInFlight = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<string[]>([]);
+  const [blockedIds, setBlockedIds] = useState<string[]>([]);
 
   const pushToast = useCallback((message: string) => {
     if (toastTimeoutRef.current !== null) {
@@ -54,48 +61,98 @@ export function OwnerPendingListingsDashboard({ locale = "en" }: { locale?: "ar"
     }, 1800);
   }, [setToast]);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const updateBlockedIds = useCallback(() => {
     try {
-      const response = await fetch("/api/alpha-exchange/admin/pending-listings", { cache: "no-store" });
-      const json = (await response.json()) as Payload & { error?: string };
-      if (!response.ok) throw new Error(isArabic ? "تعذّر تحميل العروض المعلّقة." : json.error || "Failed to load pending listings.");
-      setData(json);
-    } catch (requestError) {
-      setError(isArabic ? "تعذّر تحميل العروض المعلّقة. حدّث الصفحة وحاول مجددًا." : requestError instanceof Error ? requestError.message : "Failed to load pending listings.");
-    } finally {
-      setLoading(false);
+      const ids = readOwnerPendingOperations().filter(operation => operation.command === "dashboard_action"
+        && !isOwnerDashboardActionInFlight(operation.id)
+        && /^dashboard:\/api\/alpha-exchange\/admin\/listings\/[^/]+$/.test(operation.targetId))
+        .map(operation => decodeURIComponent(operation.targetId.split("/").pop()!)).sort();
+      setBlockedIds(previous => previous.join("\0") === ids.join("\0") ? previous : ids);
+    } catch {
+      setError(t("Action recovery is unavailable. Reload this page before making another change.", "تعذّر استرجاع حالة الإجراء. أعد تحميل الصفحة قبل إجراء تغيير آخر."));
     }
-  }, [isArabic, setError]);
+  }, [setError, t]);
+
+  const fetchData = useCallback(async (silent = false) => {
+    const generation = ++readGeneration.current;
+    if (!silent) setLoading(true);
+    try {
+      const response = await readOwnerDashboardJson("/api/alpha-exchange/admin/pending-listings");
+      if (generation !== readGeneration.current) return;
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) setData({ pendingListings: [], allListings: [], purchaseRequests: [] });
+        throw new Error("read_failed");
+      }
+      const json = response.payload as Payload | null;
+      if (!json || ![json.pendingListings, json.allListings, json.purchaseRequests].every(Array.isArray)) throw new Error("invalid_response");
+      setData(json);
+      reconcileOwnerDashboardOperations({ listings: json.allListings });
+      updateBlockedIds();
+      setError(null);
+    } catch {
+      if (generation === readGeneration.current) setError(t("Could not refresh listings. Confirmed changes are saved; refreshing never repeats an action.", "تعذّر تحديث العروض. التغييرات المؤكدة محفوظة، والتحديث لا يكرر أي إجراء."));
+    } finally {
+      if (generation === readGeneration.current) setLoading(false);
+    }
+  }, [setError, t, updateBlockedIds]);
 
   useEffect(() => {
+    updateBlockedIds();
     void fetchData();
     return () => {
-      if (toastTimeoutRef.current !== null) {
-        window.clearTimeout(toastTimeoutRef.current);
-      }
+      readGeneration.current += 1;
+      if (toastTimeoutRef.current !== null) window.clearTimeout(toastTimeoutRef.current);
     };
-  }, [fetchData]);
+  }, [fetchData, updateBlockedIds]);
+
+  useEffect(() => {
+    if (!blockedIds.length) return;
+    let cancelled = false, attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      await fetchData(true);
+      if (!cancelled && ++attempts < 3) timer = setTimeout(check, 4000);
+    };
+    timer = setTimeout(check, 1000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [blockedIds, fetchData]);
 
   async function runDecision(listingId: string, action: "approve" | "reject" | "request_changes") {
+    if (actionInFlight.current.has(listingId) || blockedIds.includes(listingId)) return;
     const reason = reasonByListingId[listingId]?.trim() || "";
     if ((action === "reject" || action === "request_changes") && !reason) {
       pushToast(t("Reason is required for reject/request changes.", "السبب مطلوب عند الرفض أو طلب التعديلات."));
       return;
     }
-    const response = await fetch(`/api/alpha-exchange/admin/listings/${listingId}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, reason }),
+    actionInFlight.current.add(listingId);
+    setBusyIds([...actionInFlight.current]);
+    readGeneration.current += 1;
+    setLoading(false);
+    const request = prepareOwnerDashboardAction("/api/alpha-exchange/admin/listings/" + encodeURIComponent(listingId), {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, reason }),
     });
-    const json = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      pushToast(isArabic ? "تعذّر إكمال الإجراء. حاول مجددًا." : json.error || "Action failed.");
-      return;
+    try {
+      const result = await executeOwnerDashboardAction(request);
+      if (result.outcome === "saved") {
+        const listing = result.payload!.listing as MarketplaceListing;
+        readGeneration.current += 1;
+        setData(previous => ({ ...previous,
+          pendingListings: previous.pendingListings.filter(row => row.id !== listingId),
+          allListings: previous.allListings.map(row => row.id === listingId ? { ...row, ...listing } : row),
+        }));
+        setError(null);
+        pushToast(action === "approve" ? t("Listing approved.", "تمت الموافقة على العرض.") : action === "reject" ? t("Listing rejected.", "تم رفض العرض.") : t("Changes requested.", "تم طلب التعديلات."));
+      } else if (result.outcome === "rejected") {
+        setError(t("The action was not accepted. Check your access and try again.", "لم يُقبل الإجراء. تحقق من صلاحياتك وحاول مجددًا."));
+        void fetchData(true);
+      } else {
+        setError(t("Checking the latest listing status automatically. Your action will not be repeated.", "جارٍ التحقق تلقائيًا من حالة العرض. لن يُعاد تنفيذ الإجراء."));
+        updateBlockedIds();
+      }
+    } finally {
+      actionInFlight.current.delete(listingId);
+      setBusyIds([...actionInFlight.current]);
     }
-    pushToast(action === "approve" ? t("Listing approved.", "تمت الموافقة على العرض.") : action === "reject" ? t("Listing rejected.", "تم رفض العرض.") : t("Changes requested.", "تم طلب التعديلات."));
-    await fetchData();
   }
 
   const sellerHistory = useMemo(() => {
@@ -159,9 +216,9 @@ export function OwnerPendingListingsDashboard({ locale = "en" }: { locale?: "ar"
                       placeholder={t("Reason (required for reject/request changes)", "السبب (مطلوب للرفض أو طلب التعديلات)")}
                     />
                     <div className="flex flex-wrap gap-2">
-                      <Button type="button" size="sm" onClick={() => runDecision(listing.id, "approve")}><BadgeCheck className="h-4 w-4" />{t("Approve", "موافقة")}</Button>
-                      <Button type="button" size="sm" variant="secondary" onClick={() => runDecision(listing.id, "reject")}><AlertTriangle className="h-4 w-4" />{t("Reject", "رفض")}</Button>
-                      <Button type="button" size="sm" variant="secondary" onClick={() => runDecision(listing.id, "request_changes")}><Clock3 className="h-4 w-4" />{t("Request Changes", "طلب تعديلات")}</Button>
+                      <Button type="button" size="sm" disabled={busyIds.includes(listing.id) || blockedIds.includes(listing.id)} onClick={() => void runDecision(listing.id, "approve")}><BadgeCheck className="h-4 w-4" />{t("Approve", "موافقة")}</Button>
+                      <Button type="button" size="sm" variant="secondary" disabled={busyIds.includes(listing.id) || blockedIds.includes(listing.id)} onClick={() => void runDecision(listing.id, "reject")}><AlertTriangle className="h-4 w-4" />{t("Reject", "رفض")}</Button>
+                      <Button type="button" size="sm" variant="secondary" disabled={busyIds.includes(listing.id) || blockedIds.includes(listing.id)} onClick={() => void runDecision(listing.id, "request_changes")}><Clock3 className="h-4 w-4" />{t("Request Changes", "طلب تعديلات")}</Button>
                       <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedSellerId(listing.sellerId)}><ShieldCheck className="h-4 w-4" />{t("View Seller Profile", "عرض ملف البائع")}</Button>
                       <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedSellerId(listing.sellerId)}><History className="h-4 w-4" />{t("View Seller History", "عرض سجل البائع")}</Button>
                     </div>

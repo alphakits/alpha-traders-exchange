@@ -1,3 +1,4 @@
+import type { OwnerCommissionResolution } from "@/lib/commission-owner-resolution";
 import type { SellerMetricEvidence } from "@alpha-traders/contracts";
 import type { BankTransferProvider, WiseUsdAccount, WiseUsdAccountSnapshot } from "@/types/wise";
 import type { AdminAnnouncementAttachment } from "@/lib/admin-announcement-attachment";
@@ -680,6 +681,12 @@ export type WhatsAppNotificationEvent =
   | "trade_cancelled";
 
 export interface AlphaExchangeNotification {
+  /** Server-owned identity of a real event; retries never reset its read state. */
+  eventKey?: string;
+  /** Explicit user acknowledgement, separate from automatic incident resolution. */
+  acknowledgedAt?: string;
+  /** Hidden owner-alert acknowledgement retained after explicit deletion. */
+  deletedAt?: string;
   demandEmail?: { demandId: string; offerId?: string; revision: number; state: "pending" | "queued" | "suppressed" };
   id: string;
   userId: string;
@@ -999,9 +1006,31 @@ export interface PurchaseRequest {
   updatedAt: string;
 }
 
-export type CommissionPaymentStatus = "pending" | "paid" | "overdue";
+export type CommissionPaymentStatus = "pending" | "paid" | "overdue" | "waived";
+
+export interface OnchainCommissionRoute {
+  version: 2;
+  network: "TRC20";
+  recipient: string;
+}
+
+export interface OwnerWalletCheckoutPolicy {
+  version: 3;
+  id: "owner_wallet_usdt_v3";
+}
 
 export interface CommissionRecord {
+  ownerResolution?: OwnerCommissionResolution;
+  /** Audited owner exception for one unissued manual fee; never payment proof. */
+  ownerCommissionException?: {
+    version: 1; id: string; authorizedByUserId: string; authorizedAt: string;
+    reasonCode: "offline_platform_outage_one_time"; tradeVolumeUsdt: number;
+    sellerCommissionRate: number; buyerCommissionRate: number; buyerId: string;
+    originalCommissionAmount: number; commissionAmount: number;
+  };
+  checkoutPolicy?: OwnerWalletCheckoutPolicy;
+  /** Server-selected receiving route recorded before a new trade fee can be shown to its seller. */
+  onchainRoute?: OnchainCommissionRoute;
   /** Paid according to the named owner's attestation; never provider proof. */
   ownerSettlementAttestation?: HistoricalOwnerAttestation;
   id: string;
@@ -1037,7 +1066,7 @@ export interface CommissionRecord {
   /** Total payable to Alpha. Legacy records contain seller-only commission here. */
   commissionAmount: number;
   paymentStatus: CommissionPaymentStatus;
-  paymentProvider?: "phantom" | "crypto_wallet" | "qa_reset";
+  paymentProvider?: "phantom" | "crypto_wallet" | "qa_reset" | "owner_manual";
   paymentNetwork?: string;
   payerWalletAddress?: string;
   recipientWalletAddress?: string;
@@ -1217,6 +1246,22 @@ export type AuditAction =
   | "trade_inactivity_warning_sent"
   | "trade_bank_details_revealed"
   | "trade_dispute_resolved";
+
+/** Owner-confirmed offline volume. Recording time is not an execution timestamp. */
+export interface OwnerOfflineTradeRecognition {
+  version: 1;
+  kind: "owner_offline_trade_recognition_v1";
+  source: "owner_attestation";
+  operationId: string;
+  inputFingerprint: string;
+  recordedAt: string;
+  recordedByUserId: string;
+  sellerId: string;
+  buyerId: string;
+  usdtAmount: string;
+  commissionId: string;
+  offlineCompletionConfirmed: true;
+}
 
 export interface AuditLogEntry {
   id: string;

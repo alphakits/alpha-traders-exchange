@@ -43,20 +43,20 @@ export function brandedTradeReceiptEmail(receipt: TradeCompletionReceipt, locale
   };
 }
 
-export function renderTradeReceipt(receipt: TradeCompletionReceipt, locale: "ar" | "en") {
-  const heading = locale === "ar" ? "إيصال الصفقة" : "Trade receipt";
+export function renderTradeReceipt(receipt: TradeCompletionReceipt, locale: "ar" | "en" | "he") {
+  const heading = locale === "he" ? "קבלת העסקה" : locale === "ar" ? "إيصال الصفقة" : "Trade receipt";
   const rows = tradeReceiptDisplayRows(receipt, locale);
   const history = receipt.history.map(entry => ({ date: receiptDate(entry.at, locale), event: receiptEventLabel(entry.event, locale) }));
   const notice = receiptNotice(receipt, locale);
   return {
     text: [heading, ...rows.map(([label, value, isMoney]) => `${label}: ${isMoney ? formatMoneyNumber(value) : value}`), notice, ...history.map(({ date, event }) => `${date} — ${event}`)].join("\n"),
-    html: `<section lang="${locale}" dir="${locale === "ar" ? "rtl" : "ltr"}" style="margin:24px 0;overflow-wrap:anywhere;color:inherit">
+    html: `<section lang="${locale}" dir="${locale === "en" ? "ltr" : "rtl"}" style="margin:24px 0;overflow-wrap:anywhere;color:inherit">
       <h2>${heading}</h2><table style="width:100%;border-collapse:collapse;font-size:14px"><tbody>${rows.map(([label, value, isMoney]) => `<tr><th scope="row" style="padding:9px 4px;text-align:start;border-bottom:1px solid #888;font-weight:normal${isMoney ? `;color:${moneyColors.onLight}` : ""}">${isMoney ? escape(label) : emailDisplayHtml(label, "onLight")}</th><td dir="auto" style="padding:9px 4px;text-align:end;border-bottom:1px solid #888${isMoney ? `;color:${moneyColors.onLight}` : ""}">${escape(isMoney ? formatMoneyNumber(value) : value)}</td></tr>`).join("")}</tbody></table>
-      <p style="font-size:12px;line-height:1.6">${emailDisplayHtml(notice, "onLight")}</p><h3>${locale === "ar" ? "السجل عند الإتمام" : "History at completion"}</h3><ol style="padding-inline-start:24px">${history.map(({ date, event }) => `<li style="padding:5px 0">${escape(date)} — ${emailDisplayHtml(event, "onLight")}</li>`).join("")}</ol></section>`,
+      <p style="font-size:12px;line-height:1.6">${emailDisplayHtml(notice, "onLight")}</p><h3>${locale === "he" ? "ההיסטוריה בעת ההשלמה" : locale === "ar" ? "السجل عند الإتمام" : "History at completion"}</h3><ol style="padding-inline-start:24px">${history.map(({ date, event }) => `<li style="padding:5px 0">${escape(date)} — ${emailDisplayHtml(event, "onLight")}</li>`).join("")}</ol></section>`,
   };
 }
 
 /** Self-contained, printable UTF-8 document; no remote assets, scripts or bearer links. */
-export function tradeReceiptDocument(receipt: TradeCompletionReceipt, locale: "ar" | "en") {
-  return `<!doctype html><html lang="${locale}" dir="${locale === "ar" ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><title>Alpha Traders — ${escape(receipt.tradeReference)}</title><style>body{font-family:Arial,sans-serif;margin:24px auto;padding:0 16px;max-width:760px;line-height:1.5;color:#171717}h1{border-bottom:3px solid #b28b35;padding-bottom:12px}tr{break-inside:avoid}@media print{body{margin:0;max-width:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}h2,h3{break-after:avoid}}</style></head><body><h1>Alpha Traders</h1>${renderTradeReceipt(receipt, locale).html}<p>${locale === "ar" ? "إيصال صفقة خاص. يمكنك طباعته أو حفظه كملف PDF من قائمة جهازك." : "Private trade receipt. Use your device’s print menu to print or save as PDF."}</p></body></html>`;
+export function tradeReceiptDocument(receipt: TradeCompletionReceipt, locale: "ar" | "en" | "he") {
+  return `<!doctype html><html lang="${locale}" dir="${locale === "en" ? "ltr" : "rtl"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><title>Alpha Traders — ${escape(receipt.tradeReference)}</title><style>body{font-family:Arial,sans-serif;margin:24px auto;padding:0 16px;max-width:760px;line-height:1.5;color:#171717}h1{border-bottom:3px solid #b28b35;padding-bottom:12px}tr{break-inside:avoid}@media print{body{margin:0;max-width:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}h2,h3{break-after:avoid}}</style></head><body><h1>Alpha Traders</h1>${renderTradeReceipt(receipt, locale).html}<p>${locale === "he" ? "קבלת עסקה פרטית. אפשר להדפיס או לשמור כ־PDF דרך תפריט ההדפסה במכשיר." : locale === "ar" ? "إيصال صفقة خاص. يمكنك طباعته أو حفظه كملف PDF من قائمة جهازك." : "Private trade receipt. Use your device’s print menu to print or save as PDF."}</p></body></html>`;
 }

@@ -25,6 +25,12 @@ vi.mock("@/lib/marketplace-email-delivery", () => ({
 
 import {
   invalidateAlphaExchangeStoreCache,
+  getNotificationsForUser,
+  markNotificationReadState,
+  markAllNotificationsRead,
+  updateNotificationState,
+  deleteNotification,
+  recordAccountSecurityNotice,
   runOwnerFollowUpAlerts,
   TRADE_ACTION_REMINDER_INTERVAL_MS,
 } from "@/lib/alpha-exchange-store";
@@ -208,7 +214,7 @@ describe("owner follow-up alert lifecycle", () => {
     expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the latest owner alert visible when its payment issue changes within the dedupe window", async () => {
+  it("refreshes the existing owner alert without another push when verification status changes", async () => {
     seedCommission();
     await runOwnerFollowUpAlerts({ now: NOW });
     const alertId = currentSnapshot().notifications[0].id;
@@ -225,7 +231,8 @@ describe("owner follow-up alert lifecycle", () => {
       type: "notification.updated",
       payload: { notification: { id: alertId, state: "unread", reason: alert.reason } },
     });
-    expect(result).toEqual({ created: 1, archived: 0 });
+    expect(result).toEqual({ created: 0, archived: 0 });
+    expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
   });
 
   it("archives resolved payments without another push or any settlement mutation", async () => {
@@ -285,4 +292,125 @@ describe("owner follow-up alert lifecycle", () => {
     expect(await runOwnerFollowUpAlerts({ now: NOW })).toEqual({ created: 0, archived: 0 });
     expect(currentSnapshot().notifications.filter(n => n.state !== "archived")).toHaveLength(15);
   });
+
+  it.each(["read", "all", "archive", "delete"] as const)("keeps %s acknowledgement after retention, reload and an unchanged payment retry", async operation => {
+    seedCommission({ paymentSubmittedAt: undefined, paymentVerificationStatus: undefined });
+    await runOwnerFollowUpAlerts({ now: NOW });
+    const id = currentSnapshot().notifications[0].id;
+    if (operation === "read") await markNotificationReadState({ userId: "owner-followup", notificationId: id, isRead: true });
+    if (operation === "all") {
+      const receipt = await markAllNotificationsRead("owner-followup");
+      expect(receipt.notificationIds).toContain(id);
+      expect(Date.parse(receipt.updatedAt)).toBeGreaterThanOrEqual(NOW.getTime());
+    }
+    if (operation === "archive") await updateNotificationState({ userId: "owner-followup", notificationId: id, state: "archived" });
+    if (operation === "delete") await deleteNotification({ userId: "owner-followup", notificationId: id });
+    const retained = structuredClone(currentSnapshot().notifications);
+    currentSnapshot().notifications = [
+      ...Array.from({ length: 2500 }, (_, i) => ({
+        id: "ordinary-" + i, userId: "history-" + (i % 5), category: "system" as const,
+        title: "Ordinary update", message: "Unrelated history", state: "read" as const, isRead: true,
+        createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+      })),
+      ...retained,
+    ];
+    // Use the real shared publisher to cross the production 2400-row boundary.
+    vi.setSystemTime(new Date(NOW.getTime() + 60_000));
+    await recordAccountSecurityNotice("owner-followup", "login", "Test device");
+    expect(currentSnapshot().notifications.some(item => item.id === id)).toBe(true);
+    expect(currentSnapshot().notifications.length).toBeLessThanOrEqual(2401);
+    currentSnapshot().commissionRecords[0].paymentVerificationStatus = "failed";
+    const financialBefore = structuredClone(currentSnapshot().commissionRecords);
+    invalidateAlphaExchangeStoreCache();
+    const result = await runOwnerFollowUpAlerts();
+    expect(result.created).toBe(0);
+    expect(currentSnapshot().commissionRecords).toEqual(financialBefore);
+    const inbox = await getNotificationsForUser({ userId: "owner-followup", unreadOnly: true, includeActivity: false });
+    expect(inbox.notifications.filter(item => item.reason?.startsWith("owner_follow_up_v1:"))).toHaveLength(0);
+    if (operation === "delete") {
+      const history = await getNotificationsForUser({ userId: "owner-followup", state: "archived", includeActivity: false });
+      expect(history.notifications.some(item => item.id === id)).toBe(false);
+    }
+    const pushes = mocks.scheduleMobilePushDelivery.mock.calls.length;
+    await runOwnerFollowUpAlerts();
+    expect(mocks.scheduleMobilePushDelivery.mock.calls.length).toBe(pushes);
+  });
+
+  it("marks duplicate legacy status variants read together, without affecting another owner or submission", async () => {
+    seedCommission({ paymentSubmittedAt: undefined, paymentVerificationStatus: "failed" });
+    await runOwnerFollowUpAlerts({ now: NOW });
+    const original = currentSnapshot().notifications[0];
+    original.reason = "owner_follow_up_v1:commission:commission-followup:undefined:";
+    currentSnapshot().notifications.push({ ...original, id: "legacy-failed", reason: "owner_follow_up_v1:commission:commission-followup:failed:" });
+    currentSnapshot().notifications.push({ ...original, id: "other-recipient", userId: "admin-followup" });
+    await markNotificationReadState({ userId: "owner-followup", notificationId: "legacy-failed", isRead: true });
+    expect(currentSnapshot().notifications.filter(item => item.userId === "owner-followup").every(item => item.isRead)).toBe(true);
+    expect(currentSnapshot().notifications.find(item => item.id === "other-recipient")!.isRead).toBe(false);
+    invalidateAlphaExchangeStoreCache();
+    expect((await runOwnerFollowUpAlerts()).created).toBe(0);
+    const inbox = await getNotificationsForUser({ userId: "owner-followup", includeActivity: false });
+    expect(inbox.notifications.filter(item => item.reason?.startsWith("owner_follow_up_v1:"))).toHaveLength(1);
+    expect(inbox.unreadCount).toBe(0);
+  });
+
+  it("does not mistake a legacy automatic archive for an explicit read of its unread sibling", async () => {
+    seedCommission({ paymentSubmittedAt: undefined, paymentVerificationStatus: "failed" });
+    await runOwnerFollowUpAlerts({ now: NOW });
+    const original = currentSnapshot().notifications[0];
+    currentSnapshot().notifications.push({
+      ...original, id: "automatically-archived", reason: "owner_follow_up_v1:commission:commission-followup:undefined:",
+      state: "archived", isRead: true, archivedAt: NOW.toISOString(),
+    });
+    invalidateAlphaExchangeStoreCache();
+    await runOwnerFollowUpAlerts();
+    expect(currentSnapshot().notifications.find(item => item.id === original.id)!.isRead).toBe(false);
+    const inbox = await getNotificationsForUser({ userId: "owner-followup", includeActivity: false });
+    expect(inbox.unreadCount).toBe(1);
+    expect(inbox.notifications).toHaveLength(1);
+  });
+
+  it("allows a genuinely new payment submission after the old episode was acknowledged", async () => {
+    seedCommission({ paymentSubmittedAt: undefined, paymentVerificationStatus: undefined });
+    await runOwnerFollowUpAlerts({ now: NOW });
+    await markAllNotificationsRead("owner-followup");
+    const submittedAt = new Date(NOW.getTime() + 20 * 60_000).toISOString();
+    currentSnapshot().commissionRecords[0].paymentSubmittedAt = submittedAt;
+    currentSnapshot().commissionRecords[0].paymentSignature = "new-submission-reference";
+    currentSnapshot().commissionRecords[0].paymentVerificationStatus = "failed";
+    vi.setSystemTime(new Date(submittedAt));
+    invalidateAlphaExchangeStoreCache();
+    expect((await runOwnerFollowUpAlerts()).created).toBe(1);
+    const inbox = await getNotificationsForUser({ userId: "owner-followup", unreadOnly: true, includeActivity: false });
+    expect(inbox.notifications).toHaveLength(1);
+    expect(inbox.notifications[0].reason).toContain(":submission:" + submittedAt);
+  });
+
+  it("delivers distinct real security events even when their copy and timestamps match", async () => {
+    await recordAccountSecurityNotice("owner-followup", "login", "Same device");
+    const first = currentSnapshot().notifications[0];
+    await markNotificationReadState({ userId: "owner-followup", notificationId: first.id, isRead: true });
+    await recordAccountSecurityNotice("owner-followup", "login", "Same device");
+    const inbox = await getNotificationsForUser({ userId: "owner-followup", unreadOnly: true, includeActivity: false });
+    expect(inbox.notifications).toHaveLength(1);
+    expect(inbox.notifications[0].id).not.toBe(first.id);
+    expect(inbox.notifications[0]).not.toHaveProperty("eventKey");
+    expect(inbox.notifications[0]).not.toHaveProperty("acknowledgedAt");
+  });
+
+
+  it("reports one visible bulk unread acknowledgement for duplicate raw owner event rows", async () => {
+    seedCommission({ paymentSubmittedAt: undefined, paymentVerificationStatus: "failed" });
+    await runOwnerFollowUpAlerts({ now: NOW });
+    const original = currentSnapshot().notifications[0];
+    original.reason = "owner_follow_up_v1:commission:commission-followup:undefined:";
+    currentSnapshot().notifications.push({ ...original, id: "bulk-legacy-duplicate", reason: "owner_follow_up_v1:commission:commission-followup:failed:" });
+    invalidateAlphaExchangeStoreCache();
+    expect((await getNotificationsForUser({ userId: "owner-followup", includeActivity: false })).unreadCount).toBe(1);
+    const receipt = await markAllNotificationsRead("owner-followup");
+    expect(receipt.notificationIds.sort()).toEqual([original.id, "bulk-legacy-duplicate"].sort());
+    expect(receipt.affectedUnreadCount).toBe(1);
+    expect(receipt.visibleNotificationIds).toEqual([original.id]);
+    expect((await getNotificationsForUser({ userId: "owner-followup", includeActivity: false })).unreadCount).toBe(0);
+  });
+
 });

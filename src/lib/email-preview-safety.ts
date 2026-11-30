@@ -1,3 +1,4 @@
+import { getDeploymentEnvironment } from "@/lib/deployment-environment";
 const STAGING_SUBJECT_PREFIX = "[STAGING] ";
 const ADDRESS = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9.-]*[A-Z0-9])?\.[A-Z]{2,}$/i;
 
@@ -14,13 +15,13 @@ export function parseStagingEmailAllowlist(raw: string | undefined): string[] | 
 }
 
 export function previewEmailSubject(subject: string) {
-  return process.env.VERCEL_ENV === "preview" && !subject.startsWith(STAGING_SUBJECT_PREFIX)
+  return getDeploymentEnvironment() === "preview" && !subject.startsWith(STAGING_SUBJECT_PREFIX)
     ? STAGING_SUBJECT_PREFIX + subject : subject;
 }
 
 /** Preview sends require exact mailbox consent. Never redirect account emails. */
 export function previewEmailRecipientFailure(recipients: readonly string[]): PreviewEmailFailure | null {
-  if (process.env.VERCEL_ENV !== "preview") return null;
+  if (getDeploymentEnvironment() !== "preview") return null;
   const addresses = parseStagingEmailAllowlist(process.env.ALPHA_EMAIL_STAGING_ALLOWLIST);
   if (!addresses) {
     return { ok: false, reason: "email_preview_not_configured", retryable: true };
@@ -33,7 +34,7 @@ export function previewEmailRecipientFailure(recipients: readonly string[]): Pre
 
 /** Check the frozen provider payload too, including jobs enqueued by older builds. */
 export function previewPreparedEmailFailure(email: { recipientEmail: string; body: string }): PreviewEmailFailure | null {
-  if (process.env.VERCEL_ENV !== "preview") return null;
+  if (getDeploymentEnvironment() !== "preview") return null;
   const recipientFailure = previewEmailRecipientFailure([email.recipientEmail]);
   if (recipientFailure) return recipientFailure;
   try {

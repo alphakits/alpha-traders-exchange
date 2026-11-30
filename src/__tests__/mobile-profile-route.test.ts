@@ -72,6 +72,7 @@ const profile = {
   language: "Arabic",
   preferredLocale: "en",
   whatsappNumber: user.whatsappNumber,
+  isProfileHidden: false,
   showTradeStats: true,
   showLastActive: true,
   allowDirectMessages: true,

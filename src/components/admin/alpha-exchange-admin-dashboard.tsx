@@ -13,11 +13,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, BarChart3, CheckCircle2, Coins, FileClock, FileSearch, ListChecks, Megaphone, MessageSquareText, Search, Settings, ShieldCheck, Star, Store, TrendingUp, Trophy, Users, Users2, WalletCards, X, Zap } from "lucide-react";
 import { useAdminActionDialog } from "@/components/admin/use-admin-action-dialog";
-import { isProtectedOwnerTarget, type OwnerAccountTarget } from "@/lib/owner-account-command";
-import { readOwnerDashboardJson } from "@/lib/owner-dashboard-read";
+import { isProtectedOwnerTarget, matchesOwnerAccountCommandState, type OwnerAccountTarget, type OwnerEditableRole } from "@/lib/owner-account-command";
+import { OwnerDashboardReadError, ownerDashboardFailureFromError, ownerDashboardFailureNotice, readOwnerDashboardJson, reportOwnerDashboardReadFailure, type OwnerDashboardFailure } from "@/lib/owner-dashboard-read";
 import { publicAccountId } from "@/lib/public-account-identity";
-import { executeOwnerDashboardAction, prepareOwnerDashboardAction, type OwnerDashboardRequest } from "@/lib/owner-dashboard-action";
-import { isOwnerDashboardSnapshot } from "@/lib/owner-dashboard-snapshot";
+import { applyOwnerDashboardActionPayload, canRecoverOwnerDashboardOperation, executeOwnerDashboardAction, isOwnerDashboardActionInFlight, prepareOwnerDashboardAction, reconcileOwnerDashboardOperations, recoverOwnerDashboardOperation, type OwnerDashboardRequest } from "@/lib/owner-dashboard-action";
+import { isOwnerDashboardSnapshot, ownerDashboardSnapshotDiagnostics } from "@/lib/owner-dashboard-snapshot";
 import { executeOwnerRankBatch, planOwnerRankBatch, type OwnerRankBatchResult } from "@/lib/owner-rank-batch";
 import { beginOwnerPendingOperation, finishOwnerPendingOperation, readOwnerPendingOperations, OWNER_OPERATION_EVENT, type OwnerPendingOperation } from "@/lib/owner-pending-operation";
 import { OwnerAccountControls } from "@/components/admin/owner-account-controls";
@@ -370,7 +370,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       expired: "Expired", completed: "Completed", cancelled: "Cancelled", closed: "Closed",
       accepted: "Accepted", payment_sent: "Payment Sent", usdt_sent: "USDT Sent", declined: "Declined",
       funds_received: "Funds Received", changes_requested: "Changes Requested", pending_verification: "Pending Verification",
-      locked: "Locked", review_open: "Review Open", paid: "Paid", overdue: "Overdue",
+      locked: "Locked", review_open: "Review Open", paid: "Paid", waived: "Waived", overdue: "Overdue",
       verified: "Verified", failed: "Failed", queued: "Queued", sent: "Sent", delivered: "Delivered",
       available: "Available", away: "Away", online: "Online", vacation: "Vacation", offline: "Offline",
       buyer: "Buyer", pending_seller_approval: "Pending Seller Approval", approved_seller: "Approved Seller",
@@ -382,7 +382,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       expired: "منتهي", completed: "مكتمل", cancelled: "ملغي", closed: "مغلق",
       accepted: "مقبول", payment_sent: "تم إرسال الدفع", usdt_sent: "تم إرسال USDT", declined: "مرفوض",
       funds_received: "تم استلام الأموال", changes_requested: "مطلوب تعديلات", pending_verification: "بانتظار التحقق",
-      locked: "مقفول", review_open: "التقييم متاح", paid: "مدفوع", overdue: "متأخر",
+      locked: "مقفول", review_open: "التقييم متاح", paid: "مدفوع", waived: "معفاة", overdue: "متأخر",
       verified: "مؤكد", failed: "فشل", queued: "في قائمة الانتظار", sent: "تم الإرسال", delivered: "تم التسليم",
       available: "متاح", away: "بعيد مؤقتًا", online: "متصل", vacation: "إجازة", offline: "غير متصل",
       buyer: "مشتري", pending_seller_approval: "بائع بانتظار الموافقة", approved_seller: "بائع معتمد",
@@ -522,14 +522,21 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const feedbackCategoryLabel = useCallback((value: BetaFeedbackCategory) => feedbackCategoryLabelForLocale(value, locale), [locale]);
   const [activeSection, setActiveSection] = useState<SectionKey>("overview");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<OwnerDashboardFailure | null>(null);
+  const dashboardFailureNotice = error ? ownerDashboardFailureNotice(error, locale) : null;
   const [toast, setToast, toastFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [data, setData] = useState<AdminPayload | null>(null);
   const dashboardReadEpoch = useRef(0);
+  const dashboardReadsInFlight = useRef(0);
+  const ownerReadAccessLost = useRef(false);
+  const [dashboardReadNeedsRefresh, setDashboardReadNeedsRefresh] = useState(false);
+  const reviewModerationInFlight = useRef(false);
   const smsReadEpoch = useRef(0);
   const [smsHistoryState, setSmsHistoryState] = useState<"loading" | "ready" | "error">("loading");
   const dashboardMounted = useRef(true);
   const dashboardActionInFlight = useRef(false);
+  const dashboardActionError = useRef<string | null>(null);
+  const dashboardRecoveryCallbacks = useRef(new Map<string, (payload: Record<string, unknown>) => void>());
   const [ownerAccountTarget, setOwnerAccountTarget] = useState<OwnerAccountTarget | null>(null);
   const ownerAccountTargetRef = useRef<OwnerAccountTarget | null>(null);
   const [ownerRankBatchResult, setOwnerRankBatchResult] = useState<OwnerRankBatchResult | null>(null);
@@ -588,11 +595,17 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const [manualCommissionReason, setManualCommissionReason] = useState("");
   const [manualCommissionDueDate, setManualCommissionDueDate] = useState("");
   const [manualCommissionSubmitting, setManualCommissionSubmitting] = useState(false);
+  const manualCommissionDraft = useRef("");
+  useLayoutEffect(() => {
+    manualCommissionDraft.current = JSON.stringify([manualCommissionSellerId, manualCommissionAmount, manualCommissionReason, manualCommissionDueDate]);
+  }, [manualCommissionSellerId, manualCommissionAmount, manualCommissionReason, manualCommissionDueDate]);
   const [commissionPaidPending, setCommissionPaidPending] = useState<{
     record: CommissionRecord;
     sellerName: string;
     sourceLabel: string;
   } | null>(null);
+  const commissionPaidTargetRef = useRef<string | null>(null);
+  useLayoutEffect(() => { commissionPaidTargetRef.current = commissionPaidPending?.record.id ?? null; }, [commissionPaidPending]);
   const [commissionPaidReason, setCommissionPaidReason] = useState("");
   const [commissionPaidSaving, setCommissionPaidSaving] = useState(false);
   const [commissionPaidError, setCommissionPaidError, commissionPaidErrorFeedbackKey] = useActionFeedbackState<string | null>(null);
@@ -694,8 +707,6 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const [rankMgmtBulkRank, setRankMgmtBulkRank] = useState<SellerLevel>("bronze");
   const [rankConfirmPending, setRankConfirmPending] = useState<{ sellerId: string; sellerName: string; fromRank: SellerLevel; toRank: SellerLevel } | null>(null);
   const [rankConfirmReason, setRankConfirmReason] = useState("");
-  const [complianceWalletNetwork, setComplianceWalletNetwork] = useState<SupportedNetwork>("TRC20");
-  const [complianceWalletAddress, setComplianceWalletAddress] = useState("");
 
   useEffect(() => {
     if (!selectedSeller && !selectedRequest && !rankConfirmPending && !commissionPaidPending) return;
@@ -728,6 +739,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const sectionItemsByKey = useMemo(() => new Map(sectionItems.map((item) => [item.key, item])), []);
 
   const clearOwnerReadData = useCallback(() => {
+    ownerReadAccessLost.current = true;
+    setDashboardReadNeedsRefresh(false);
     // Ignore any earlier successful read that completes after access is lost.
     dashboardReadEpoch.current++;
     smsReadEpoch.current++;
@@ -770,6 +783,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
 
   const fetchData = useCallback(async (options: { silent?: boolean } = {}): Promise<AdminPayload | null> => {
     const epoch = ++dashboardReadEpoch.current;
+    dashboardReadsInFlight.current++;
     const current = () => dashboardMounted.current && epoch === dashboardReadEpoch.current;
     if (!options.silent) setLoading(true);
     setError(null);
@@ -784,9 +798,35 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
         router.refresh();
         return null;
       }
-      if (!response.ok || !isOwnerDashboardSnapshot(response.payload)) throw new Error(safeAdminError("load", locale));
+      if (!response.ok) throw new OwnerDashboardReadError("http", response.diagnostics);
+      if (!isOwnerDashboardSnapshot(response.payload)) {
+        reportOwnerDashboardReadFailure("invalid_shape", response.diagnostics, ownerDashboardSnapshotDiagnostics(response.payload));
+        throw new OwnerDashboardReadError("invalid_shape", response.diagnostics);
+      }
       const payload = response.payload as Omit<AdminPayload, "smsDeliveries">;
       const fresh: AdminPayload = { ...payload, smsDeliveries: [] };
+      ownerReadAccessLost.current = false;
+      setDashboardReadNeedsRefresh(false);
+      try {
+        for (const operation of readOwnerPendingOperations()) {
+          const recovered = recoverOwnerDashboardOperation(operation, fresh);
+          const complete = dashboardRecoveryCallbacks.current.get(operation.id);
+          if (recovered && complete) {
+            dashboardRecoveryCallbacks.current.delete(operation.id);
+            complete(recovered);
+          }
+        }
+        reconcileOwnerDashboardOperations(fresh);
+        for (const operation of readOwnerPendingOperations()) {
+          if (operation.command === "dashboard_action") continue;
+          const seller = fresh.approvedSellers.find(row => row.id === operation.targetId);
+          const account = fresh.users.find(row => row.id === operation.targetId);
+          const matches = operation.command === "rank"
+            ? seller && (operation.value === "automatic" ? !seller.sellerRankOverride : seller.sellerPrestigeRank === operation.value)
+            : account && matchesOwnerAccountCommandState(account, operation.command, operation.value as OwnerEditableRole | undefined);
+          if (matches) finishOwnerPendingOperation(operation.id, "clear");
+        }
+      } catch { /* A recovery-storage error cannot invalidate a canonical dashboard read. */ }
       setData(fresh);
       setSelectedRequest(previous => previous ? payload.purchaseRequests.find(row => row.id === previous.id) ?? null : null);
       setSelectedSeller(previous => previous ? payload.approvedSellers.find(row => row.id === previous.id) ?? null : null);
@@ -795,18 +835,62 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       return fresh;
     } catch (requestError) {
       if (current()) {
-        setError(isArabic ? safeAdminError("load", locale) : requestError instanceof Error ? requestError.message : safeAdminError("load", locale));
+        setError(ownerDashboardFailureFromError(requestError));
+        setDashboardReadNeedsRefresh(true);
         setSmsHistoryState("error");
       }
       return null;
     } finally {
+      dashboardReadsInFlight.current--;
       if (current()) setLoading(false);
     }
-  }, [clearOwnerReadData, fetchSmsDeliveries, isArabic, locale, router]);
+  }, [clearOwnerReadData, fetchSmsDeliveries, router]);
 
   useEffect(() => {
+    // Keep the existing access recheck when language navigation changes the page.
     void fetchData();
-  }, [fetchData]);
+  }, [fetchData, locale]);
+
+  useEffect(() => {
+    const needsRead = pendingOwnerOperations.length > 0 || dashboardReadNeedsRefresh;
+    let cancelled = false;
+    let running = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const available = () => !ownerReadAccessLost.current && document.visibilityState !== "hidden" && navigator.onLine !== false;
+    const canContinue = dashboardReadNeedsRefresh || pendingOwnerOperations.some(operation => operation.command !== "dashboard_action" || canRecoverOwnerDashboardOperation(operation));
+    const check = async () => {
+      if (cancelled || running || !dashboardMounted.current || !available()) return;
+      if (dashboardReadsInFlight.current > 0 || dashboardActionInFlight.current || bulkRankInFlight.current || pendingOwnerOperations.some(operation => isOwnerDashboardActionInFlight(operation.id))) {
+        timer = setTimeout(() => void check(), 1500);
+        return;
+      }
+      running = true;
+      attempts++;
+      try { await fetchData({ silent: true }); }
+      finally {
+        running = false;
+        if (!cancelled && available() && needsRead && (attempts < 4 || canContinue)) timer = setTimeout(() => void check(), attempts < 4 ? attempts * 1500 : 30_000);
+      }
+    };
+    const resume = () => {
+      if (!available() || cancelled || running) return;
+      if (timer !== undefined) clearTimeout(timer);
+      attempts = 0;
+      timer = setTimeout(() => void check(), 300);
+    };
+    if (needsRead && available()) timer = setTimeout(() => void check(), 1500);
+    window.addEventListener("focus", resume);
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [dashboardReadNeedsRefresh, fetchData, pendingOwnerOperations]);
 
   const fetchSystemHealth = useCallback(async () => {
     const epoch = ++systemHealthReadEpoch.current;
@@ -857,12 +941,6 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     }, 30_000);
     return () => window.clearInterval(intervalId);
   }, [activeSection, fetchSystemHealth]);
-
-  useEffect(() => {
-    if (!data?.complianceSettings?.recoveryWallet) return;
-    setComplianceWalletNetwork(data.complianceSettings.recoveryWallet.network);
-    setComplianceWalletAddress(data.complianceSettings.recoveryWallet.walletAddress);
-  }, [data?.complianceSettings?.recoveryWallet]);
 
   useEffect(() => {
     setActiveSection(adminDestination.section);
@@ -1239,29 +1317,54 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   async function runAction(request: OwnerDashboardRequest, successMessage: string | ((payload: Record<string, unknown>) => string), onSaved?: (payload: Record<string, unknown>) => void) {
     if (!dashboardMounted.current || dashboardActionInFlight.current) return false;
     dashboardActionInFlight.current = true;
+    dashboardActionError.current = null;
     try {
       const result = await executeOwnerDashboardAction(request);
       if (!dashboardMounted.current) return false;
-      if (result.outcome !== "saved") {
-        pushToast(result.outcome === "rejected" ? safeAdminError("action", locale) : t(
-          "This action is awaiting verification. Check the current state and audit history before trying again. No request was repeated.",
-          "هذا الإجراء بانتظار التحقق. راجع الحالة الحالية وسجل التدقيق قبل المحاولة مجددًا. لم يُكرر أي طلب.",
-        ));
-        if (result.outcome === "rejected") await fetchData({ silent: true });
+      let payload = result.payload;
+      if (result.outcome === "unknown" && result.operation) {
+        // Read the canonical state automatically. Never repeat the mutation.
+        const fresh = await fetchData({ silent: true });
+        if (!dashboardMounted.current) return false;
+        payload = recoverOwnerDashboardOperation(result.operation, fresh) ?? undefined;
+        if (payload) {
+          try { finishOwnerPendingOperation(result.operation.id, "clear"); } catch { /* The original marker stays protective if storage failed. */ }
+        }
+      }
+      if (result.outcome !== "saved" && !(result.outcome === "unknown" && payload && !payload.error)) {
+        const validation = result.outcome === "rejected" && result.payload?.code === "owner_command_validation"
+          && result.payload.commandOutcome === "rejected" && result.payload.mutationAttempted === false;
+        const message = result.code === "recovery_unavailable"
+          ? t("This browser could not save the action status. Reload the dashboard before trying again; no request was sent.", "تعذر حفظ حالة الإجراء في هذا المتصفح. أعد تحميل اللوحة قبل المحاولة؛ لم يُرسل أي طلب.")
+          : validation && !isArabic && typeof result.payload?.error === "string"
+          ? result.payload.error
+          : result.outcome === "rejected" ? t("The action was not saved. Check the details and try again.", "لم يتم حفظ الإجراء. راجع التفاصيل وحاول مرة أخرى.")
+          : t("We are checking the action status automatically. Other actions remain available; this request will not be repeated.", "نتحقق من حالة الإجراء تلقائيًا. يمكنك متابعة الإجراءات الأخرى؛ لن يُكرر هذا الطلب.");
+        dashboardActionError.current = message;
+        pushToast(message);
+        if (result.outcome === "unknown" && result.operation) {
+          dashboardRecoveryCallbacks.current.set(result.operation.id, recovered => {
+            onSaved?.(recovered);
+            pushToast(typeof successMessage === "function" ? successMessage(recovered) : successMessage);
+          });
+        }
+        if (result.outcome === "rejected") void fetchData({ silent: true });
         return false;
       }
-      const fresh = await fetchData({ silent: true });
-      if (!dashboardMounted.current) return false;
-      if (!fresh) {
-        pushToast(t("The server confirmed the action, but the dashboard could not refresh. Refresh the current state; do not repeat the action.", "أكد الخادم الإجراء، لكن تعذر تحديث لوحة التحكم. حدّث الحالة الحالية دون تكرار الإجراء."));
-        return false;
-      }
-      if (result.operation) finishOwnerPendingOperation(result.operation.id, "clear");
-      onSaved?.(result.payload!);
-      pushToast(typeof successMessage === "function" ? successMessage(result.payload!) : successMessage);
+      if (!payload) return false;
+      // Canonical mutation acknowledgment completes the user's action now.
+      // Optional dashboard refresh must never turn a saved action into an error.
+      setData(previous => previous ? applyOwnerDashboardActionPayload(previous, request, payload!) : previous);
+      onSaved?.(payload);
+      pushToast(typeof successMessage === "function" ? successMessage(payload) : successMessage);
+      if (result.outcome === "saved") void fetchData({ silent: true });
       return true;
     } catch {
-      if (dashboardMounted.current) pushToast(t("The action result needs verification. Refresh the current state before another attempt.", "تحتاج نتيجة الإجراء إلى تحقق. حدّث الحالة الحالية قبل أي محاولة أخرى."));
+      if (dashboardMounted.current) {
+        const message = t("We are checking the action status automatically. Other actions remain available; this request will not be repeated.", "نتحقق من حالة الإجراء تلقائيًا. يمكنك متابعة الإجراءات الأخرى؛ لن يُكرر هذا الطلب.");
+        dashboardActionError.current = message;
+        pushToast(message);
+      }
       return false;
     } finally { dashboardActionInFlight.current = false; }
   }
@@ -1295,31 +1398,11 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       finishOwnerPendingOperation(receipt.id, outcome === "unknown" ? "unknown" : outcome === "saved_unverified" ? "saved" : "clear");
       if (dashboardMounted.current) setOwnerRankBatchResult(result);
     } catch {
-      if (dashboardMounted.current) pushToast(t("Verify the previous rank action before another command. No automatic retry was sent.", "تحقق من إجراء الرتبة السابق قبل أي أمر آخر. لم تتم إعادة المحاولة تلقائيًا."));
+      if (dashboardMounted.current) pushToast(t("The latest rank status is unavailable. Other accounts remain available.", "حالة الرتبة الحالية غير متاحة. يمكنك متابعة الحسابات الأخرى."));
     } finally {
       bulkRankInFlight.current = false;
       if (dashboardMounted.current) setRankMgmtSaving(new Set());
     }
-  }
-
-  async function handleSaveComplianceRecoveryWallet() {
-    const walletAddress = complianceWalletAddress.trim();
-    if (!walletAddress) {
-      pushToast(t("Recovery wallet address is required.", "عنوان محفظة الاسترداد مطلوب."));
-      return;
-    }
-    await runAction(
-      prepareOwnerDashboardAction("/api/alpha-exchange/admin/compliance/recovery-wallet", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          network: complianceWalletNetwork,
-          walletAddress,
-          defaultPaymentRail: "manual_wallet_transfer",
-        }),
-      }),
-      t("Marketplace Compliance Recovery Wallet saved.", "تم حفظ محفظة استرداد امتثال السوق."),
-    );
   }
 
   function handleRankMgmtChange(sellerId: string, toRank: SellerLevel) {
@@ -1367,7 +1450,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       if (!reason || !dashboardMounted.current) return;
       const existing = readOwnerPendingOperations();
       if (planned.some(row => row.outcome === "not_attempted" && existing.some(operation => operation.targetId === row.id))) {
-        pushToast(t("Verify the previous account actions before another rank change.", "تحقق من إجراءات الحساب السابقة قبل تغيير الرتبة.")); return;
+        pushToast(t("A previous action for a selected account is being checked automatically. Other accounts remain available.", "نتحقق تلقائيًا من إجراء سابق لحساب محدد. يمكنك متابعة الحسابات الأخرى.")); return;
       }
       // Save all planned targets before any request; storage failure sends no mutations.
       try {
@@ -1390,7 +1473,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       const confirmed = new Set(result.items.filter(row => ["verified", "unchanged"].includes(row.outcome)).map(row => row.id));
       setRankMgmtSelected(previous => new Set([...previous].filter(id => !confirmed.has(id))));
     } catch {
-      if (dashboardMounted.current) pushToast(t("The rank batch could not be confirmed. Refresh account state before another command.", "تعذر تأكيد تغييرات الرتب. حدّث حالة الحساب قبل أي أمر آخر."));
+      if (dashboardMounted.current) pushToast(t("The latest rank status is unavailable. Saved changes are retained.", "حالة الرتب الحالية غير متاحة. التغييرات المحفوظة لم تتغير."));
     } finally {
       bulkRankInFlight.current = false;
       if (dashboardMounted.current) setRankMgmtSaving(new Set());
@@ -1500,6 +1583,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
 
   async function handleConfirmCommissionPaid() {
     if (!commissionPaidPending || commissionPaidSaving || dashboardActionInFlight.current) return;
+    const commissionId = commissionPaidPending.record.id;
     const reason = commissionPaidReason.trim();
     if (!reason) {
       setCommissionPaidError(t(
@@ -1512,15 +1596,17 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     setCommissionPaidSaving(true);
     setCommissionPaidError(null);
     try {
-      const completed = await runAction(prepareOwnerDashboardAction(`/api/alpha-exchange/admin/commissions/${commissionPaidPending.record.id}`, {
+      const completed = await runAction(prepareOwnerDashboardAction(`/api/alpha-exchange/admin/commissions/${commissionId}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ paymentStatus: "paid", paymentVerificationStatus: "verified", paymentVerificationNotes: reason, reason }),
       }), t("Commission marked paid.", "تم تسجيل العمولة كمدفوعة."), () => {
+        if (commissionPaidTargetRef.current !== commissionId) return;
         setCommissionPaidPending(null);
         setCommissionPaidReason("");
+        setCommissionPaidError(null);
       });
-      if (!completed && dashboardMounted.current) setCommissionPaidError(t("Payment action not confirmed. Close this dialog and verify the current state before another attempt.", "لم يتم تأكيد إجراء الدفع. أغلق النافذة وتحقق من الحالة الحالية قبل أي محاولة أخرى."));
+      if (!completed && dashboardMounted.current) setCommissionPaidError(dashboardActionError.current ?? t("We are checking this payment status automatically.", "نتحقق من حالة هذه الدفعة تلقائيًا."));
     } catch (actionError) {
       const message = actionError instanceof Error
         ? actionError.message
@@ -1544,6 +1630,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   async function handleIssueManualCommission(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (manualCommissionSubmitting || dashboardActionInFlight.current) return;
+    const submittedDraft = manualCommissionDraft.current;
     const seller = sellersById.get(manualCommissionSellerId);
     const amount = Number(manualCommissionAmount);
     const reason = manualCommissionReason.trim();
@@ -1573,6 +1660,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sellerId: seller.id, commissionAmount: amount, reason, ...(dueAt ? { dueAt } : {}) }),
       }), t("Seller commission issued.", "تم إصدار عمولة البائع."), payload => {
+        if (manualCommissionDraft.current !== submittedDraft) return;
         setManualCommissionSellerId("");
         setManualCommissionAmount("");
         setManualCommissionReason("");
@@ -1588,12 +1676,17 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   }
 
   async function handleModerateReview(reviewId: string, hide: boolean) {
-    const reason = window.prompt(t(`Reason for ${hide ? "hiding" : "restoring"} this review:`, `سبب ${hide ? "إخفاء" : "إظهار"} هذا التقييم:`));
-    if (!reason) return;
-    const r = await fetch(`/api/alpha-exchange/admin/reviews/${reviewId}/moderate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hide, reason }) });
-    const p = await r.json() as { error?: string };
-    pushToast(r.ok ? t(`Review ${hide ? "hidden" : "restored"}.`, `تم ${hide ? "إخفاء" : "إظهار"} التقييم.`) : (isArabic ? safeAdminError("action", locale) : p.error ?? "Error"));
-    if (r.ok) await fetchData();
+    if (dashboardActionInFlight.current || reviewModerationInFlight.current) return;
+    reviewModerationInFlight.current = true;
+    try {
+      const reason = await requestReason(hide
+        ? t("Reason for hiding this review:", "سبب إخفاء هذا التقييم:")
+        : t("Reason for restoring this review:", "سبب إظهار هذا التقييم:"));
+      if (!reason || !dashboardMounted.current) return;
+      await runAction(prepareOwnerDashboardAction(`/api/alpha-exchange/admin/reviews/${reviewId}/moderate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hide, reason }),
+      }), hide ? t("Review hidden.", "تم إخفاء التقييم.") : t("Review restored.", "تم إظهار التقييم."));
+    } finally { reviewModerationInFlight.current = false; }
   }
 
   async function handleBroadcast() {
@@ -1718,40 +1811,17 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       {isOwner && ownerAccountTarget ? <OwnerAccountControls key={ownerAccountTarget.id} locale={locale} target={ownerAccountTarget} isOwner initiallyOpen
         onDismiss={() => { ownerAccountTargetRef.current = null; setOwnerAccountTarget(null); }}
         onRefresh={async () => (await fetchData({ silent: true }))?.users.find(row => row.id === ownerAccountTarget.id) ?? null} /> : null}
-      {data && pendingOwnerOperations.length > 0 ? <div role="status" className="mb-4 rounded-xl border border-amber-400/40 p-4 text-sm">
-        <p>{t("Actions awaiting verification", "إجراءات بانتظار التحقق")}</p>
-        {pendingOwnerOperations.map(operation => {
-          if (operation.command === "dashboard_action") return <div key={operation.id} className="mt-2 flex flex-wrap items-center gap-3">
-            <span>{t("Dashboard action", "إجراء لوحة التحكم")}</span>
-            <Button type="button" size="sm" variant="secondary" onClick={async () => {
-              if (dashboardActionInFlight.current) return;
-              const fresh = await fetchData({ silent: true });
-              if (!fresh || !dashboardMounted.current) return;
-              if (operation.outcome !== "saved" && !(await confirmAction(t("The earlier action has no confirmed receipt. Confirm you checked the current state and audit history before unlocking further actions. No request will be repeated.", "لا يوجد تأكيد للإجراء السابق. أكّد مراجعة الحالة الحالية وسجل التدقيق قبل السماح بإجراءات جديدة. لن يُكرر أي طلب.")))) return;
-              try { finishOwnerPendingOperation(operation.id, "clear"); }
-              catch { pushToast(t("Recovery state could not be updated. The action remains protected.", "تعذر تحديث حالة الاستعادة. ما زال الإجراء محميًا.")); return; }
-              pushToast(t("Current state refreshed. No action was repeated.", "تم تحديث الحالة الحالية دون تكرار أي إجراء."));
-            }}>{t("Verify current state", "تحقق من الحالة الحالية")}</Button>
-          </div>;
-          const target = data.users.find(row => row.id === operation.targetId);
-          return <div key={operation.id} className="mt-2 flex flex-wrap items-center gap-3"><bdi>{target?.fullName ?? t("Account unavailable", "الحساب غير متاح")}</bdi>
-            <Button type="button" size="sm" variant="secondary" disabled={!target || Boolean(ownerAccountTarget) || rankMgmtSaving.size > 0} onClick={async () => {
-              if (!target) return;
-              if (operation.command !== "rank") { openOwnerAccount(target); return; }
-              const fresh = await fetchData({ silent: true });
-              const seller = fresh?.approvedSellers.find(row => row.id === operation.targetId);
-              if (seller && (operation.value === "automatic" ? !seller.sellerRankOverride : seller.sellerPrestigeRank === operation.value)) {
-                if (operation.outcome !== "saved" && !(await confirmAction(t("The current rank matches, but the earlier command has no confirmed receipt. Confirm you checked the audit history before unlocking further actions. No command will be repeated.", "تطابق الرتبة الحالية المطلوب، لكن لا يوجد تأكيد للإجراء السابق. أكّد مراجعة سجل التدقيق قبل السماح بإجراءات جديدة. لن يُكرر أي أمر.")))) return;
-                try { finishOwnerPendingOperation(operation.id, "clear"); }
-                catch { pushToast(t("Recovery state could not be updated. The action remains protected.", "تعذر تحديث حالة الاستعادة. ما زال الإجراء محميًا.")); return; }
-                pushToast(t("Current rank verified. No rank command was repeated.", "تم التحقق من الرتبة الحالية دون تكرار الأمر."));
-              } else pushToast(t("The expected rank is not confirmed. Check the audit record before repeating an action.", "لم يتم تأكيد الرتبة المتوقعة. راجع سجل التدقيق قبل تكرار الإجراء."));
-            }}>{t("Verify current state", "تحقق من الحالة الحالية")}</Button></div>;
-        })}
+      {data && pendingOwnerOperations.length > 0 ? <div role="status" className="mb-4 rounded-xl border border-white/15 bg-white/5 p-4 text-sm">
+        <p>{t("Action status", "حالة الإجراءات")}</p>
+        {pendingOwnerOperations.map(operation => <p key={operation.id} className="mt-2 text-[#D1D5DB]">
+          {operation.command === "dashboard_action" && operation.targetId === "dashboard-action"
+            ? t("An earlier action has no confirmed receipt. Its history is retained; other actions remain available.", "لا يوجد تأكيد محفوظ لإجراء سابق. احتفظنا بسجله ويمكنك متابعة الإجراءات الأخرى.")
+            : t("Checking the latest action status automatically. You can continue working on other items.", "نتحقق من حالة الإجراء الأخير تلقائيًا. يمكنك متابعة العمل على العناصر الأخرى.")}
+        </p>)}
       </div> : null}
       {ownerRankBatchResult ? <div role="status" className="mb-4 rounded-xl border border-white/20 p-4 text-sm">
         <p className="font-semibold">{t("Seller rank action results", "نتائج إجراءات رتب البائعين")}</p>
-        <ul>{ownerRankBatchResult.items.map(item => <li key={item.id}><bdi>{item.fullName}</bdi>: {sellerLevelLabel(item.before)} → {item.automatic ? t("Automatic progression", "التقدّم التلقائي") : sellerLevelLabel(item.after)} · {({ verified: t("Verified", "مؤكد"), saved_unverified: t("Saved; refresh required", "محفوظ؛ يلزم التحديث"), unknown: t("Unknown; do not repeat", "غير مؤكد؛ لا تكرر"), rejected: t("Rejected", "مرفوض"), not_attempted: t("Not attempted", "لم ينفذ"), protected: t("Protected", "محمي"), unchanged: t("Unchanged", "دون تغيير") })[item.outcome]}</li>)}</ul>
+        <ul>{ownerRankBatchResult.items.map(item => <li key={item.id}><bdi>{item.fullName}</bdi>: {sellerLevelLabel(item.before)} → {item.automatic ? t("Automatic progression", "التقدّم التلقائي") : sellerLevelLabel(item.after)} · {({ verified: t("Verified", "مؤكد"), saved_unverified: t("Saved", "محفوظ"), unknown: t("Checking automatically", "جارٍ التحقق تلقائيًا"), rejected: t("Rejected", "مرفوض"), not_attempted: t("Not attempted", "لم ينفذ"), protected: t("Protected", "محمي"), unchanged: t("Unchanged", "دون تغيير") })[item.outcome]}</li>)}</ul>
         <Button type="button" size="sm" variant="secondary" onClick={() => setOwnerRankBatchResult(null)}>{t("Dismiss results", "إغلاق النتائج")}</Button>
       </div> : null}
       <div className="grid gap-6 xl:grid-cols-[290px_minmax(0,1fr)] xl:items-start">
@@ -1810,9 +1880,15 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                 </Card>
               ) : error ? (
                 <Card className="border-red-500/30 bg-[#0B0B0B]/90">
-                  <CardContent className="flex items-center gap-3 p-8">
-                    <AlertTriangle className="h-5 w-5 text-red-400" />
-                    <span className="text-sm text-red-200">{safeAdminError("load", locale)}</span>
+                  <CardContent className="flex flex-wrap items-center gap-3 p-8">
+                    <AlertTriangle className="h-5 w-5 shrink-0 text-red-400" aria-hidden="true" />
+                    <div role="alert" className="min-w-0 flex-1 space-y-2 text-sm text-red-200">
+                      <p>{dashboardFailureNotice?.message}</p>
+                      <p className="text-xs text-red-200/80">{t("Support reference", "مرجع الدعم")}: <code dir="ltr">{dashboardFailureNotice?.reference}</code></p>
+                    </div>
+                    <Button type="button" variant="outline" onClick={() => { void fetchData(); }}>
+                      {t("Try loading again", "إعادة تحميل البيانات")}
+                    </Button>
                   </CardContent>
                 </Card>
               ) : null}
@@ -2661,7 +2737,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                   className={`border-t border-white/10 ${adminDestination.listingId === listing.id ? "bg-[#C9A227]/10 outline outline-1 outline-[#C9A227]/45" : ""}`}
                                 >
                                   <td className="px-4 py-3 text-white">{currencyText(listing.sellerDisplayName)}</td>
-                                  <td className="px-4 py-3 text-[#D1D5DB]">{moneyText(listing.availableAmount)}</td>
+                                  <td className="px-4 py-3 text-[#D1D5DB]">{moneyText(listing.availableAmount, { preserveMoneyPrecision: true })}</td>
                                   <td className="px-4 py-3 text-[#D1D5DB]">{moneyText(listing.price)}</td>
                                   <td className="px-4 py-3 text-[#D1D5DB]">{listing.network}</td>
                                   <td className="px-4 py-3 text-[#D1D5DB]">{currencyText(listing.bankName ?? "—")}</td>
@@ -3156,6 +3232,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                               : undefined;
                             const sellerName = accountLabel(record.sellerId);
                             const isCarried = record.source === "tolerance_carry_forward";
+                            const isWaived = String(record.paymentStatus) === "waived";
+                            const hasOwnerResolution = "ownerResolution" in record && Boolean(record.ownerResolution);
                             const isAdminIssued = record.source === "admin_manual" || isCarried;
                             const tradeCurrency = record.grossCurrency ?? request?.currency;
                             const sourceLabel = isAdminIssued
@@ -3188,7 +3266,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                       <p className="mt-1 break-all font-mono text-[11px] text-[#9CA3AF]">{currencyText(sourceLabel)}</p>
                                     )}
                                   </div>
-                                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${record.paymentStatus === "paid" ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" : record.paymentStatus === "overdue" ? "border-red-500/35 bg-red-500/10 text-red-300" : "border-amber-500/35 bg-amber-500/10 text-amber-300"}`}>
+                                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${record.paymentStatus === "paid" || isWaived ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" : record.paymentStatus === "overdue" ? "border-red-500/35 bg-red-500/10 text-red-300" : "border-amber-500/35 bg-amber-500/10 text-amber-300"}`}>
                                     {currencyText(statusLabel(record.paymentStatus))}
                                   </span>
                                 </div>
@@ -3196,12 +3274,12 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                 <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                                   <div className="rounded-xl border border-[#C9A227]/20 bg-[#C9A227]/[0.07] p-3">
                                     <p className="text-[10px] uppercase tracking-[0.12em] text-[#A58A38]">{t("Commission", "العمولة")}</p>
-                                    <p className="mt-1 text-sm font-semibold text-emerald-300">{formatUsdt(record.commissionAmount)}</p>
-                                    {record.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="mt-1 text-xs text-emerald-300">{t("Seller 1%", "البائع 1%")}: {formatUsdt(record.sellerFeeAmount ?? 0)} · {t("Buyer 1%", "المشتري 1%")}: {formatUsdt(record.buyerFeeCollectedAmount ?? 0)}</p> : null}
+                                    <p className="mt-1 text-sm font-semibold text-emerald-300">{currencyText(formatUsdt(record.commissionAmount))}</p>
+                                    {record.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="mt-1 text-xs text-emerald-300">{t("Seller 1%", "البائع 1%")}: {currencyText(formatUsdt(record.sellerFeeAmount ?? 0))} · {t("Buyer 1%", "المشتري 1%")}: {currencyText(formatUsdt(record.buyerFeeCollectedAmount ?? 0))}</p> : null}
                                   </div>
                                   <div className="rounded-xl border border-white/10 bg-black/20 p-3">
                                     <p className="text-[10px] uppercase tracking-[0.12em] text-[#7F8490]">{t("Exact payment", "الدفع الدقيق")}</p>
-                                    <p className="mt-1 text-sm font-medium text-white">{moneyText(formatExactUsdt(exactPayment))}</p>
+                                    <p className="mt-1 text-sm font-medium text-white" title={formatExactUsdt(exactPayment)}>{moneyText(formatExactUsdt(exactPayment), { preserveMoneyPrecision: true })}</p>
                                   </div>
                                   <div className="rounded-xl border border-white/10 bg-black/20 p-3">
                                     <p className="text-[10px] uppercase tracking-[0.12em] text-[#7F8490]">{t("Trade value", "قيمة الصفقة")}</p>
@@ -3234,7 +3312,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                 ) : null}
 
                                 <div className="mt-4">
-                                  {record.paymentStatus !== "paid" ? (
+                                  {record.paymentStatus !== "paid" && !isWaived ? (
                                     <Button
                                       type="button"
                                       className="h-12 w-full bg-[#C9A227] px-4 text-black hover:bg-[#E3C65A]"
@@ -3246,11 +3324,11 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                   ) : (
                                     <div className="flex h-12 items-center justify-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/[0.08] text-sm font-medium text-emerald-300">
                                       <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                                      {t("Payment settled", "تمت تسوية الدفع")}
+                                      {isWaived ? t("Commission waived", "تم إعفاء العمولة") : t("Payment settled", "تمت تسوية الدفع")}
                                     </div>
                                   )}
 
-                                  <details className="group mt-2 rounded-xl border border-white/10 bg-black/20">
+                                  {!isWaived && !hasOwnerResolution ? <details className="group mt-2 rounded-xl border border-white/10 bg-black/20">
                                     <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3 text-xs font-medium text-[#9CA3AF] marker:hidden">
                                       <span>{t("More actions", "إجراءات إضافية")}</span>
                                       <span className="transition group-open:rotate-180" aria-hidden="true">⌄</span>
@@ -3294,7 +3372,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                         </Button>
                                       ) : null}
                                     </div>
-                                  </details>
+                                  </details> : null}
                                 </div>
                               </article>
                             );
@@ -4239,37 +4317,10 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                         </Card>
                         <Card className="border-white/10 bg-black/20">
                           <CardHeader>
-                            <CardTitle className="text-base">{t("Marketplace Compliance Recovery Wallet", "محفظة استرداد امتثال السوق")}</CardTitle>
-                            <CardDescription>{t("Configure once as owner. Every issued Marketplace Recovery Fee auto-populates from this wallet.", "يضبطها المالك مرة واحدة، وتُستخدم تلقائيًا لكل رسم استرداد صادر.")}</CardDescription>
+                            <CardTitle className="text-base">{t("Marketplace recovery fee review", "مراجعة رسوم استرداد السوق")}</CardTitle>
                           </CardHeader>
-                          <CardContent className="space-y-3 pt-0 text-sm text-[#D1D5DB]">
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              <select
-                                value={complianceWalletNetwork}
-                                onChange={(event) => setComplianceWalletNetwork(event.target.value as SupportedNetwork)}
-                                className="h-10 rounded-lg border border-white/15 bg-[#101010] px-3 text-white"
-                              >
-                                <option value="TRC20">TRC20</option>
-                                <option value="ERC20">ERC20</option>
-                                <option value="BEP20">BEP20</option>
-                                <option value="SOL">SOL</option>
-                              </select>
-                              <Input
-                                value={complianceWalletAddress}
-                                onChange={(event) => setComplianceWalletAddress(event.target.value)}
-                                placeholder={t("Platform recovery wallet address", "عنوان محفظة استرداد المنصة")}
-                              />
-                            </div>
-                            <Button type="button" variant="secondary" onClick={() => void handleSaveComplianceRecoveryWallet()}>
-                              {t("Save Recovery Wallet", "حفظ محفظة الاسترداد")}
-                            </Button>
-                            {data.complianceSettings?.recoveryWallet ? (
-                              <p className="text-xs text-[#9CA3AF]">
-                                {t("Current:", "الحالية:")} <span className="text-white">{data.complianceSettings.recoveryWallet.network}</span> • {currencyText(data.complianceSettings.recoveryWallet.walletAddress)}
-                              </p>
-                            ) : (
-                              <p className="text-xs text-amber-300">{t("No recovery wallet configured yet.", "لم يتم إعداد محفظة استرداد بعد.")}</p>
-                            )}
+                          <CardContent className="pt-0 text-sm text-[#D1D5DB]">
+                            {t("New recovery fee collection is paused. The owner can review receipts for existing cases.", "تحصيل رسوم الاسترداد الجديدة متوقف. يستطيع المالك مراجعة إيصالات الحالات السابقة.")}
                           </CardContent>
                         </Card>
                       </CardContent>
@@ -4421,7 +4472,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                 <p>{t("Listing:", "العرض:")} <span className="font-mono font-medium text-white">{currencyText(displayListingId(listingById.get(selectedRequest.listingId), selectedRequest.listingId))}</span></p>
                 <p>{t("Seller:", "البائع:")} <span className="text-white">{currencyText(accountLabel(selectedRequest.sellerId))}</span></p>
                 <p>{t("Status:", "الحالة:")} <span className="text-white">{currencyText(statusLabel(selectedRequest.status))}</span></p>
-                <p>{currencyText(t("USDT Amount:", "كمية USDT:"))} <span className="text-white">{moneyText(selectedRequest.usdtAmount ?? "—")}</span></p>
+                <p>{currencyText(t("USDT Amount:", "كمية USDT:"))} <span className="text-white">{moneyText(selectedRequest.usdtAmount ?? "—", { preserveMoneyPrecision: true })}</span></p>
                 <p>{currencyText(t("Fiat Amount:", "المبلغ النقدي:"))} <span className="text-white">{currencyText(`${selectedRequest.fiatAmount} ${selectedRequest.currency}`)}</span></p>
                 <p>{currencyText(selectedRequest.priceMode === "buyer_offer" ? t("Buyer Offered Price:", "سعر المشتري المقترح:") : t("Price per USDT:", "السعر لكل USDT:"))} <span className={selectedRequest.priceMode === "buyer_offer" ? "font-semibold text-[#F4D87A]" : "text-white"}>{currencyText(`${(toNumber(selectedRequest.pricePerUsdt) || (toNumber(selectedRequest.fiatAmount) / Math.max(1, toNumber(selectedRequest.usdtAmount)))).toFixed(2)} ${selectedRequest.currency || "ILS"}`)}</span></p>
                 {selectedRequest.priceMode === "buyer_offer" ? <p>{currencyText(t("Original Listing Price:", "سعر العرض الأصلي:"))} <span className="text-white">{currencyText(`${selectedRequest.listingPriceAtRequest ?? "—"} ${selectedRequest.currency || "ILS"}`)}</span></p> : null}
@@ -4545,7 +4596,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                   <div className="rounded-xl border border-white/10 bg-black/20 p-3">
                     <p className="text-[10px] uppercase tracking-[0.12em] text-[#7F8490]">{t("Requested payment", "الدفع المطلوب")}</p>
                     <p className="mt-1 font-medium text-white">
-                      {moneyText(formatExactUsdt(commissionPaidPending.record.paymentExpectedAmount ?? commissionPaidPending.record.commissionAmount))}
+                      {moneyText(formatExactUsdt(commissionPaidPending.record.paymentExpectedAmount ?? commissionPaidPending.record.commissionAmount), { preserveMoneyPrecision: true })}
                     </p>
                   </div>
                 </div>

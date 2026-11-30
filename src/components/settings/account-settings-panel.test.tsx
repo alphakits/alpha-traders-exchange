@@ -33,7 +33,9 @@ describe("Role appropriate account settings", () => {
     expect(screen.queryByText("Listing updates")).toBeNull();
     expect(screen.queryByText("Seller application updates")).toBeNull();
     expect(screen.queryByText("Bank Accounts")).toBeNull();
-    expect(screen.getByText("Admin announcements")).toBeTruthy();
+    expect(screen.queryByText("Admin announcements")).toBeNull();
+    expect(screen.getByText("In-app notifications")).toBeTruthy();
+    expect(screen.getByText("Email notifications")).toBeTruthy();
   });
   it("removes seller bank controls as soon as seller access is revoked", async () => {
     sessionState.user = { role: "approved_seller", roles: ["approved_seller"], sellerStatus: "approved_seller" };

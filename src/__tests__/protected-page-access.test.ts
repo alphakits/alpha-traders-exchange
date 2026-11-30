@@ -47,7 +47,7 @@ describe("signed-out page access", () => {
     expect(getSignedOutPageDestination("/ar/news?event=te-1")).toBe("/ar/login?redirectTo=%2Far%2Fnews%3Fevent%3Dte-1");
   });
 
-  it.each(["/en", "/ar", "/en/login", "/en/register", "/en/newsletter", "/en/privacy-policy", "/en/account-deletion", "/en/verify-email", "/en/exchange/seller/example"])("keeps the intended public route %s public", path => {
+  it.each(["/en", "/ar", "/en/login", "/en/register", "/en/newsletter", "/en/privacy-policy", "/en/account-deletion", "/en/verify-email", "/en/exchange/seller/example", "/en/prop-firm-offers", "/ar/prop-firm-offers"])("keeps the intended public route %s public", path => {
     expect(isProtectedPage(path)).toBe(false);
   });
 

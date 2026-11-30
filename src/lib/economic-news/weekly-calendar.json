@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "verifiedAt": "2026-11-15T18:00:10Z",
+  "verifiedAt": "2026-11-27T20:53:04Z",
   "coverageStart": "2026-10-18T21:00:00Z",
-  "coverageEnd": "2026-11-29T22:00:00Z",
-  "weekStart": "2026-11-09",
-  "weekEnd": "2026-11-16",
+  "coverageEnd": "2026-12-06T22:00:00Z",
+  "weekStart": "2026-11-23",
+  "weekEnd": "2026-11-30",
   "events": [
     {
       "id": "official-dol-initial-claims-20261022",
@@ -382,12 +382,12 @@
       "scheduledAt": "2026-11-17T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.6%",
       "previous": "0.9%",
-      "revised": null,
+      "revised": "1.1%",
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-11-17T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/retail/marts/www/marts_current.pdf"
     },
     {
       "id": "official-census-retail-sales-mom-20261117",
@@ -397,12 +397,12 @@
       "scheduledAt": "2026-11-17T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.2%",
       "previous": "0.8%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-11-17T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/retail/marts/www/marts_current.pdf"
     },
     {
       "id": "official-fed-fomc-minutes-20261118",
@@ -416,8 +416,12 @@
       "previous": null,
       "revised": null,
       "reference": "Meeting of 27–28 Oct 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-november.htm"
+      "publishedAt": "2026-11-18T19:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20261028.htm",
+      "outcome": {
+        "en": "The published minutes of the October 27–28 meeting record a 10–2 vote to hold the federal funds target at 3.75%–4.00%. Two members preferred a 0.25 percentage-point increase. Participants said later decisions would depend on incoming data, the outlook and risks.",
+        "ar": "يسجّل المحضر المنشور لاجتماع 27–28 أكتوبر تصويتًا بأغلبية 10 مقابل 2 لتثبيت نطاق الفائدة عند 3.75%–4.00%. فضّل عضوان رفعها بمقدار 0.25 نقطة مئوية. وأوضح المشاركون أن القرارات اللاحقة تعتمد على البيانات المقبلة والتوقعات والمخاطر."
+      }
     },
     {
       "id": "official-dol-initial-claims-20261119",
@@ -427,12 +431,12 @@
       "scheduledAt": "2026-11-19T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "203K",
       "previous": "200K",
-      "revised": null,
+      "revised": "202K",
       "reference": "Week ending 14 Nov 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.dol.gov/newsroom/releases/opa/opa20200701"
+      "publishedAt": "2026-11-19T13:30:00Z",
+      "sourceUrl": "https://www.dol.gov/newsroom/releases/eta/eta20261119"
     },
     {
       "id": "official-bea-core-pce-mom-20261125",
@@ -442,12 +446,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.3%",
       "previous": "0.3%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
     },
     {
       "id": "official-bea-core-pce-yoy-20261125",
@@ -457,12 +461,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "3.3%",
       "previous": "3.1%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
     },
     {
       "id": "official-bea-gdp-second-20261125",
@@ -472,12 +476,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "4.3%",
       "previous": "2.2%",
       "revised": null,
       "reference": "Q3 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/gdp-second-estimate-and-corporate-profits-3rd-quarter-2026"
     },
     {
       "id": "official-bea-pce-mom-20261125",
@@ -487,12 +491,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.3%",
       "previous": "0.5%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
     },
     {
       "id": "official-bea-pce-yoy-20261125",
@@ -502,12 +506,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "3.8%",
       "previous": "3.6%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
     },
     {
       "id": "official-census-core-durable-goods-mom-20261125",
@@ -517,12 +521,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.5%",
       "previous": "0.5%",
       "revised": null,
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
     },
     {
       "id": "official-census-durable-goods-mom-20261125",
@@ -532,12 +536,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.2%",
       "previous": "1.8%",
-      "revised": null,
+      "revised": "2.0%",
       "reference": "October 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
     },
     {
       "id": "official-dol-initial-claims-20261125",
@@ -547,12 +551,12 @@
       "scheduledAt": "2026-11-25T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
-      "previous": null,
-      "revised": null,
+      "actual": "189K",
+      "previous": "203K",
+      "revised": "202K",
       "reference": "Week ending 21 Nov 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.dol.gov/ui/data.pdf"
+      "publishedAt": "2026-11-25T13:30:00Z",
+      "sourceUrl": "https://www.dol.gov/sites/dolgov/files/OPA/newsreleases/ui-claims/20261732.pdf"
     },
     {
       "id": "official-fed-beige-book-20261125",
@@ -566,9 +570,73 @@
       "previous": null,
       "revised": null,
       "reference": "November 2026",
+      "publishedAt": "2026-11-25T19:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/monetarypolicy/beigebook202611-summary.htm",
+      "outcome": {
+        "en": "Eight Federal Reserve districts reported slight to moderate economic growth and four reported no change. Employment rose slightly overall, while wages and prices increased moderately. The report reflects information collected on or before November 16; it is a regional survey, not an interest-rate decision.",
+        "ar": "أفادت ثماني مناطق تابعة للاحتياطي الفيدرالي بنمو اقتصادي طفيف إلى معتدل، وأفادت أربع مناطق بعدم تغيّر النشاط. ارتفع التوظيف قليلًا إجمالًا، فيما زادت الأجور والأسعار بوتيرة معتدلة. يستند التقرير إلى معلومات جُمعت حتى 16 نوفمبر؛ وهو مسح للأوضاع الإقليمية وليس قرارًا بشأن الفائدة."
+      }
+    },
+    {
+      "id": "official-dol-initial-claims-20261203",
+      "agency": "dol",
+      "title": "Initial jobless claims",
+      "titleAr": "طلبات إعانة البطالة الأولية",
+      "scheduledAt": "2026-12-03T13:30:00Z",
+      "timing": "exact",
+      "kind": "release",
+      "actual": null,
+      "previous": "189K",
+      "revised": null,
+      "reference": "Week ending 28 Nov 2026",
       "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-november.htm"
+      "sourceUrl": "https://www.dol.gov/ui/data.pdf"
+    },
+    {
+      "id": "official-bls-hourly-earnings-mom-20261204",
+      "agency": "bls",
+      "title": "Average hourly earnings (MoM)",
+      "titleAr": "متوسط الأجر في الساعة — شهري",
+      "scheduledAt": "2026-12-04T13:30:00Z",
+      "timing": "exact",
+      "kind": "release",
+      "actual": null,
+      "previous": "0.4%",
+      "revised": null,
+      "reference": "November 2026",
+      "publishedAt": null,
+      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+    },
+    {
+      "id": "official-bls-nfp-20261204",
+      "agency": "bls",
+      "title": "Nonfarm payrolls",
+      "titleAr": "الوظائف في القطاعات غير الزراعية",
+      "scheduledAt": "2026-12-04T13:30:00Z",
+      "timing": "exact",
+      "kind": "release",
+      "actual": null,
+      "previous": "165K",
+      "revised": null,
+      "reference": "November 2026",
+      "publishedAt": null,
+      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+    },
+    {
+      "id": "official-bls-unemployment-20261204",
+      "agency": "bls",
+      "title": "Unemployment rate",
+      "titleAr": "معدل البطالة",
+      "scheduledAt": "2026-12-04T13:30:00Z",
+      "timing": "exact",
+      "kind": "release",
+      "actual": null,
+      "previous": "4.1%",
+      "revised": null,
+      "reference": "November 2026",
+      "publishedAt": null,
+      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
     }
   ],
-  "resultsVerifiedAt": "2026-11-15T18:00:10Z"
+  "resultsVerifiedAt": "2026-11-27T20:53:04Z"
 }

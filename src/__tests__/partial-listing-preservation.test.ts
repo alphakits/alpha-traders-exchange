@@ -300,6 +300,85 @@ describe("partial listing preservation", () => {
     invalidateAlphaExchangeStoreCache();
   });
 
+  it("defers listing expiry until its final active trade is cancelled", async () => {
+    const listing = await createMarketplaceListing({
+      sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
+      currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
+      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
+    });
+    await approveListing(listing.id);
+    for (const buyerId of [BUYER_ONE_ID, BUYER_TWO_ID]) {
+      const created = await createPurchaseRequest({
+        buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
+        buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+        bankName: "Bank Hapoalim", actorUserId: buyerId,
+      });
+      await updatePurchaseRequestStatus({ requestId: created.request.id, actorUserId: SELLER_ID,
+        actorRole: "approved_seller", nextStatus: "accepted" });
+    }
+    const initial = globalThis.__alphaExchangeMemorySnapshot!;
+    const liveListing = initial.marketplaceListings.find((entry) => entry.id === listing.id)!;
+    liveListing.expiresAt = new Date(Date.now() - 60_000).toISOString();
+    const representativeId = liveListing.activeTradeRequestId!;
+    const remainingId = initial.purchaseRequests.find((entry) => entry.id !== representativeId)!.id;
+    invalidateAlphaExchangeStoreCache();
+
+    await updatePurchaseRequestStatus({ requestId: representativeId, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "cancelled" });
+    const afterFirstCancellation = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "matched", activeTradeRequestId: remainingId, availableAmount: "1000",
+    });
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.expiredAt).toBeUndefined();
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.expirationEmailPendingAt).toBeUndefined();
+    expect(afterFirstCancellation.notifications.filter((entry) => entry.title === "Listing expired")).toHaveLength(0);
+    expect(afterFirstCancellation.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(0);
+
+    await updatePurchaseRequestStatus({ requestId: remainingId, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "cancelled" });
+    const afterFinalCancellation = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(afterFinalCancellation.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "expired", availableAmount: "1000",
+    });
+    expect(afterFinalCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.activeTradeRequestId).toBeUndefined();
+    expect(afterFinalCancellation.notifications.filter((entry) => entry.title === "Listing expired")).toHaveLength(2);
+    expect(afterFinalCancellation.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(1);
+  });
+
+  it("keeps an overdue listing reserved when one of multiple active trades completes", async () => {
+    const listing = await createMarketplaceListing({
+      sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
+      currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
+      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
+    });
+    await approveListing(listing.id);
+    const createRequest = (buyerId: string) => createPurchaseRequest({
+      buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
+      buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+      bankName: "Bank Hapoalim", actorUserId: buyerId,
+    });
+    const completing = await createRequest(BUYER_ONE_ID);
+    await advanceTradeToUsdtSent({ requestId: completing.request.id, buyerId: BUYER_ONE_ID });
+    const remaining = await createRequest(BUYER_TWO_ID);
+    await updatePurchaseRequestStatus({ requestId: remaining.request.id, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "accepted" });
+    const liveListing = globalThis.__alphaExchangeMemorySnapshot!.marketplaceListings.find((entry) => entry.id === listing.id)!;
+    liveListing.expiresAt = new Date(Date.now() - 60_000).toISOString();
+    invalidateAlphaExchangeStoreCache();
+
+    await updatePurchaseRequestStatus({ requestId: completing.request.id, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "completed", completionMode: "seller" });
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(snapshot.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "matched", activeTradeRequestId: remaining.request.id, availableAmount: "800", maximumTrade: "800",
+    });
+    expect(snapshot.marketplaceListings.find((entry) => entry.id === listing.id)?.expiredAt).toBeUndefined();
+    expect(snapshot.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(0);
+    expect(snapshot.commissionRecords.filter((entry) => entry.purchaseRequestId === completing.request.id)).toHaveLength(1);
+  });
+
   it.each([
     { previousMaximum: "500", explicitMaximum: undefined, expectedMaximum: "2000", purchaseAllowed: true },
     { previousMaximum: "400", explicitMaximum: undefined, expectedMaximum: "400", purchaseAllowed: false },

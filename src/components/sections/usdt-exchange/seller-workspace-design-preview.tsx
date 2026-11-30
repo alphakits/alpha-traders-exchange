@@ -1,5 +1,6 @@
 "use client";
 
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { BellRing, HandCoins, ShieldCheck, Store, TrendingUp, Trophy, Upload } from "lucide-react";
 import { AccountWelcome } from "@/components/ui/account-welcome";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ export function SellerWorkspaceDesignPreview({ locale }: { locale: "en" | "ar" }
         name="Maya Chen"
         description={isAr ? "عروضك وصفقاتك وتنبيهاتك جاهزة." : "Your listings, trades, and alerts are ready."}
         greeting={isAr ? "صباح الخير" : "Good morning"}
-        actions={<div className="account-welcome__actions"><Button onClick={previewAction}>{isAr ? "إنشاء عرض" : "Create Listing"}</Button><Button variant="secondary" onClick={previewAction}>{isAr ? "الصفقات النشطة" : "Active Trades"}</Button></div>}
+        actions={<div className="account-welcome__actions"><Button variant="exchange" className="seller-cta" onClick={previewAction}><CreateListingLabel>{isAr ? "إنشاء عرض" : "Create Listing"}</CreateListingLabel></Button><Button variant="exchange-secondary" onClick={previewAction}>{isAr ? "الصفقات النشطة" : "Active Trades"}</Button></div>}
         workspace={isDesktopWorkspace ? <ExchangeWorkspaceNavigation cards={cards} isAr={isAr} integrated /> : undefined}
       >
         <SellerRankCard locale={locale} summary={{ sellerLevel: "silver", nextLevel: "gold", lifetimeCompletedVolumeUsdt: 38_000, amountToNextLevelUsdt: 12_000, progressToNextLevelPercent: 65.71 }} />

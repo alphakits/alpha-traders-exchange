@@ -41,7 +41,7 @@ describe("auth profile route privacy and localization", () => {
 
   it("returns the real name only through the authenticated user's private, uncached profile", async () => {
     mocks.getAccountProfileData.mockResolvedValue({ profile: { id: "user-1", fullName: "Maya Chen" }, stats: {} });
-    const response = await GET();
+    const response = await GET(new NextRequest("http://localhost/api/auth/profile"));
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store, max-age=0");
     expect(mocks.getAccountProfileData).toHaveBeenCalledWith("user-1");
@@ -50,10 +50,32 @@ describe("auth profile route privacy and localization", () => {
 
   it("does not read or return a private name without authentication", async () => {
     mocks.requireApiUser.mockResolvedValue({ user: null, unauthorized: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) });
-    const response = await GET();
+    const response = await GET(new NextRequest("http://localhost/api/auth/profile"));
     expect(response.status).toBe(401);
     expect(mocks.getAccountProfileData).not.toHaveBeenCalled();
     expect(await response.json()).toEqual({ error: "Unauthorized" });
+  });
+
+  it.each(["GET", "PATCH"])("rejects a queued %s for the previous account before reading or saving", async method => {
+    const incoming = method === "GET" ? new NextRequest("http://localhost/api/auth/profile") : request("en", { showTradeStats: false });
+    incoming.headers.set("x-alpha-expected-user-id", "previous-account");
+    const response = method === "GET" ? await GET(incoming) : await PATCH(incoming);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(mocks.getAccountProfileData).not.toHaveBeenCalled();
+    expect(mocks.updateAccountProfileData).not.toHaveBeenCalled();
+    expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+  });
+
+  it.each(["GET", "PATCH"])("allows matching-account %s and keeps the session as authority", async method => {
+    mocks.getAccountProfileData.mockResolvedValue({ profile: { id: "user-1", isProfileHidden: true }, stats: {} });
+    const incoming = method === "GET" ? new NextRequest("http://localhost/api/auth/profile?userId=other") : request("en", { userId: "other", showTradeStats: false });
+    incoming.headers.set("x-alpha-expected-user-id", "user-1");
+    const response = method === "GET" ? await GET(incoming) : await PATCH(incoming);
+    expect(response.status).toBe(200);
+    expect(mocks.getAccountProfileData).toHaveBeenCalledExactlyOnceWith("user-1");
+    if (method === "PATCH") expect(mocks.updateAccountProfileData).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: "user-1", showTradeStats: false }));
+    expect((await response.json()).profile.isProfileHidden).toBe(true);
   });
 
   it("localizes the private contact requirement without disclosing submitted data", async () => {

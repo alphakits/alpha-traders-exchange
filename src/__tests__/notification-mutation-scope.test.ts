@@ -232,4 +232,42 @@ describe("notification mutation scope and durable publication", () => {
     expect(save).not.toHaveBeenCalled();
     expect(publishRealtimeEvent).not.toHaveBeenCalled();
   });
+
+  it("mark-all acknowledges only initial same-user event generations and reports exact committed IDs", async () => {
+    const repository = await getAlphaExchangeRepository();
+    vi.spyOn(repository, "loadSelectedSnapshot").mockImplementation(async () => structuredClone(snapshot()) as never);
+    const originalSave = repository.saveSnapshot.bind(repository);
+    const beforeMutation = new Date().toISOString();
+    vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (db, options) => {
+      snapshot().notifications.push({
+        ...snapshot().notifications[0], id: "concurrent-same-user", userId: USER_ID,
+        message: "Genuinely new update", state: "unread", isRead: false,
+        createdAt: new Date(Date.now() + 1000).toISOString(), updatedAt: new Date(Date.now() + 1000).toISOString(),
+      });
+      snapshot().__runtimeVersion += 1;
+      await originalSave(db, options);
+    });
+    const receipt = await markAllNotificationsRead(USER_ID);
+    expect(Date.parse(receipt.updatedAt)).toBeGreaterThanOrEqual(Date.parse(beforeMutation));
+    expect(receipt.notificationIds).toEqual(["notification-one"]);
+    expect(snapshot().notifications.find(item => item.id === "notification-one")).toMatchObject({ state: "read", isRead: true });
+    expect(snapshot().notifications.find(item => item.id === "concurrent-same-user")).toMatchObject({ state: "unread", isRead: false });
+  });
+
+  it("mark-all does not consume a newer event that reused an initially visible row", async () => {
+    const repository = await getAlphaExchangeRepository();
+    vi.spyOn(repository, "loadSelectedSnapshot").mockImplementation(async () => structuredClone(snapshot()) as never);
+    const originalSave = repository.saveSnapshot.bind(repository);
+    vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (db, options) => {
+      const current = snapshot().notifications.find(item => item.id === "notification-one")!;
+      current.updatedAt = new Date(Date.now() + 1000).toISOString();
+      current.message = "New generation after the mark-all click";
+      snapshot().__runtimeVersion += 1;
+      await originalSave(db, options);
+    });
+    const receipt = await markAllNotificationsRead(USER_ID);
+    expect(receipt.notificationIds).toEqual([]);
+    expect(snapshot().notifications.find(item => item.id === "notification-one")).toMatchObject({ state: "unread", isRead: false, message: "New generation after the mark-all click" });
+  });
+
 });

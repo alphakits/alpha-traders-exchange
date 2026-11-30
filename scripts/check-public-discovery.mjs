@@ -38,6 +38,7 @@ const currencyText = load("src/components/ui/currency-text.tsx", {
   "@/lib/accent-text": load("packages/contracts/src/display-amount.ts"),
 });
 const seo = load("src/lib/seo.ts", {
+  "@/lib/accent-text": load("packages/contracts/src/display-amount.ts"),
   "@/lib/seo-indexing": indexing,
   "@/lib/brand": { BRAND_NAME: "Alpha Traders", BRAND_PRIMARY_NAME: "Alpha Traders", BRAND_SUPPORT_EMAIL: "test@example.invalid", BRAND_OFFICIAL_SOCIALS: [] },
   "@/lib/public-trust": { getPublicTrustFaqs: () => [] },
@@ -177,6 +178,22 @@ test("JSON-LD serialization prevents script-breakout text", () => {
   const output = seo.serializeJsonLd(input);
   assert.equal(output.includes("<"), false);
   assert.equal(JSON.parse(output).description, input.description);
+});
+test("FAQ schema preserves copy and matches the visible monetary presentation", () => {
+  const faqs = [
+    { question: "Does the programme cost ₪6030?", answer: "Tuition is ₪6,030 or ₪6,750. Price +10% Dec 1; deadline 31-12-2026." },
+    { question: "هل الرسوم ₪6030؟", answer: "الرسوم ₪6,030 أو ₪6,750. السعر +١٠٪؛ الموعد 31-12-2026." },
+  ];
+  const before = JSON.stringify(faqs);
+  const schema = seo.buildFaqSchema({ locale: "en", path: "/learn-with-mark", faqs });
+  assert.equal(schema.mainEntity[0].name, "Does the programme cost ₪6,030.00?");
+  assert.equal(schema.mainEntity[0].acceptedAnswer.text, "Tuition is ₪6,030.00 or ₪6,750.00. Price +10% Dec 1; deadline 31-12-2026.");
+  assert.equal(schema.mainEntity[1].acceptedAnswer.text, "الرسوم ₪6,030.00 أو ₪6,750.00. السعر +١٠٪؛ الموعد 31-12-2026.");
+  schema.mainEntity.forEach((item, index) => {
+    assert.equal(item.name, visibleText(currencyText.currencyText(faqs[index].question)));
+    assert.equal(item.acceptedAnswer.text, visibleText(currencyText.currencyText(faqs[index].answer)));
+  });
+  assert.equal(JSON.stringify(faqs), before);
 });
 test("founder description matches the requested language", async () => {
   const founder = load("src/app/[locale]/founder/page.tsx", {

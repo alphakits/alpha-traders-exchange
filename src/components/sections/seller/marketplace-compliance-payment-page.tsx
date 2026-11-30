@@ -5,7 +5,7 @@ import { currencyText } from "@/components/ui/currency-text";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CheckCircle2, Copy, ShieldCheck, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ShieldCheck, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { MarketplaceEnforcementRecord } from "@/types/alpha-exchange";
@@ -27,7 +27,7 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
   const [busy, setBusy] = useState(false);
   const [error, setError, errorFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [message, setMessage, messageFeedbackKey] = useActionFeedbackState<string | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [transferReference, setTransferReference] = useState("");
   const [appealMessage, setAppealMessage] = useState("");
 
   const activeRecord = status?.activeRecord;
@@ -61,25 +61,11 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
     return () => { readVersion.current += 1; };
   }, [refresh]);
 
-  useEffect(() => {
-    if (!activeRecord?.recoveryPaymentQrPayload) {
-      setQrDataUrl("");
-      return;
-    }
-    void import("qrcode").then((QRCode) => {
-      void QRCode.toDataURL(activeRecord.recoveryPaymentQrPayload!, {
-        width: 180,
-        margin: 1,
-        color: { dark: "#000000", light: "#ffffff" },
-      }).then(setQrDataUrl).catch(() => setQrDataUrl(""));
-    }).catch(() => setQrDataUrl(""));
-  }, [activeRecord?.recoveryPaymentQrPayload]);
-
   const paymentStatusLabel = useMemo(() => {
     const statusValue = activeRecord?.recoveryPaymentStatus ?? "pending_payment";
     if (statusValue === "awaiting_verification") return isAr ? "بانتظار التحقق" : "Awaiting Verification";
     if (statusValue === "confirmed_paid") return isAr ? "تم التأكيد" : "Confirmed";
-    return isAr ? "بانتظار الدفع" : "Pending Payment";
+    return isAr ? "قيد المراجعة" : "Under review";
   }, [activeRecord?.recoveryPaymentStatus, isAr]);
 
   async function handleSubmitPayment() {
@@ -91,7 +77,7 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
       const response = await fetch("/api/alpha-exchange/seller/compliance-payment", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "submit_payment", note: "Payment submitted by seller." }),
+        body: JSON.stringify({ action: "submit_payment", caseId: activeRecord.id, previousTransferReference: transferReference.trim() }),
       });
       const data = (await response.json()) as Payload & { error?: string };
       if (!response.ok) throw new Error(isAr ? "تعذر إرسال الدفعة." : (data.error ?? "Failed to submit payment."));
@@ -133,16 +119,6 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
     }
   }
 
-  async function handleCopyWallet() {
-    if (!activeRecord?.recoveryWalletAddress) return;
-    try {
-      await navigator.clipboard.writeText(activeRecord.recoveryWalletAddress);
-      setMessage(isAr ? "تم نسخ عنوان المحفظة." : "Wallet address copied.");
-    } catch {
-      setError(isAr ? "تعذر نسخ عنوان المحفظة." : "Could not copy wallet address.");
-    }
-  }
-
   if (loading) {
     return <p className="text-sm text-[#9CA3AF]">{isAr ? "جار التحميل..." : "Loading..."}</p>;
   }
@@ -155,7 +131,7 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
             <ActionFeedback revealKey={errorFeedbackKey} as="p" role="alert" className="text-sm text-red-300">
               {error ?? (isAr ? "تعذر تحميل تفاصيل دفع الامتثال." : "Failed to load compliance payment details.")}
             </ActionFeedback>
-            <Button type="button" variant="secondary" onClick={() => void refresh()}>{isAr ? "تحديث الحالة" : "Refresh Status"}</Button>
+            <Button type="button" variant="exchange-secondary" onClick={() => void refresh()}>{isAr ? "تحديث الحالة" : "Refresh Status"}</Button>
           </CardContent>
         </Card>
       );
@@ -168,7 +144,7 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
         </CardHeader>
         <CardContent>
           <p className="text-sm text-[#D1D5DB]">{isAr ? "لا توجد قيود امتثال نشطة مسجّلة. تتم متابعة أرصدة العمولات بشكل منفصل." : "No active marketplace enforcement restriction is recorded. Commission balances are checked separately."}</p>
-          <Link href={`/${locale}/seller/commission-checkout`} className="mt-3 inline-flex min-h-11 items-center text-[#D4AF37] underline">
+          <Link href={`/${locale}/seller/commission-checkout`} className="mt-3 inline-flex min-h-11 items-center text-[#A9D8F3] underline">
             {isAr ? "عمولتي" : "My Commission"}
           </Link>
         </CardContent>
@@ -181,39 +157,24 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
       <Card className="border-red-500/25 bg-[radial-gradient(circle_at_top_right,rgba(185,28,28,0.16),transparent_36%),#0B0B0B]">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-red-100"><Wallet className="h-5 w-5 text-red-300" />{isAr ? "دفع رسوم امتثال السوق" : "Marketplace Compliance Payment"}</CardTitle>
-          <CardDescription>{isAr ? "ادفع رسوم الاسترداد عبر محفظة المنصة ثم أرسل إشعار الدفع للتحقق." : "Pay the Marketplace Recovery Fee to the platform wallet, then submit for verification."}</CardDescription>
+          <CardDescription>{isAr ? "تحويلات الرسوم الجديدة متوقفة. إذا سبق أن دفعت، أرسل مرجع التحويل للمراجعة." : "New fee transfers are paused. If you already paid, submit your transfer reference for review."}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3"><p className="text-xs text-[#9CA3AF]">{isAr ? "الحالة" : "Status"}</p><p className="mt-1 font-semibold text-white">{paymentStatusLabel}</p></div>
             <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3"><p className="text-xs text-[#9CA3AF]">{isAr ? "المخالفة" : "Violation"}</p><p className="mt-1 font-semibold text-white"><bdi dir="ltr">#{activeRecord.violationNumber}</bdi></p></div>
             <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3"><p className="text-xs text-[#9CA3AF]">{currencyText(isAr ? "المبلغ المستحق" : "Amount Due")}</p><p className="mt-1 font-semibold text-[#FDE68A]"><bdi dir="ltr">{currencyText(`${activeRecord.feeAmount.toFixed(2)} ${activeRecord.feeCurrency}`)}</bdi></p></div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3"><p className="text-xs text-[#9CA3AF]">{isAr ? "الشبكة" : "Network"}</p><p className="mt-1 font-semibold text-white"><bdi dir="ltr">{activeRecord.recoveryWalletNetwork ?? "-"}</bdi></p></div>
           </div>
 
-          <div className="rounded-2xl border border-[#C9A227]/30 bg-black/30 p-4">
-            <p className="text-xs uppercase tracking-[0.12em] text-[#C9A227]">{isAr ? "محفظة الاسترداد" : "Recovery Wallet"}</p>
-            <p dir="ltr" className="mt-2 break-all rounded-lg border border-white/10 bg-black/50 p-3 text-left font-mono text-sm text-white">{activeRecord.recoveryWalletAddress}</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button type="button" variant="secondary" onClick={() => void handleCopyWallet()}><Copy className="mr-1.5 h-4 w-4" />{isAr ? "نسخ العنوان" : "Copy Wallet"}</Button>
-              <Button type="button" disabled={busy || activeRecord.recoveryPaymentStatus === "awaiting_verification" || activeRecord.recoveryPaymentStatus === "confirmed_paid"} onClick={() => void handleSubmitPayment()}>
-                {isAr ? "لقد أرسلت الدفع" : "I've Sent Payment"}
+          {(!activeRecord.recoveryPaymentStatus || activeRecord.recoveryPaymentStatus === "pending_payment") && (
+            <div className="space-y-3 rounded-xl border border-white/10 p-4">
+              <label className="block" htmlFor="previous-transfer">{isAr ? "مرجع التحويل السابق" : "Existing transfer reference"}</label>
+              <input id="previous-transfer" className="w-full rounded border border-white/20 bg-black/40 p-2" maxLength={200} value={transferReference} onChange={event => setTransferReference(event.target.value)} />
+              <Button type="button" variant="exchange-secondary" disabled={busy || !transferReference.trim()} onClick={() => void handleSubmitPayment()}>
+                {isAr ? "إرسال الإيصال للمراجعة" : "Submit existing receipt"}
               </Button>
             </div>
-            <p className="mt-3 text-xs leading-6 text-[#D1D5DB]">
-              {isAr
-                ? "بعد التحقق من الدفع، ستتم استعادة صلاحيات البيع تلقائيًا. إذا تكررت مخالفة موثقة ثانية، فقد تُسحب منك صفة البائع المعتمد بشكل دائم."
-                : "After payment is verified, selling permissions will be restored automatically. If a second confirmed violation occurs, Approved Seller privileges may be permanently revoked."}
-            </p>
-          </div>
-
-          {qrDataUrl ? (
-            <div className="inline-flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={qrDataUrl} alt={isAr ? "رمز QR للدفع" : "Payment QR code"} className="h-40 w-40 rounded-lg bg-white p-2" />
-              <p className="max-w-xs text-sm text-[#D1D5DB]">{currencyText(isAr ? "امسح الكود من محفظتك لإدخال العنوان والمبلغ تلقائيًا." : "Scan this code to prefill wallet address and payment amount in your wallet app.")}</p>
-            </div>
-          ) : null}
+          )}
 
           <div className="rounded-xl border border-white/10 bg-black/25 p-3">
             <p className="text-xs uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "استئناف (اختياري)" : "Optional Appeal"}</p>
@@ -224,7 +185,7 @@ export function MarketplaceCompliancePaymentPage({ locale }: { locale: "ar" | "e
               className="mt-2 w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-sm text-white"
               placeholder={isAr ? "اكتب سبب الاستئناف" : "Explain your appeal reason"}
             />
-            <Button type="button" variant="secondary" className="mt-2" disabled={busy || activeRecord.appealStatus === "submitted"} onClick={() => void handleSubmitAppeal()}>
+            <Button type="button" variant="exchange-secondary" className="mt-2" disabled={busy || activeRecord.appealStatus === "submitted"} onClick={() => void handleSubmitAppeal()}>
               {activeRecord.appealStatus === "submitted" ? (isAr ? "الاستئناف قيد المراجعة" : "Appeal Pending") : (isAr ? "إرسال استئناف" : "Submit Appeal")}
             </Button>
           </div>

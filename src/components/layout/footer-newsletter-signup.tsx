@@ -2,7 +2,8 @@
 
 import { currencyText } from "@/components/ui/currency-text";
 import { ActionFeedback } from "@/components/ui/action-feedback";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { fetchClientJson } from "@/lib/client-request-deadline";
 import type { AppLocale } from "@/i18n/routing";
 
 type SubmissionStatus = "idle" | "submitting" | "success" | "error";
@@ -16,6 +17,7 @@ const COPY = {
     success: "Subscription request received.",
     rateLimit: "Too many requests. Please try again later.",
     error: "We could not submit your request. Please try again.",
+    unconfirmed: "We could not confirm receipt. Your request may already have been saved. Check with support before sending it again.",
     subject: "Newsletter subscription request",
     message: "Please add this email address to the Alpha Traders newsletter mailing list.",
   },
@@ -27,6 +29,7 @@ const COPY = {
     success: "تم استلام طلب الاشتراك.",
     rateLimit: "طلبات كثيرة جدًا. يرجى المحاولة لاحقًا.",
     error: "تعذر إرسال طلبك. يرجى المحاولة مرة أخرى.",
+    unconfirmed: "لم نتمكن من تأكيد الاستلام. ربما تم حفظ طلبك بالفعل. تحقّق مع الدعم قبل إرساله مرة أخرى.",
     subject: "طلب اشتراك في النشرة البريدية",
     message: "يرجى إضافة هذا البريد الإلكتروني إلى القائمة البريدية للنشرة الإخبارية من Alpha Traders.",
   },
@@ -37,15 +40,21 @@ export function FooterNewsletterSignup({ locale }: { locale: AppLocale }) {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<SubmissionStatus>("idle");
   const [feedback, setFeedback] = useState("");
+  const requestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { requestRef.current?.abort(); }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (requestRef.current) return;
+    const controller = new AbortController();
+    requestRef.current = controller;
     setStatus("submitting");
     setFeedback("");
 
     try {
-      const response = await fetch("/api/contact", {
+      const { response, payload } = await fetchClientJson<unknown>("/api/contact", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-Locale": locale },
         body: JSON.stringify({
           name: "Newsletter subscriber",
@@ -57,18 +66,29 @@ export function FooterNewsletterSignup({ locale }: { locale: AppLocale }) {
         }),
       });
 
-      if (response.ok) {
+      if (controller.signal.aborted) return;
+      const confirmed = payload && typeof payload === "object" && !Array.isArray(payload)
+        && "ok" in payload && payload.ok === true;
+      if (response.ok && confirmed) {
         setEmail("");
         setStatus("success");
         setFeedback(copy.success);
         return;
       }
 
+      // A server error may arrive after a durable insert. Only the explicit
+      // unavailable receipt proves this endpoint rejected before persistence.
+      const rejectedBeforeSave = response.status === 503 && payload && typeof payload === "object"
+        && !Array.isArray(payload) && "error" in payload && payload.error === "service_unavailable";
+      const uncertain = response.ok || (response.status >= 500 && !rejectedBeforeSave);
       setStatus("error");
-      setFeedback(response.status === 429 ? copy.rateLimit : copy.error);
+      setFeedback(uncertain ? copy.unconfirmed : response.status === 429 ? copy.rateLimit : copy.error);
     } catch {
+      if (controller.signal.aborted) return;
       setStatus("error");
-      setFeedback(copy.error);
+      setFeedback(copy.unconfirmed);
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null;
     }
   }
 
@@ -86,6 +106,7 @@ export function FooterNewsletterSignup({ locale }: { locale: AppLocale }) {
           required
           maxLength={254}
           value={email}
+          disabled={status === "submitting"}
           onChange={(event) => {
             setEmail(event.target.value);
             if (status !== "idle") {

@@ -27,6 +27,15 @@ function notification(overrides: Partial<AlphaExchangeNotification> = {}): Alpha
 }
 
 describe("native lock-screen push payloads", () => {
+  it("includes the exact owner and canonical revision for individual native tray reconciliation", () => {
+    const createdAt = "2026-11-28T10:00:00.000Z";
+    const updatedAt = "2026-11-28T10:05:00.000Z";
+    const subscription = { expoPushToken: "ExponentPushToken[abcdefghijklmnop]", locale: "en" as const };
+    expect(buildExpoPushMessage(notification({ createdAt, updatedAt }), subscription).data).toMatchObject({
+      userId: "buyer-1", notificationId: "notif-123", notificationRevision: updatedAt,
+    });
+    expect(buildExpoPushMessage(notification({ createdAt }), subscription).data.notificationRevision).toBe(createdAt);
+  });
   it.each(["en", "ar"] as const)("uses fixed private test copy and the notification inbox in %s", locale => {
     const message = buildExpoPushMessage(notification({
       id: "push-test:11111111-1111-4111-8111-111111111111", category: "system", title: "Test notification",

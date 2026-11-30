@@ -57,8 +57,8 @@ export async function PATCH(request: NextRequest) {
     if (action !== "mark_all_read") {
       return NextResponse.json({ error: "Invalid notification action." }, { status: 400 });
     }
-    await markAllNotificationsRead(user.id);
-    return NextResponse.json({ success: true });
+    const acknowledgement = await markAllNotificationsRead(user.id);
+    return NextResponse.json({ success: true, userId: user.id, ...acknowledgement }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to update notifications." }, { status: 400 });
   }

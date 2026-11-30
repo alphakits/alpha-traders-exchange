@@ -290,4 +290,37 @@ describe("commission scheduler", () => {
     mocks.tron.mockRejectedValue(new Error("https://provider.invalid/?apikey=secret"));
     const response = await GET(request()); const body = await response.text(); expect(body).not.toContain("apikey"); expect(body).toContain("provider_unavailable");
   });
+  it("reconciles fresh TRC20 receipts during degraded BEP20 coverage without replaying paid receipts", async () => {
+    const firstTime = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(firstTime);
+    try {
+      const first = candidate();
+      const second = candidate({ id: "commission-2", paymentExpectedAmount: 6.250002 });
+      const firstReceipt = deposit({ timestamp: firstTime - 100 });
+      const secondReceipt = deposit({ signature: "b".repeat(64), amountMicros: 6250002, timestamp: firstTime + 30_000 });
+      mocks.bsc.mockResolvedValue(scan([], { configured: false, complete: false, pages: 0 }));
+      mocks.records.mockResolvedValue([first, second]);
+      mocks.tron.mockResolvedValueOnce(scan([firstReceipt]));
+      const initialResponse = await GET(request());
+      expect(initialResponse.status).toBe(503);
+      expect((await initialResponse.json()).autoReconciliation)
+        .toMatchObject({ verified: 1, errors: 1, historyComplete: false });
+      expect(mocks.submit).toHaveBeenCalledWith(expect.objectContaining({ commissionId: "commission-1", paymentSignature: TX }));
+      clock.mockReturnValue(firstTime + 60_000);
+      mocks.records.mockResolvedValue([{ ...first, paymentStatus: "paid",
+        paymentVerificationStatus: "verified", paymentSignature: TX }, second]);
+      mocks.tron.mockResolvedValueOnce(scan([firstReceipt, secondReceipt]));
+      const nextResponse = await GET(request());
+      const next = await nextResponse.json();
+      expect(nextResponse.status).toBe(503);
+      expect(next.ok).toBe(false);
+      expect(next.autoReconciliation).toMatchObject({ verified: 1, matched: 1, skippedUsed: 1,
+        errors: 1, historyComplete: false, providers: { BEP20: { configured: false, complete: false } } });
+      expect(mocks.tron).toHaveBeenCalledTimes(2);
+      expect(mocks.submit).toHaveBeenCalledTimes(2);
+      expect(mocks.submit).toHaveBeenLastCalledWith(expect.objectContaining({
+        commissionId: "commission-2", network: "TRC20", paymentSignature: "b".repeat(64) }));
+    } finally { clock.mockRestore(); }
+  });
+
 });

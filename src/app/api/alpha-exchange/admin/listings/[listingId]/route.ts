@@ -8,6 +8,7 @@ import {
 import { requireApiAdmin } from "@/lib/api-auth";
 import { prepareListingReviewEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
+import { logEvent } from "@/lib/structured-logging";
 
 type RouteContext = {
   params: Promise<{ listingId: string }>;
@@ -34,12 +35,22 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         reason: body.reason ? String(body.reason) : undefined,
       });
       if (action === "approve" || action === "reject") {
-        const deliverListingEmails = await prepareListingReviewEmails({
-          decision: action,
-          listing,
-          reason: body.reason ? String(body.reason) : undefined,
-        });
-        after(deliverListingEmails);
+        // The review is committed; notification preparation cannot undo it.
+        try {
+          const deliverListingEmails = await prepareListingReviewEmails({
+            decision: action,
+            listing,
+            reason: body.reason ? String(body.reason) : undefined,
+          });
+          after(deliverListingEmails);
+        } catch (error) {
+          logEvent("error", {
+            event: "listing_review_email_schedule",
+            outcome: "failed",
+            reason: "post_commit_notification_preparation_failed",
+            metadata: { channel: "web", decision: action, errorType: error instanceof Error ? "Error" : "UnknownError" },
+          });
+        }
       }
       return NextResponse.json({ listing });
     }

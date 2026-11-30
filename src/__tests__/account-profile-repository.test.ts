@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
+import { ALPHA_EXCHANGE_OWNER_EMAIL } from "@/lib/alpha-exchange-identity";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 import { calculateSellerTrustSnapshot } from "@/lib/trust-engine";
 
@@ -49,7 +50,7 @@ describe("account profile reputation dependencies", () => {
     const source = fixture();
     globalThis.__alphaExchangeMemorySnapshot = source as never;
     const query = vi.fn(async (sql: string, values?: unknown[]) => {
-      expect(values).toEqual(["seller"]);
+      expect(values).toEqual(["seller", ALPHA_EXCHANGE_OWNER_EMAIL]);
       expect(sql).toContain("from alpha_exchange.marketplace_enforcement_records where seller_id = $1");
       return { rows: [{ version: "3", users: source.users.slice(0, 1), purchase_requests: source.purchaseRequests.slice(0, 2),
         marketplace_enforcement_records: source.marketplaceEnforcementRecords!.slice(0, 1) }] };

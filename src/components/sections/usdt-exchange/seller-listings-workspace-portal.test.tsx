@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SellerListingsWorkspacePortal, type SellerListingsWorkspacePortalProps } from "./seller-listings-workspace-portal";
 import type { MarketplaceListing } from "@/types/alpha-exchange";
+import { sellerListingEditChanges } from "@/lib/seller-listing-client";
+import type { ListingEditForm } from "./seller-listings-workspace-portal";
 import { useState } from "react";
 
 vi.mock("./discord-share-action", () => ({ DiscordShareAction: () => null }));
@@ -106,4 +108,49 @@ describe("seller listing controls", () => {
     expect(screen.getByRole("status").textContent).toContain("تعذّر تحديث العرض");
     expect(screen.queryByText("تم تحديث مساحة عمل البائع بنجاح.")).toBeNull();
   });
+  it.each([
+    [false, false, "in_trade"], [true, false, "matched"], [false, true, "in_trade"], [true, true, "matched"],
+  ] as const)("explains locked actions and opens the linked room (mobile=%s, Arabic=%s, status=%s)", (mobile, isAr, status) => {
+    const props = createProps(mobile);
+    const locked = { ...listing, status, activeTradeRequestId: "trade-active/one" };
+    render(<SellerListingsWorkspacePortal {...props} isAr={isAr} locale={isAr ? "ar" : "en"} myListings={[locked]} sortedDashboardListings={[locked]} />);
+    for (const name of isAr ? ["تعديل", "تجديد", "حذف"] : ["Edit", "Renew", "Delete"]) {
+      const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    expect(props.handleSellerListingDelete).not.toHaveBeenCalled();
+    expect(props.handleSellerListingRenew).not.toHaveBeenCalled();
+    expect(props.setEditingListingId).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: isAr ? "فتح غرفة التداول" : "Open trade room" }).getAttribute("href"))
+      .toBe(`/${isAr ? "ar" : "en"}/trade-room/trade-active%2Fone`);
+  });
+
+  it.each([false, true])("offers Renew instead of an invalid Resume for an expired paused listing (Arabic=%s)", isAr => {
+    const props = createProps(false);
+    const expired = { ...listing, status: "paused" as const, expiresAt: "2020-01-01T00:00:00Z" };
+    render(<SellerListingsWorkspacePortal {...props} isAr={isAr} locale={isAr ? "ar" : "en"} myListings={[expired]} sortedDashboardListings={[expired]} />);
+    expect(screen.queryByRole("button", { name: isAr ? "استئناف" : "Resume" })).toBeNull();
+    const renew = screen.getByRole("button", { name: isAr ? "تجديد" : "Renew" }) as HTMLButtonElement;
+    expect(renew.disabled).toBe(false);
+    fireEvent.click(renew);
+    expect(props.handleSellerListingRenew).toHaveBeenCalledWith(expired);
+  });
+
+  it("includes the displayed legacy bank repair while leaving unchanged money terms out of edits", () => {
+    const props = createProps(false);
+    const bankListing = { ...listing, paymentMethods: ["Bank Transfer"], paymentMethod: "Bank Transfer", bankName: "Bank Leumi", bankAccountId: undefined };
+    const bank = { id: "default-hapoalim", bankName: "Bank Hapoalim", isDefault: true } as SellerListingsWorkspacePortalProps["sellerBankAccounts"][number];
+    render(<SellerListingsWorkspacePortal {...props} myListings={[bankListing]} sortedDashboardListings={[bankListing]} sellerBankAccounts={[bank]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const original = vi.mocked(props.setListingEditOriginal).mock.calls[0][0] as ListingEditForm;
+    const form = vi.mocked(props.setListingEditForm).mock.calls[0][0] as ListingEditForm;
+    const changes = sellerListingEditChanges(original, { ...form, sellerDescription: "Updated bank listing" });
+    expect(changes).toMatchObject({ bankAccountId: "default-hapoalim", sellerDescription: "Updated bank listing" });
+    expect(changes.bankName).toContain("Bank Hapoalim");
+    expect(changes).not.toHaveProperty("price");
+    expect(changes).not.toHaveProperty("currency");
+    expect(changes).not.toHaveProperty("availableAmount");
+  });
+
 });

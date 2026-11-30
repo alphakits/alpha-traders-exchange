@@ -105,10 +105,9 @@ export async function HomePage({
                 </Link>
                 <Link
                   href={exchangeHref}
-                  className="group relative inline-flex h-11 items-center justify-center overflow-hidden rounded-full border border-[#6CAEFF]/45 bg-gradient-to-r from-[#1B60ED]/85 via-[#2A7BFF]/80 to-[#3A9DFF]/75 px-6 text-sm font-semibold text-white shadow-[0_10px_26px_rgba(36,121,255,0.34)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_16px_36px_rgba(36,121,255,0.5)]"
+                  className="exchange-action-primary relative inline-flex h-11 items-center justify-center overflow-hidden rounded-full px-6 text-sm"
                 >
                   <span className="relative z-10">{currencyText(t("exploreExchange"))}</span>
-                  <span className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-white/30 to-transparent opacity-0 transition duration-700 group-hover:left-[120%] group-hover:opacity-100" />
                 </Link>
               </div>
               <p className="mt-4 text-sm leading-7 text-white/85">{isRtl ? "تعلّمت سابقًا وبدك تشتغل على التطبيق؟ " : "Studied before and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isRtl ? "تعرّف على ICT Mentorship مع مارك" : "Explore ICT Mentorship with Mark"}</Link></p>
@@ -211,10 +210,9 @@ export async function HomePage({
                     </div>
                     <Link
                         href={exchangeHref}
-                        className={cn(buttonVariants(), "group relative overflow-hidden border border-[#6CAEFF]/45 bg-gradient-to-r from-[#1B60ED]/85 via-[#2A7BFF]/80 to-[#3A9DFF]/75 font-semibold text-white shadow-[0_10px_26px_rgba(36,121,255,0.34)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_16px_36px_rgba(36,121,255,0.5)]")}
+                        className={cn(buttonVariants({ variant: "exchange" }), "relative overflow-hidden")}
                       >
                         <span className="relative z-10">{isRtl ? "ادخل البورصة" : "Enter Exchange"}</span>
-                        <span className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-white/30 to-transparent opacity-0 transition duration-700 group-hover:left-[120%] group-hover:opacity-100" />
                       </Link>
                   </CardContent>
                 </Card>
@@ -442,12 +440,11 @@ export async function HomePage({
               <Link
                 href={exchangeHref}
                 className={cn(
-                  buttonVariants(),
-                  "group relative overflow-hidden border border-[#6CAEFF]/45 bg-gradient-to-r from-[#1B60ED]/85 via-[#2A7BFF]/80 to-[#3A9DFF]/75 font-semibold text-white shadow-[0_10px_26px_rgba(36,121,255,0.34)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_16px_36px_rgba(36,121,255,0.5)]"
+                  buttonVariants({ variant: "exchange" }),
+                  "relative overflow-hidden"
                 )}
               >
                 <span className="relative z-10">{locale === "ar" ? "ادخل إلى Alpha Exchange" : "Enter Alpha Exchange"}</span>
-                <span className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-white/30 to-transparent opacity-0 transition duration-700 group-hover:left-[120%] group-hover:opacity-100" />
               </Link>
               <Link href="/contact" className={buttonVariants({ variant: "secondary" })}>
                 {locale === "ar" ? "تواصل معنا" : "Contact Us"}

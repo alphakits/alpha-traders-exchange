@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createHash, webcrypto } from "node:crypto";
 import {
   acquireTradeRoomMutation,
   canBuyerCancelTrade,
   canSellerCancelTrade,
   canSellerDeclineTrade,
+  confirmsTradeRoomEvidence,
   releaseTradeRoomMutation,
   tradeActionConfirmationKey,
+  tradeRoomEvidenceId,
 } from "@/lib/trade-room-actions";
-import type { PurchaseRequest } from "@/types/alpha-exchange";
+import type { PurchaseRequest, TradeTimelineEventType } from "@/types/alpha-exchange";
 import { areTradeAmountsLocked } from "@/lib/trade-amount-lock";
 
 const request = {
@@ -89,6 +92,36 @@ describe("Trade Room secondary actions", () => {
     expect(canSellerCancelTrade({ ...request, status: "accepted", sensitivePaymentKind: "bank_details", sensitivePaymentSharedAt: "2026-09-22T12:00:00Z" }, "seller-1")).toBe(true);
   });
 
+  it.each([
+    "payment_sent", "seller_confirmed_funds", "buyer_confirmed_funds", "usdt_release_started",
+    "usdt_sent", "trade_completed", "buyer_evidence_uploaded", "seller_evidence_uploaded",
+    "buyer_confirmed_receipt", "buyer_confirmation_overdue",
+  ] as TradeTimelineEventType[])("keeps cancellation closed when only historical %s survives a stale status", (type) => {
+    for (const status of ["pending", "accepted"] as const) {
+      const stale = { ...request, status, timeline: [{
+        id: "payment-history", type, actorUserId: "buyer-1", actorRole: "buyer" as const,
+        message: "Recorded payment progress", createdAt: "2026-10-29T10:00:00Z",
+      }] };
+      expect(canSellerCancelTrade(stale, "seller-1")).toBe(false);
+      expect(canBuyerCancelTrade(stale, "buyer-1")).toBe(false);
+      expect(canSellerDeclineTrade(stale, "seller-1")).toBe(false);
+    }
+  });
+
+  it.each(["tradeCreatedAt", "priceOfferAcceptedAt", "timeline"] as const)(
+    "preserves legacy cardless disclosure when status rolled back but %s remains", (history) => {
+      const stale = {
+        ...request, paymentMethod: "Cardless ATM Withdrawal", messages: [{ credentialKind: "cardless_code" }],
+        ...(history === "timeline" ? { timeline: [{ type: "request_accepted" }] }
+          : { [history]: "2026-10-29T10:00:00Z" }),
+      } as PurchaseRequest;
+      expect(canSellerCancelTrade(stale, "seller-1")).toBe(false);
+      expect(canBuyerCancelTrade(stale, "buyer-1")).toBe(false);
+      expect(canSellerDeclineTrade(stale, "seller-1")).toBe(false);
+      expect(canBuyerCancelTrade({ ...stale, cardlessCodeAwaitingBuyerConfirmation: true }, "buyer-1")).toBe(true);
+    },
+  );
+
   it("allows cancelling a pending cardless request with a prepared, undisclosed code", () => {
     const prepared = { ...request, paymentMethod: "Cardless ATM Withdrawal", messages: [{ credentialKind: "cardless_code" }] } as PurchaseRequest;
     expect(canSellerDeclineTrade(prepared, "seller-1")).toBe(true);
@@ -113,6 +146,26 @@ describe("trade action consent", () => {
     createdAt: "2026-10-29T10:00:00Z",
     updatedAt: "2026-10-29T10:00:00Z",
   };
+
+  it("binds an upload acknowledgement to the server's content identity, participant, side and agreed terms", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      const current = { ...confirmedRequest, paymentMethod: "Bank Transfer", status: "accepted" as const };
+      const expectedId = `evidence-${createHash("sha256").update(`${current.id}\0${current.buyerId}\0buyer\0image/png\0`).update("proof").digest("hex").slice(0, 32)}`;
+      expect(await tradeRoomEvidenceId({ requestId: current.id, actorId: current.buyerId, side: "buyer", mimeType: "image/png", fileData: "data:image/png;base64,cHJvb2Y=" })).toBe(expectedId);
+      const committed: PurchaseRequest = { ...current, status: "payment_sent", buyerEvidence: {
+        id: expectedId, purchaseRequestId: current.id, side: "buyer", uploadedByUserId: current.buyerId,
+        uploadedAt: current.updatedAt, fileName: "server-neutral.png", mimeType: "image/png", sizeBytes: 5, storagePath: "db://synthetic", status: "uploaded",
+      } };
+      const expected = { id: expectedId, side: "buyer" as const, mimeType: "image/png", sizeBytes: 5 };
+      expect(confirmsTradeRoomEvidence(current, committed, expected)).toBe(true);
+      expect(confirmsTradeRoomEvidence(current, current, expected)).toBe(false);
+      expect(confirmsTradeRoomEvidence(current, { ...committed, buyerId: "another" }, expected)).toBe(false);
+      expect(confirmsTradeRoomEvidence(current, { ...committed, fiatAmount: "1200.00" }, expected)).toBe(false);
+      expect(confirmsTradeRoomEvidence(current, committed, { ...expected, id: "another-content" })).toBe(false);
+      expect(confirmsTradeRoomEvidence(current, committed, { ...expected, side: "seller" })).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
 
   it.each([
     ["the agreed amount changes", { usdtAmount: "356.792050", fiatAmount: "1200" }],

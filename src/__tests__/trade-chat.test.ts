@@ -24,6 +24,7 @@ import {
   getMyPurchaseRequests,
   getTradeRoomData,
   invalidateAlphaExchangeStoreCache,
+  markNotificationReadState,
   postTradeRoomMessage,
   postTradeRoomPoke,
 } from "@/lib/alpha-exchange-store";
@@ -597,6 +598,27 @@ describe("Trade Room participant communication", () => {
     ]);
     expect(snapshot().notifications).toHaveLength(2);
     expect(new Set(snapshot().notifications.map((entry) => entry.userId))).toEqual(new Set([BUYER_ID, SELLER_ID]));
+  });
+
+  it("keeps chat alerts coalesced while preserving reads on retries and reopening only for a new message", async () => {
+    const first = await postTradeRoomMessage({
+      purchaseRequestId: "trade-1", actorUserId: BUYER_ID, message: "First message", clientMessageId: "9b4b62e9-a8b8-4f3b-9989-111111111111",
+    });
+    const saved = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    const notice = saved.notifications.find(item => item.userId === SELLER_ID)!;
+    const acknowledged = await markNotificationReadState({ userId: SELLER_ID, notificationId: notice.id, isRead: true }) as AlphaExchangeDb["notifications"][number];
+    await postTradeRoomMessage({
+      purchaseRequestId: "trade-1", actorUserId: BUYER_ID, message: "First message", clientMessageId: "9b4b62e9-a8b8-4f3b-9989-111111111111",
+    });
+    expect((globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb).notifications.find(item => item.id === notice.id)!.isRead).toBe(true);
+    await postTradeRoomMessage({
+      purchaseRequestId: "trade-1", actorUserId: BUYER_ID, message: "Second message", clientMessageId: "9b4b62e9-a8b8-4f3b-9989-222222222222",
+    });
+    const current = (globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb).notifications.filter(item => item.userId === SELLER_ID);
+    expect(current).toHaveLength(1);
+    expect(current[0]).toMatchObject({ id: notice.id, isRead: false, state: "unread" });
+    expect(Date.parse(current[0].updatedAt!)).toBeGreaterThan(Date.parse(acknowledged.updatedAt!));
+    expect(first).toBeTruthy();
   });
 
   it("retains 100 alternating Buyer/Seller messages with unique exact-once deliveries", async () => {

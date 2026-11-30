@@ -4,7 +4,8 @@ import { requireApiSellerWorkspaceActor } from "@/lib/api-auth";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { getCommissionCheckoutRuntime } from "@/lib/commission-checkout-runtime";
 import { CommissionCheckoutError } from "@/lib/commission-checkout-workflow";
-import { resolveCommissionWalletForNetwork } from "@/lib/commission-config";
+import { isCommissionRecipientCutoverActive } from "@/lib/commission-tron-storage";
+import { checkoutWalletAddress } from "@/lib/commission-checkout-destination";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,9 +22,13 @@ export async function GET() {
   try {
     const service = await getCommissionCheckoutRuntime();
     const state = await service.state(user.id);
-    const rail = state.checkout ? resolveCommissionWalletForNetwork(state.checkout.network) : null;
-    if (rail && !rail.available) throw new Error("Destination unavailable");
-    return NextResponse.json({ ...state, walletAddress: rail?.available ? rail.walletAddress : null,
+    if (state.legacyPaymentInstructionsRetired && state.checkout && !state.checkout.onchainRoute) {
+      return NextResponse.json({ ...state, status: "ready", checkout: null, walletAddress: null, canChangeNetwork: false,
+        allowedNewNetworks: [], checkedAt: new Date().toISOString(), toleranceUsdt: COMMISSION_TOLERANCE_USDT, ownerApprovalRequired: false }, { headers });
+    }
+    const walletAddress = state.checkout ? checkoutWalletAddress(state.checkout) : null;
+    if (state.checkout && !walletAddress) throw new Error("Destination unavailable");
+    return NextResponse.json({ ...state, walletAddress,
       checkedAt: new Date().toISOString(), toleranceUsdt: COMMISSION_TOLERANCE_USDT, ownerApprovalRequired: false }, { headers });
   } catch {
     return NextResponse.json({ error: "CHECKOUT_UNAVAILABLE" }, { status: 503, headers });
@@ -44,7 +49,7 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "INVALID_REQUEST" }, { status: 400, headers });
     const value = body as Record<string, unknown>;
     if (Object.keys(value).some((key) => !["network", "desiredAmount", "hasNotPaidYet", "currentCheckoutId"].includes(key))
-      || value.hasNotPaidYet !== true || (value.network !== "TRC20" && value.network !== "BEP20")
+      || value.hasNotPaidYet !== true || (value.network !== "TRC20" && value.network !== "BEP20" && value.network !== "ERC20")
       || (value.currentCheckoutId !== undefined && (typeof value.currentCheckoutId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.currentCheckoutId)))
       || (value.desiredAmount !== undefined && (typeof value.desiredAmount !== "string" || value.desiredAmount.length > 32))) {
       return NextResponse.json({ error: "INVALID_REQUEST" }, { status: 400, headers });
@@ -52,9 +57,12 @@ export async function POST(request: NextRequest) {
     const service = await getCommissionCheckoutRuntime();
     const checkout = await service.issue({ sellerId: user.id, network: value.network, desiredAmount: value.desiredAmount as string | undefined,
       ...(value.currentCheckoutId !== undefined ? { currentCheckoutId: value.currentCheckoutId as string } : {}) });
-    const rail = resolveCommissionWalletForNetwork(checkout.network);
-    if (!rail.available) throw new Error("Destination unavailable");
-    return NextResponse.json({ status: "waiting", checkout, walletAddress: rail.walletAddress,
+    if (!checkout.onchainRoute && await isCommissionRecipientCutoverActive()) {
+      return NextResponse.json({ error: "legacy_payment_instructions_retired" }, { status: 409, headers });
+    }
+    const walletAddress = checkoutWalletAddress(checkout);
+    if (!walletAddress) throw new Error("Destination unavailable");
+    return NextResponse.json({ status: "waiting", checkout, walletAddress,
       message: "Send the displayed amount once. Verification and settlement are automatic; no owner approval is required." }, { status: 201, headers });
   } catch (error) {
     if (error instanceof CommissionCheckoutError) return NextResponse.json({ error: error.code }, { status: error.code === "seller_required" ? 403 : 409, headers });

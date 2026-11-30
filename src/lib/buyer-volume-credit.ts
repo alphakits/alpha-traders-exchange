@@ -1,3 +1,4 @@
+import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isCompletedBuyerPurchase, summarizeBuyerPurchases, validatedBuyerVolumeCredit } from "@/lib/buyer-purchase-progress";
@@ -96,7 +97,7 @@ export function prepareBuyerVolumeCredit(source: AlphaExchangeDb, raw: BuyerVolu
       newValue: { kind: "buyer_volume_credit", ...credit, additionalVolumeUsdt },
     });
   }
-  const buyer = summarizeBuyerPurchases(snapshot.purchaseRequests, input.buyerId, snapshot.sellerReviews);
+  const buyer = summarizeBuyerPurchases(snapshot.purchaseRequests, input.buyerId, snapshot.sellerReviews, validatedOfflineTradeRecognitions(snapshot));
   return { snapshot, changed: !marker, credit, auditId, summary: {
     buyerId: input.buyerId, requestId: request.id, settledUsdtAmount: expectedSettledUsdtAmount,
     creditedUsdtAmount, additionalVolumeUsdt, ...buyer, buyerRank: getBuyerPrestigeProgress(buyer.lifetimeCompletedVolumeUsdt).rank,

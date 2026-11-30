@@ -25,7 +25,7 @@ describe.each(["en", "ar"] as const)("compliance read states (%s)", (locale) => 
     expect(await screen.findByRole("alert")).not.toBeNull();
     expect(screen.queryByText(clearLabel)).toBeNull();
     expect(screen.queryByText(/Seller marketplace privileges are currently active|كل صلاحيات البائع مفعلة/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /I've Sent Payment|لقد أرسلت الدفع/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Submit existing receipt|إرسال الإيصال للمراجعة/ })).toBeNull();
     expect(screen.getByRole("button", { name: refreshLabel }).hasAttribute("disabled")).toBe(false);
   });
   it("keeps the confirmed empty state specific to enforcement and exposes commission checkout", async () => {
@@ -51,10 +51,12 @@ describe.each(["en", "ar"] as const)("compliance read states (%s)", (locale) => 
     const fetcher = vi.fn().mockResolvedValueOnce(response(restriction)).mockResolvedValueOnce(response({ error: "Unavailable" }, 503));
     vi.stubGlobal("fetch", fetcher);
     render(<MarketplaceCompliancePaymentPage locale={locale} />);
-    expect(await screen.findByRole("button", { name: locale === "ar" ? "لقد أرسلت الدفع" : "I've Sent Payment" })).not.toBeNull();
+    expect(await screen.findByRole("button", { name: locale === "ar" ? "إرسال الإيصال للمراجعة" : "Submit existing receipt" })).not.toBeNull();
+    expect(screen.queryByText("audit-wallet")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: refreshLabel }));
     expect(await screen.findByRole("alert")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: /I've Sent Payment|لقد أرسلت الدفع/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Submit existing receipt|إرسال الإيصال للمراجعة/ })).toBeNull();
     expect(screen.queryByText(clearLabel)).toBeNull();
   });
 });

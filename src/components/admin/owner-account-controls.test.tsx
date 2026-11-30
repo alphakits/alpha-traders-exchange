@@ -38,7 +38,7 @@ it("never displays controls to non-owners", () => {
   render(<OwnerAccountControls locale="en" target={target} isOwner={false} onRefresh={vi.fn()} />);
   expect(screen.queryByRole("button")).toBeNull();
 });
-it("suspends once and confirms against fresh state", async () => {
+it("acknowledges a save immediately and closes without requiring another verification click", async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ seller: suspended }));
   vi.stubGlobal("fetch", fetcher);
   const refresh = vi.fn().mockResolvedValue(suspended);
@@ -48,36 +48,48 @@ it("suspends once and confirms against fresh state", async () => {
   fireEvent.change(screen.getByLabelText("Reason (required for the audit record)"), { target: { value: "Rule violation" } });
   const form = screen.getByRole("dialog").querySelector("form")!;
   fireEvent.submit(form); fireEvent.submit(form);
-  await screen.findByText("Change saved and verified against the refreshed account state.");
-  expect(fetcher).toHaveBeenCalledOnce(); expect(refresh).toHaveBeenCalledOnce();
+  await screen.findByText("✅ Change saved.");
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Refresh account" })).toBeNull();
 });
-it("keeps uncertain saves distinct and never retries a mutation after refresh failure", async () => {
-  const fetcher = vi.fn().mockResolvedValue(Response.json({ success: true })); vi.stubGlobal("fetch", fetcher);
-  render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={vi.fn().mockResolvedValue(null)} />);
+it("keeps an acknowledged save successful when the dashboard refresh fails", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ success: true }));
+  vi.stubGlobal("fetch", fetcher);
+  const dismiss = vi.fn();
+  render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={vi.fn().mockRejectedValue(new Error("Offline"))} onDismiss={dismiss} />);
   fireEvent.click(screen.getByRole("button", { name: "Manage account" }));
   fireEvent.change(screen.getByLabelText("Reason (required for the audit record)"), { target: { value: "Reason" } });
   fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-  await screen.findByText(/current account state could not be reconciled/);
-  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await screen.findByText("✅ Change saved.");
   expect(fetcher).toHaveBeenCalledOnce();
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+  expect((screen.getByRole("button", { name: "Manage account" }) as HTMLButtonElement).disabled).toBe(false);
 });
-
-it("keeps an uncertain command protected after unmount and remount, then clears only after fresh state verification", async () => {
-  const fetcher = vi.fn().mockRejectedValue(new Error("Connection lost")); vi.stubGlobal("fetch", fetcher);
+it("recovers a lost response using only automatic canonical reads", async () => {
+  const fetcher = vi.fn().mockRejectedValue(new Error("Connection lost"));
+  vi.stubGlobal("fetch", fetcher);
   const onRefresh = vi.fn().mockResolvedValue({ ...target, disabled: true });
-  const first = render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={onRefresh} />);
+  render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={onRefresh} />);
   fireEvent.click(screen.getByRole("button", { name: "Manage account" }));
   fireEvent.change(screen.getByLabelText("Reason (required for the audit record)"), { target: { value: "Test action" } });
   fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-  await screen.findByText(/result could not be confirmed/);
-  first.unmount();
-  render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={onRefresh} initiallyOpen />);
-  await screen.findByText(/previous action still needs verification/);
-  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await screen.findByText("✅ Account updated.");
   expect(fetcher).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh account" }));
-  await screen.findByText(/refreshed account confirms the change/);
   expect(onRefresh).toHaveBeenCalledOnce();
   expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+});
+it("keeps a mismatched or unavailable account read from falsely claiming success", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Connection lost")));
+  const onRefresh = vi.fn().mockResolvedValue({ ...target, id: "different-account", disabled: true });
+  render(<OwnerAccountControls locale="en" target={target} isOwner onRefresh={onRefresh} />);
+  fireEvent.click(screen.getByRole("button", { name: "Manage account" }));
+  fireEvent.change(screen.getByLabelText("Reason (required for the audit record)"), { target: { value: "Test action" } });
+  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+  expect(screen.queryByText("✅ Account updated.")).toBeNull();
+  expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)[0].outcome).toBe("unknown");
+  expect(screen.queryByRole("button", { name: "Refresh account" })).toBeNull();
 });

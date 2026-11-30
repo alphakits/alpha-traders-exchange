@@ -142,6 +142,9 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
       expect(within(queue).queryByText("(0)")).toBeNull();
       expect(within(queue).queryByRole("button")).toBeNull();
       await act(async () => finishRead(new Response(null, { status: 503 })));
+      expect(queue.getAttribute("aria-busy")).toBe("true");
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
+      await act(async () => finishRead(new Response(null, { status: 503 })));
       expect(queue.getAttribute("aria-busy")).toBe("false");
       expect(within(queue).getByRole("link").getAttribute("href")).toBe(`/${locale}/settings?tab=security`);
       expect(within(queue).getByRole("status").textContent).toBe(locale === "ar" ? "أولويات المتابعة غير متاحة. أعد تحديث اللوحة." : "Follow-up priorities are unavailable. Refresh the dashboard.");
@@ -280,21 +283,23 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(screen.queryByText(suspended.id)).toBeNull();
   });
 
-  it("sends a listing approval once and clears recovery only after dashboard readback", async () => {
+  it.each(["en", "ar"] as const)("shows the exact listing amount, sends approval once and clears recovery on the canonical response (%s)", async locale => {
+    const exactListing = { ...listing, availableAmount: "1234.567891" };
     let resolveWrite!: (response: Response) => void;
     let approved = false;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (init?.method === "PATCH") return new Promise<Response>(resolve => { resolveWrite = resolve; });
       if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
-      return Response.json(adminPayload([{ ...listing, status: approved ? "active" : "draft" }]));
+      return Response.json(adminPayload([{ ...exactListing, status: approved ? "active" : "draft" }]));
     });
-    render(<AlphaExchangeAdminDashboard isOwner />);
-    const approve = await screen.findByRole("button", { name: "Approve" });
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    const approve = await screen.findByRole("button", { name: locale === "ar" ? "موافقة" : "Approve" });
+    expect(within(approve.closest("tr")!).getAllByRole("cell")[1]?.textContent).toBe("1,234.567891");
     fireEvent.click(approve); fireEvent.click(approve);
     expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
     approved = true;
-    await act(async () => resolveWrite(Response.json({ listing: { ...listing, status: "active" } })));
-    expect(await screen.findByText("Listing approved.")).toBeTruthy();
+    await act(async () => resolveWrite(Response.json({ listing: { ...exactListing, status: "active", approvalStatus: "approved" } })));
+    expect(await screen.findByText(locale === "ar" ? "تمت الموافقة على العرض." : "Listing approved.")).toBeTruthy();
     expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
   });
 
@@ -304,35 +309,33 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
       : String(input).includes("sms-deliveries") ? Response.json({ deliveries: [] }) : Response.json(adminPayload()));
     const view = render(<AlphaExchangeAdminDashboard isOwner />);
     fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    await screen.findByText(/This action is awaiting verification/);
+    await screen.findByText(/We are checking the action status automatically/);
     expect(screen.queryByText("Listing approved.")).toBeNull();
     view.unmount();
     render(<AlphaExchangeAdminDashboard isOwner />);
     fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Verify current state" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
     expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toHaveLength(1);
     expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
   });
 
-  it("keeps a saved action when the follow-up read fails, then recovers with reads only", async () => {
+  it("completes a saved action and updates its row even when the surrounding read fails", async () => {
     let failedRead = false;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
-      if (init?.method === "PATCH") { failedRead = true; return Response.json({ listing }); }
+      if (init?.method === "PATCH") { failedRead = true; return Response.json({ listing: { ...listing, status: "active", approvalStatus: "approved" } }); }
       if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
       return failedRead ? new Response(null, { status: 503 }) : Response.json(adminPayload());
     });
     render(<AlphaExchangeAdminDashboard isOwner />);
     fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    await screen.findByText(/The server confirmed the action, but the dashboard could not refresh/);
-    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)[0].outcome).toBe("saved");
-    failedRead = false;
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    await waitFor(() => expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]));
+    expect(await screen.findByText("Listing approved.")).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
   });
 
-  it.each(["unknown", "saved"] as const)("closes an unresolved %s account dialog without locking other accounts or replaying the pending command", async outcome => {
+  it.each(["unknown", "saved"] as const)("keeps other accounts available while the %s result completes without a verification button", async outcome => {
     navigationState.search = "section=users";
     const first = { id: "pending-account", fullName: "AT-100001 (First Buyer)", role: "buyer", roles: ["buyer"], sellerStatus: "buyer", disabled: false, email: "first@example.test", createdAt: "2026-09-26T12:00:00Z" };
     const second = { ...first, id: "other-account", fullName: "AT-100002 (Other Buyer)", email: "other@example.test" };
@@ -348,65 +351,48 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
       return failedRead ? new Response(null, { status: 503 })
         : Response.json({ ...adminPayload([]), users: [{ ...first, disabled }, second] });
     });
-    render(<AlphaExchangeAdminDashboard isOwner />);
+    const view = render(<AlphaExchangeAdminDashboard isOwner />);
     const accountButton = (name: string) => within(screen.getByRole("row", { name: new RegExp(name) })).getByRole("button", { name: "Manage account" }) as HTMLButtonElement;
     await screen.findByText(first.fullName);
     fireEvent.click(accountButton("First Buyer"));
     let dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Reason (required for the audit record)"), { target: { value: "Test account access change" } });
     fireEvent.submit(dialog.querySelector("form")!);
-    await screen.findByText(outcome === "unknown" ? /result could not be confirmed/ : /current account state could not be reconciled/);
     const pending = () => JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!);
     const writes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
-    expect(pending()).toMatchObject([{ targetId: first.id, command: "disable", outcome }]);
+    if (outcome === "saved") {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(pending()).toEqual([]);
+    } else {
+      await within(dialog).findByText(/Checking the result automatically/);
+      expect(pending()).toMatchObject([{ targetId: first.id, command: "disable", outcome: "unknown" }]);
+      expect(within(dialog).queryByRole("button", { name: "Refresh account" })).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    }
     expect(writes()).toHaveLength(1);
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
     expect(accountButton("Other Buyer").disabled).toBe(false);
-    expect(screen.getByText("Actions awaiting verification")).toBeTruthy();
-    expect(pending()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
     fireEvent.click(accountButton("Other Buyer"));
     dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(second.fullName)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Confirm action" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    if (outcome === "unknown") {
+      disabled = true;
+      view.rerender(<AlphaExchangeAdminDashboard isOwner locale="ar" />);
+      await waitFor(() => expect(pending()).toEqual([]));
+    }
     expect(writes()).toHaveLength(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/previous action still needs verification/)).toBeTruthy();
-    expect((within(dialog).getByRole("button", { name: "Confirm action" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.submit(dialog.querySelector("form")!);
-    failedRead = false;
-    fireEvent.click(within(dialog).getByRole("button", { name: "Refresh account" }));
-    await screen.findByText(/account state is not yet confirmed/);
-    expect(pending()).toHaveLength(1);
-    expect(writes()).toHaveLength(1);
-    expect((within(dialog).getByRole("button", { name: "Confirm action" }) as HTMLButtonElement).disabled).toBe(true);
-
-    disabled = true;
-    fireEvent.click(within(dialog).getByRole("button", { name: "Refresh account" }));
-    await screen.findByText(/refreshed account confirms the change/);
-    expect(pending()).toEqual([]);
-    expect(writes()).toHaveLength(1);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(accountButton("First Buyer").disabled).toBe(false);
-    expect(accountButton("Other Buyer").disabled).toBe(false);
   });
 
-  it("retains an ambiguous rank receipt until the owner acknowledges audit verification, without replaying a write", async () => {
+  it("automatically recovers an exact canonical rank with reads only and no extra confirmation", async () => {
     const seller = { id: "rank-seller", fullName: "AT-123456 (Test Seller)", role: "approved_seller", roles: ["approved_seller"], sellerPrestigeRank: "gold" };
     sessionStorage.setItem("alpha-owner-pending-operations-v1", JSON.stringify([{ id: "pending-rank", targetId: seller.id, command: "rank", value: "gold", outcome: "unknown" }]));
     vi.mocked(fetch).mockImplementation(async input => String(input).includes("sms-deliveries")
       ? Response.json({ deliveries: [] }) : Response.json({ ...adminPayload([listing], [seller]), users: [seller] }));
     render(<AlphaExchangeAdminDashboard isOwner />);
-    fireEvent.click(await screen.findByRole("button", { name: "Verify current state" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toHaveLength(0));
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
@@ -431,7 +417,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     const inactive = ["pending", "completed", "review_open", "locked", "cancelled", "declined"];
     const purchaseRequests = [...active, ...inactive].map(status => ({
       id: `request-${status}`, buyerId: "buyer-1", buyerName: `Buyer ${status}`, sellerId: "seller-1", listingId: listing.id,
-      status, usdtAmount: "100", fiatAmount: "320", currency: "ILS", paymentMethod: "Bank Transfer", network: "TRC20",
+      status, usdtAmount: status === "cancelled" ? "1234.567891" : "100", fiatAmount: status === "cancelled" ? "3950.62" : "320", currency: "ILS", paymentMethod: "Bank Transfer", network: "TRC20",
       timeline: [], createdAt: "2026-09-23T00:00:00.000Z", updatedAt: "2026-09-23T00:00:00.000Z",
     }));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...adminPayload(), purchaseRequests })));
@@ -448,7 +434,8 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(rows.getByText("Buyer completed")).toBeTruthy();
     navigationState.search = "section=purchase-requests&status=active&requestId=request-cancelled&details=1";
     view.rerender(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
-    expect(await screen.findByRole("dialog", { name: locale === "ar" ? "تفاصيل طلب الشراء" : "Purchase Request Details" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: locale === "ar" ? "تفاصيل طلب الشراء" : "Purchase Request Details" });
+    expect(within(dialog).getByText("1,234.567891", { exact: true })).toBeTruthy();
     expect((filter as HTMLSelectElement).value).toBe("all");
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
@@ -883,7 +870,8 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     const cardList = screen.getByTestId("commission-card-list");
     const card = within(cardList).getByTestId(`commission-card-${commission.id}`);
     expect(within(card).getByText("Rayan Mariah")).toBeTruthy();
-    expect(within(card).getByText((_, element) => element?.textContent === "4.180001 USDT" && !Array.from(element.children).some(child => child.textContent === "4.180001 USDT"))).toBeTruthy();
+    expect(within(card).getByText("Exact payment")).toBeTruthy();
+    expect(within(card).getByTitle("4.180001 USDT").textContent).toBe("4.180001 USDT");
     expect(screen.queryByRole("table")).toBeNull();
 
     const markPaid = within(card).getByRole("button", { name: "Mark Paid" });
@@ -893,7 +881,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "Confirm commission payment" });
     expect(within(dialog).getByText("Rayan Mariah")).toBeTruthy();
-    expect(within(dialog).getByText((_, element) => element?.textContent === "4.180001 USDT" && !Array.from(element.children).some(child => child.textContent === "4.180001 USDT"))).toBeTruthy();
+    expect(within(dialog).getByText("Requested payment").parentElement?.textContent).toContain("4.180001 USDT");
     const reason = within(dialog).getByLabelText("Payment reference or reason") as HTMLTextAreaElement;
     fireEvent.change(reason, { target: { value: "Received via Binance internal transfer 410678442518." } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
@@ -905,6 +893,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
       ));
       expect(request).toBeTruthy();
       expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+        clientOperationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
         paymentStatus: "paid",
         paymentVerificationStatus: "verified",
         paymentVerificationNotes: "Received via Binance internal transfer 410678442518.",
@@ -957,10 +946,182 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     const dialog = await screen.findByRole("dialog", { name: "Confirm commission payment" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
 
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("Payment action not confirmed.");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("We are checking the action status automatically.");
     expect(screen.getByRole("dialog", { name: "Confirm commission payment" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
     expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+
+  it.each(["en", "ar"] as const)("completes Mark Paid immediately when its canonical response succeeds but dashboard refresh fails (%s)", async locale => {
+    navigationState.search = "section=commissions";
+    const seller = { id: "seller-direct", fullName: "Direct Payment Seller", email: "direct@example.test", role: "approved_seller", roles: ["approved_seller"], sellerStatus: "approved_seller", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const commission = { id: "fee-direct", source: "admin_manual", sellerId: seller.id, issueReason: "Adjustment", rate: 0, grossAmount: 0, commissionAmount: 4.18, paymentStatus: "pending", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const paid = { ...commission, paymentStatus: "paid", paymentVerificationStatus: "verified", updatedAt: "2026-09-02T00:00:00Z" };
+    let changed = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PATCH") { changed = true; return Response.json({ commission: paid }); }
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      return changed ? new Response(null, { status: 503 }) : Response.json(adminPayload([], [seller], [commission]));
+    });
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    fireEvent.click(await screen.findByRole("button", { name: locale === "ar" ? "تسجيل كمدفوعة" : "Mark Paid" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: locale === "ar" ? "تأكيد وتسجيل كمدفوعة" : "Confirm & Mark Paid" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(locale === "ar" ? "تم تسجيل العمولة كمدفوعة." : "Commission marked paid.")).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Verify current state|تحقق من الحالة الحالية/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: locale === "ar" ? "تسجيل كمدفوعة" : "Mark Paid" })).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it.each(["en", "ar"] as const)("recovers a lost Mark Paid response automatically from the canonical commission without another write (%s)", async locale => {
+    navigationState.search = "section=commissions";
+    const seller = { id: "seller-recovered", fullName: "Recovered Payment Seller", email: "recovered@example.test", role: "approved_seller", sellerStatus: "approved_seller", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const commission = { id: "fee-recovered", source: "admin_manual", sellerId: seller.id, rate: 0, grossAmount: 0, commissionAmount: 5, paymentStatus: "pending", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const paid = { ...commission, paymentStatus: "paid", paymentVerificationStatus: "verified" };
+    let settled = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PATCH") { settled = true; throw new TypeError("Response lost after commit"); }
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      return Response.json(adminPayload([], [seller], [settled ? paid : commission]));
+    });
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    fireEvent.click(await screen.findByRole("button", { name: locale === "ar" ? "تسجيل كمدفوعة" : "Mark Paid" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: locale === "ar" ? "تأكيد وتسجيل كمدفوعة" : "Confirm & Mark Paid" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(locale === "ar" ? "تم تسجيل العمولة كمدفوعة." : "Commission marked paid.")).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Verify current state|تحقق من الحالة الحالية/ })).toBeNull();
+  });
+
+  it("surfaces a definite payment rejection and permits one deliberate corrected attempt", async () => {
+    navigationState.search = "section=commissions";
+    const seller = { id: "seller-validation", fullName: "Validation Seller", role: "approved_seller", sellerStatus: "approved_seller", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const commission = { id: "fee-validation", source: "admin_manual", sellerId: seller.id, rate: 0, grossAmount: 0, commissionAmount: 5, paymentStatus: "pending", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    let writes = 0;
+    const paid = { ...commission, paymentStatus: "paid", paymentVerificationStatus: "verified" };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PATCH") return ++writes === 1
+        ? Response.json({ code: "owner_command_validation", commandOutcome: "rejected", mutationAttempted: false, error: "Add a valid payment reference." }, { status: 400 })
+        : Response.json({ commission: paid });
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      return Response.json(adminPayload([], [seller], [writes > 1 ? paid : commission]));
+    });
+    render(<AlphaExchangeAdminDashboard isOwner />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark Paid" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
+    expect(await within(dialog).findByText("Add a valid payment reference.")).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    expect(writes).toBe(1);
+    fireEvent.change(within(dialog).getByLabelText("Payment reference or reason"), { target: { value: "Corrected reference" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes).toBe(2);
+  });
+
+  it("completes a delayed canonical payment recovery automatically after reconnection", async () => {
+    navigationState.search = "section=commissions";
+    const seller = { id: "seller-delayed", fullName: "Delayed Seller", role: "approved_seller", sellerStatus: "approved_seller", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const commission = { id: "fee-delayed", source: "admin_manual", sellerId: seller.id, rate: 0, grossAmount: 0, commissionAmount: 5, paymentStatus: "pending", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    let canonicalPaid = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PATCH") throw new TypeError("Connection lost");
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      return Response.json(adminPayload([], [seller], [canonicalPaid ? { ...commission, paymentStatus: "paid", paymentVerificationStatus: "verified" } : commission]));
+    });
+    render(<AlphaExchangeAdminDashboard isOwner />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark Paid" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm & Mark Paid" }));
+    await within(dialog).findByRole("alert");
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toHaveLength(1);
+    canonicalPaid = true;
+    fireEvent(window, new Event("online"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 3000 });
+    expect(screen.getByText("Commission marked paid.")).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+
+  it("continues recoverable reads after fast backoff, pauses hidden or offline, and stops on unmount", async () => {
+    navigationState.search = "section=audit-logs";
+    sessionStorage.setItem("alpha-owner-pending-operations-v1", JSON.stringify([{
+      id: "pending-timer", command: "dashboard_action", targetId: "dashboard:/api/alpha-exchange/admin/commissions/fee-timer", outcome: "unknown",
+      value: JSON.stringify({ version: 1, path: "/api/alpha-exchange/admin/commissions/fee-timer", method: "PATCH", fields: { paymentStatus: "paid", paymentVerificationStatus: "verified" } }),
+    }]));
+    const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const connection = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let hidden = false, online = true, reads = 0;
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" });
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      reads++; return Response.json(adminPayload([]));
+    });
+    vi.useFakeTimers();
+    const view = render(<AlphaExchangeAdminDashboard isOwner />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      const fastReads = reads;
+      expect(fastReads).toBeGreaterThanOrEqual(5);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(reads).toBeGreaterThan(fastReads);
+      hidden = true;
+      const beforeHidden = reads;
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(reads).toBe(beforeHidden);
+      hidden = false;
+      fireEvent(document, new Event("visibilitychange"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(reads).toBeGreaterThan(beforeHidden);
+      online = false;
+      const beforeOffline = reads;
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(reads).toBe(beforeOffline);
+      online = true;
+      fireEvent(window, new Event("online"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(reads).toBeGreaterThan(beforeOffline);
+      view.unmount();
+      const beforeUnmount = reads;
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(reads).toBe(beforeUnmount);
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+      if (visibility) Object.defineProperty(document, "visibilityState", visibility); else Reflect.deleteProperty(document, "visibilityState");
+      if (connection) Object.defineProperty(navigator, "onLine", connection); else Reflect.deleteProperty(navigator, "onLine");
+    }
+  });
+
+
+  it("automatically refreshes a confirmed account change after the broad dashboard read fails", async () => {
+    navigationState.search = "section=users";
+    const buyer = { id: "retry-buyer", fullName: "AT-100009 (Retry Buyer)", email: "retry@example.test", role: "buyer", roles: ["buyer"], sellerStatus: "buyer", disabled: false, createdAt: "2026-09-26T12:00:00Z" };
+    let saved = false, failedReads = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "POST") { saved = true; return Response.json({ success: true }); }
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      if (saved && failedReads++ < 2) return new Response(null, { status: 503 });
+      return Response.json({ ...adminPayload([]), users: [{ ...buyer, disabled: saved }] });
+    });
+    render(<AlphaExchangeAdminDashboard isOwner />);
+    fireEvent.click(await screen.findByRole("button", { name: "Manage account" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason (required for the audit record)"), { target: { value: "Confirmed access change" } });
+    fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(JSON.parse(sessionStorage.getItem("alpha-owner-pending-operations-v1")!)).toEqual([]);
+    await waitFor(() => expect(within(screen.getByRole("row", { name: /Retry Buyer/ })).getByText("Disabled")).toBeTruthy(), { timeout: 4000 });
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
   });
 
   it("requires and submits both language editions for an emergency broadcast", async () => {
@@ -1100,4 +1261,194 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(screen.getByRole("button", { name: "فتح الصفقة" })).toBeTruthy();
     expect(screen.queryByText("Marketplace Operational Guard")).toBeNull();
   });
+
+  it.each(["en", "ar"] as const)("recovers the mounted dashboard error with a localized read-only retry (%s)", async locale => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let unavailable = true;
+    let dashboardReads = 0;
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      dashboardReads += 1;
+      return unavailable ? Response.json({ private: "server detail" }, { status: 503 }) : Response.json(adminPayload());
+    });
+    try {
+      render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+      const retry = await screen.findByRole("button", { name: locale === "ar" ? "إعادة تحميل البيانات" : "Try loading again" });
+      expect(screen.getByRole("alert").textContent).toContain(locale === "ar" ? "تعذّر على الخادم" : "The server could not complete the dashboard request");
+      expect(within(screen.getByRole("alert")).getByText("ODR-HTTP-503")).toBeTruthy();
+      expect(dashboardReads).toBe(2);
+      unavailable = false;
+      fireEvent.click(retry);
+      await screen.findByRole("heading", { name: locale === "ar" ? "عروض السوق" : "Marketplace Listings" });
+      expect(screen.queryByRole("button", { name: locale === "ar" ? "إعادة تحميل البيانات" : "Try loading again" })).toBeNull();
+      expect(dashboardReads).toBe(3);
+      expect(navigationState.router.refresh).not.toHaveBeenCalled();
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("server detail");
+    } finally { warning.mockRestore(); }
+  });
+
+  it("keeps the initial dashboard read alive for a historical body finishing after fifteen seconds", async () => {
+    vi.useFakeTimers();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      const response = Response.json(adminPayload());
+      vi.spyOn(response, "json").mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(adminPayload()), 16_000)));
+      return response;
+    });
+    try {
+      render(<AlphaExchangeAdminDashboard isOwner />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_001); });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Marketplace Listings" })).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(screen.getByRole("heading", { name: "Marketplace Listings" })).toBeTruthy();
+      expect(screen.queryByText("We could not load dashboard data right now. Please refresh and try again.")).toBeNull();
+      expect(warning).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); warning.mockRestore(); }
+  });
+
+  it.each(["en", "ar"] as const)("identifies an HTTP200 stalled body and recovers by read-only retry (%s)", async locale => {
+    vi.useFakeTimers();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let stalled = true;
+    let dashboardReads = 0;
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      dashboardReads += 1;
+      const response = Response.json(adminPayload());
+      if (stalled) vi.spyOn(response, "json").mockImplementation(() => new Promise(() => undefined));
+      return response;
+    });
+    try {
+      render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
+      expect(screen.getByRole("alert").textContent).toContain(locale === "ar" ? "استغرق تحميل لوحة الإدارة وقتًا أطول من المتوقع." : "Dashboard loading took too long.");
+      expect(within(screen.getByRole("alert")).getByText("ODR-TIMEOUT")).toBeTruthy();
+      expect(warning).toHaveBeenCalledWith("[owner-dashboard-read]", expect.objectContaining({ reason: "deadline", status: 200, jsonContentType: true, attempts: 1 }));
+      stalled = false;
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "إعادة تحميل البيانات" : "Try loading again" })); });
+      expect(screen.getByRole("heading", { name: locale === "ar" ? "عروض السوق" : "Marketplace Listings" })).toBeTruthy();
+      expect(screen.queryByText("ODR-TIMEOUT")).toBeNull();
+      expect(dashboardReads).toBe(2);
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+    } finally { vi.useRealTimers(); warning.mockRestore(); }
+  });
+
+  it("keeps invalid HTTP200 snapshots unavailable and reports only safe shape counts", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockResolvedValue(Response.json({ ...adminPayload(), users: [{ privateName: "do not log" }] }));
+    try {
+      render(<AlphaExchangeAdminDashboard isOwner />);
+      await screen.findByRole("button", { name: "Try loading again" });
+      expect(screen.queryByRole("heading", { name: "Marketplace Listings" })).toBeNull();
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith("[owner-dashboard-read]", expect.objectContaining({
+        reason: "invalid_shape", status: 200, shape: expect.objectContaining({ users: { array: true, count: 1, invalidIds: 1 } }),
+      }));
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("do not log");
+    } finally { warning.mockRestore(); }
+  });
+
+  it.each([
+  [
+    "en",
+    "http",
+    "ODR-HTTP-503",
+    "The server could not complete the dashboard request."
+  ],
+  [
+    "ar",
+    "http",
+    "ODR-HTTP-503",
+    "تعذّر على الخادم إكمال طلب لوحة الإدارة."
+  ],
+  [
+    "en",
+    "network",
+    "ODR-CONNECTION",
+    "The connection was interrupted while loading dashboard data."
+  ],
+  [
+    "ar",
+    "network",
+    "ODR-CONNECTION",
+    "انقطع الاتصال أثناء تحميل بيانات لوحة الإدارة."
+  ],
+  [
+    "en",
+    "body_network",
+    "ODR-CONNECTION",
+    "The connection was interrupted while loading dashboard data."
+  ],
+  [
+    "ar",
+    "body_network",
+    "ODR-CONNECTION",
+    "انقطع الاتصال أثناء تحميل بيانات لوحة الإدارة."
+  ],
+  [
+    "en",
+    "content",
+    "ODR-CONTENT",
+    "The server returned an unexpected type of response."
+  ],
+  [
+    "ar",
+    "content",
+    "ODR-CONTENT",
+    "أعاد الخادم استجابة من نوع غير متوقع."
+  ],
+  [
+    "en",
+    "json",
+    "ODR-JSON",
+    "The dashboard response could not be read."
+  ],
+  [
+    "ar",
+    "json",
+    "ODR-JSON",
+    "تعذّرت قراءة استجابة لوحة الإدارة."
+  ],
+  [
+    "en",
+    "shape",
+    "ODR-SHAPE",
+    "The dashboard response contained incomplete or invalid data."
+  ],
+  [
+    "ar",
+    "shape",
+    "ODR-SHAPE",
+    "احتوت استجابة لوحة الإدارة على بيانات ناقصة أو غير صالحة."
+  ]
+] as const)("identifies %s dashboard %s failure without exposing response details", async (locale, failure, reference, explanation) => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockImplementation(async () => {
+      if (failure === "network") throw new TypeError("private transport credential");
+      if (failure === "http") return Response.json({ privateName: "private server body" }, { status: 503 });
+      if (failure === "content") return new Response("<html>private account page</html>", { headers: { "Content-Type": "text/html" } });
+      if (failure === "json") return new Response("{private invalid body", { headers: { "Content-Type": "application/json" } });
+      if (failure === "shape") return Response.json({ ...adminPayload(), users: [{ privateName: "private invalid account" }] });
+      const response = Response.json(adminPayload());
+      vi.spyOn(response, "json").mockRejectedValue(new TypeError("private interrupted body"));
+      return response;
+    });
+    try {
+      render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(explanation);
+      expect(within(alert).getByText(reference).getAttribute("dir")).toBe("ltr");
+      expect(alert.textContent).toContain(locale === "ar" ? "مرجع الدعم" : "Support reference");
+      expect(alert.textContent).not.toContain("private");
+      expect(screen.queryByRole("heading", { name: locale === "ar" ? "عروض السوق" : "Marketplace Listings" })).toBeNull();
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(["http", "network", "body_network"].includes(failure) ? 2 : 1);
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+      expect(navigationState.router.refresh).not.toHaveBeenCalled();
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("private");
+    } finally { warning.mockRestore(); }
+  });
+
 });

@@ -1,3 +1,4 @@
+import { commissionIsResolved } from "./commission-owner-resolution";
 import { COMMISSION_TOLERANCE_USDT } from "@/lib/commission-tolerance.mjs";
 import "server-only";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
@@ -60,23 +61,27 @@ export async function getCommissionBatchRuntime() {
       return destination.walletAddress;
     },
     async verify(receipt, earliestTimestamp) {
+      const { commissionRecipientCutoverAt } = await import("./commission-tron-storage");
+      const retiredAt = await commissionRecipientCutoverAt();
       const destination = resolveCommissionWalletForNetwork(receipt.network);
       if (!destination.available) return { verified: false, code: "destination_unavailable" };
       if (receipt.signature.startsWith("binance-deposit:")) {
         const result = await verifyBinanceInternalCommissionDeposit({ signature: receipt.signature,
           network: receipt.network, recipient: destination.walletAddress,
-          amount: receipt.amountMicros / 1e6, earliestTimestamp, depositTimestamp: receipt.timestamp });
+          amount: receipt.amountMicros / 1e6, earliestTimestamp, depositTimestamp: receipt.timestamp,
+          ...(retiredAt !== null ? { beforeTimestamp: retiredAt } : {}) });
         return { verified: result.verified, pending: result.pending,
           code: result.verified ? "binance_verified" : result.pending ? "binance_pending" : "binance_receipt_rejected" };
       }
       if (receipt.network === "BEP20") {
         const result = await verifyBep20Commission({ txHash: receipt.signature,
           recipientWalletAddress: destination.walletAddress, amountDueUsdt: receipt.amountMicros / 1e6,
-          earliestPaymentTimestampMs: earliestTimestamp });
+          earliestPaymentTimestampMs: earliestTimestamp, ...(retiredAt !== null ? { beforeTimestamp: retiredAt } : {}) });
         return { verified: result.verified, pending: result.pending,
           code: result.verified ? "bep20_verified" : result.pending ? "bep20_pending" : "bep20_receipt_rejected" };
       }
-      return verifyCommissionBatchTronReceipt(receipt, earliestTimestamp);
+      return retiredAt === null ? verifyCommissionBatchTronReceipt(receipt, earliestTimestamp)
+        : verifyCommissionBatchTronReceipt(receipt, earliestTimestamp, undefined, retiredAt);
     },
     afterCommit: invalidateAlphaExchangeStoreCache,
   });
@@ -96,7 +101,7 @@ export async function getCommissionBatchRuntime() {
           ...batch, sellerName: names.get(batch.sellerId) ?? batch.sellerId,
           lastAttemptCode: object(attempts.find((entry) => object(entry.newValue)?.batchId === batch.id)?.newValue)?.code ?? null,
         })),
-        commissions: snapshot.commissionRecords.filter((record) => record.paymentStatus !== "paid").map((record) => ({
+        commissions: snapshot.commissionRecords.filter((record) => !commissionIsResolved(record)).map((record) => ({
           id: record.id, displayNumber: record.displayNumber, sellerId: record.sellerId,
           sellerName: names.get(record.sellerId) ?? record.sellerId,
           commissionAmount: record.commissionAmount, paymentStatus: record.paymentStatus,

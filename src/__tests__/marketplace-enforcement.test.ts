@@ -7,6 +7,8 @@ import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 import {
   createMarketplaceListing,
   downloadMarketplaceComplianceEvidenceById,
+  submitMarketplaceEnforcementPaymentBySeller,
+  updateOwnerMarketplaceComplianceRecoveryWallet,
   getSellerMarketplaceEnforcementStatus,
   invalidateAlphaExchangeStoreCache,
   issueMarketplaceEnforcementFeeByAdmin,
@@ -116,6 +118,24 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
   };
 }
 
+function seedHistoricalCase(feeAmount: number) {
+  const db = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+  const now = new Date().toISOString();
+  const address = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
+  const record = { id: "historical-case", sellerId: SELLER_ID, violationNumber: 1, status: "active" as const,
+    feeAmount, feeCurrency: "USDT" as const, recoveryWalletAddress: address, recoveryWalletNetwork: "TRC20" as const,
+    recoveryPaymentQrPayload: address, recoveryPaymentStatus: "pending_payment" as const, reason: "Historical fee",
+    issuedByUserId: ADMIN_ID, issuedAt: now, createdAt: now, updatedAt: now };
+  db.marketplaceEnforcementRecords = [record];
+  const evidence = {id:"historical-evidence",fileName:"trade-record.png",mimeType:"image/png",sizeBytes:68,
+    url:"/api/alpha-exchange/admin/sellers/seller-1/compliance-evidence/historical-evidence", uploadedAt:now, uploadedByUserId:ADMIN_ID};
+  db.marketplaceEnforcementAuditLog = [{id:"historical-audit", sellerId:SELLER_ID, enforcementRecordId:record.id, action:"fee_issued",
+    actorUserId:ADMIN_ID, createdAt:now, evidenceReferences:[evidence], metadata:{recoveryWalletAddress:address}}];
+  globalThis.__alphaExchangeMemoryEvidenceContent = new Map([["db://alpha-exchange-evidence/compliance/seller-1/historical-evidence.png",Buffer.from(TEST_EVIDENCE_DATA_URL.split(",")[1],"base64")]]);
+  invalidateAlphaExchangeStoreCache();
+  return record;
+}
+
 async function createApprovedListing() {
   const listing = await createMarketplaceListing({
     sellerId: SELLER_ID,
@@ -148,33 +168,20 @@ describe("marketplace enforcement workflow", () => {
     invalidateAlphaExchangeStoreCache();
   });
 
-  it("lets an admin issue a seller recovery charge and reopen its durable evidence", async () => {
-    const result = await issueMarketplaceEnforcementFeeByAdmin({
-      sellerId: SELLER_ID,
-      actorUserId: ADMIN_ID,
-      feeAmount: 6.25,
-      reason: "Completed trade was declined to avoid commission",
-      adminNotes: "Confirmed from the trade record.",
-      evidenceFiles: [{
-        fileName: "trade-record.png",
-        mimeType: "image/png",
-        fileData: TEST_EVIDENCE_DATA_URL,
-      }],
-    });
+  it("refuses a new recovery charge before recording evidence or a fee", async () => {
+    await expect(issueMarketplaceEnforcementFeeByAdmin({sellerId: SELLER_ID, actorUserId: ADMIN_ID, feeAmount:6.25,
+      reason:"Reviewed case", adminNotes:"Reviewed records", evidenceFiles:[{fileName:"test.png",mimeType:"image/png",fileData:TEST_EVIDENCE_DATA_URL}]
+    })).rejects.toThrow(/collection is paused/i);
+    await expect(updateOwnerMarketplaceComplianceRecoveryWallet({actorUserId:OWNER_ID,network:"TRC20",walletAddress:"TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE"})).rejects.toThrow(/collection is paused/i);
+    await expect(getSellerMarketplaceEnforcementStatus(SELLER_ID)).resolves.toMatchObject({restricted:false,totalCases:0});
+  });
 
-    expect(result).toMatchObject({
-      restricted: true,
-      activeRecord: {
-        sellerId: SELLER_ID,
-        feeAmount: 6.25,
-        feeCurrency: "USDT",
-        recoveryPaymentStatus: "pending_payment",
-      },
-    });
-    const auditEntry = result.recentAuditEntries.find((entry) => entry.action === "fee_issued");
-    const evidenceId = auditEntry?.evidenceReferences?.[0]?.id;
-    expect(evidenceId).toBeTruthy();
-
+  it("keeps historical evidence and suppresses its old receiving instructions", async () => {
+    const original = seedHistoricalCase(6.25);
+    const result = await getSellerMarketplaceEnforcementStatus(SELLER_ID);
+    expect(result.activeRecord?.id).toBe(original.id);
+    expect(JSON.stringify(result)).not.toContain(original.recoveryWalletAddress);
+    const evidenceId = result.recentAuditEntries[0]?.evidenceReferences?.[0]?.id;
     const downloaded = await downloadMarketplaceComplianceEvidenceById({
       sellerId: SELLER_ID,
       evidenceId: evidenceId!,
@@ -188,18 +195,7 @@ describe("marketplace enforcement workflow", () => {
   it("blocks seller listing edits and renew while enforcement restriction is active", async () => {
     const listing = await createApprovedListing();
 
-    await issueMarketplaceEnforcementFeeByAdmin({
-      sellerId: SELLER_ID,
-      actorUserId: ADMIN_ID,
-      feeAmount: 125,
-      reason: "Off-platform payment coercion",
-      adminNotes: "Internal compliance review completed.",
-      evidenceFiles: [{
-        fileName: "policy-violation.png",
-        mimeType: "image/png",
-        fileData: TEST_EVIDENCE_DATA_URL,
-      }],
-    });
+    seedHistoricalCase(125);
 
     await expect(updateMarketplaceListingForSeller({
       listingId: listing.id,
@@ -217,27 +213,20 @@ describe("marketplace enforcement workflow", () => {
     })).rejects.toThrow(/temporarily restricted/i);
   });
 
-  it("restores seller permissions after admin marks enforcement fee paid", async () => {
+  it("restores seller permissions only after the owner reviews an existing receipt", async () => {
     const listing = await createApprovedListing();
 
-    await issueMarketplaceEnforcementFeeByAdmin({
-      sellerId: SELLER_ID,
-      actorUserId: ADMIN_ID,
-      feeAmount: 80,
-      reason: "Policy breach",
-      adminNotes: "Internal compliance review completed.",
-      evidenceFiles: [{
-        fileName: "policy-violation.png",
-        mimeType: "image/png",
-        fileData: TEST_EVIDENCE_DATA_URL,
-      }],
-    });
+    seedHistoricalCase(80);
 
-    await markMarketplaceEnforcementFeePaidByAdmin({
-      sellerId: SELLER_ID,
-      actorUserId: ADMIN_ID,
-      reason: "Verified transfer",
-    });
+    await expect(submitMarketplaceEnforcementPaymentBySeller({sellerId:SELLER_ID,caseId:"superseded",previousTransferReference:"receipt-1"})).rejects.toThrow(/current recovery case/i);
+    await expect(submitMarketplaceEnforcementPaymentBySeller({sellerId:SELLER_ID,caseId:"historical-case"})).rejects.toThrow(/existing transfer/i);
+    await expect(markMarketplaceEnforcementFeePaidByAdmin({sellerId:SELLER_ID,actorUserId:OWNER_ID})).rejects.toThrow(/receipt/i);
+    await submitMarketplaceEnforcementPaymentBySeller({sellerId:SELLER_ID,caseId:"historical-case",previousTransferReference:"receipt-1"});
+    await expect(markMarketplaceEnforcementFeePaidByAdmin({sellerId:SELLER_ID,actorUserId:ADMIN_ID})).rejects.toThrow(/Owner access/i);
+    await markMarketplaceEnforcementFeePaidByAdmin({sellerId:SELLER_ID,actorUserId:OWNER_ID,reason:"Original receipt verified"});
+    const saved = (globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb).marketplaceEnforcementRecords?.[0];
+    expect(saved?.recoveryPaymentSubmissionNote).toBe("receipt-1");
+    expect(saved?.recoveryWalletAddress).toBe("TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE");
 
     const enforcement = await getSellerMarketplaceEnforcementStatus(SELLER_ID);
     expect(enforcement.restricted).toBe(false);
@@ -256,18 +245,7 @@ describe("marketplace enforcement workflow", () => {
   it("permanently revokes seller privileges and closes open listings", async () => {
     const listing = await createApprovedListing();
 
-    await issueMarketplaceEnforcementFeeByAdmin({
-      sellerId: SELLER_ID,
-      actorUserId: ADMIN_ID,
-      feeAmount: 90,
-      reason: "First confirmed violation",
-      adminNotes: "Internal compliance review completed.",
-      evidenceFiles: [{
-        fileName: "policy-violation.png",
-        mimeType: "image/png",
-        fileData: TEST_EVIDENCE_DATA_URL,
-      }],
-    });
+    seedHistoricalCase(90);
 
     await revokeSellerMarketplacePrivilegesByAdmin({
       sellerId: SELLER_ID,

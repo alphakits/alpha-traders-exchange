@@ -51,7 +51,7 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
   const batchContext = batchRuntime ? await batchRuntime.scanContext() : null;
   const records = await getCommissionRecordsForAutomaticReconciliation();
   const candidates = records.filter((record) => (
-    record.id && record.sellerId && record.paymentStatus !== "paid" && record.paymentVerificationStatus !== "verified"
+    (record.onchainRoute === undefined && record.checkoutPolicy === undefined) && record.id && record.sellerId && record.paymentStatus !== "paid" && record.paymentVerificationStatus !== "verified"
     && (!record.paymentSignature || (record.paymentVerificationStatus === "failed" && record.paymentExpectedAmountMode === "unique_v1"))
     && expectedMicros(record) !== null && Number.isFinite(lowerBound(record)) && lowerBound(record) > 0
   ));
@@ -65,7 +65,9 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
       BEP20: scanBep20CommissionDeposits, BINANCE_DEPOSITS: scanBinanceCommissionDeposits } });
   const binance = history.providers.BINANCE_DEPOSITS;
   const binanceHistoryComplete = binance?.configured && binance.complete;
-  const deposits = history.deposits;
+  const { commissionRecipientCutoverAt } = await import("@/lib/commission-tron-storage");
+  const retiredAt = await commissionRecipientCutoverAt();
+  const deposits = retiredAt === null ? history.deposits : history.deposits.filter(receipt => receipt.timestamp < retiredAt);
   summary.historyComplete = history.complete;
   for (const provider of ["TRC20", "BEP20", "BINANCE_DEPOSITS"] as const) {
     const value = history.providers[provider]!;

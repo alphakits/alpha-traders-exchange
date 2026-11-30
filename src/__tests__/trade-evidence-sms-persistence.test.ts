@@ -5,7 +5,7 @@ import type { Pool } from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { publishRealtimeEvent } from "@/lib/realtime";
-import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
+import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, updatePurchaseRequestStatus, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
@@ -29,6 +29,32 @@ function upload(side: "buyer" | "seller" = "seller") {
 
 async function status() {
   return (await database.query<{ status: string }>("select status from alpha_exchange.purchase_requests where id='receipt-trade'")).rows[0].status;
+}
+
+async function addOpenDispute() {
+  const snapshot = await repository.loadSnapshot();
+  const request = snapshot.purchaseRequests[0];
+  const now = new Date().toISOString();
+  snapshot.disputes.push({ id: "receipt-dispute", tradeId: request.tradeId!, purchaseRequestId: request.id,
+    openedByUserId: "buyer", sellerId: "seller", buyerId: "buyer", reason: "Please review this synthetic trade.",
+    status: "open", createdAt: now, updatedAt: now });
+  request.timeline.push({ id: "receipt-dispute-event", type: "dispute_opened", actorUserId: "buyer", actorRole: "buyer",
+    message: "Dispute opened for this trade.", createdAt: now });
+  request.actionReminderState = { stage: "usdt_release_pending", actionStartedAt: now,
+    seller: { userId: "seller", lastSentAt: now, reminderCount: 1 } };
+  request.updatedAt = now;
+  for (const user of snapshot.users) user.notificationPreferences!.inApp = true;
+  await repository.saveSnapshot(snapshot, { selectedTables: ["disputes", "purchase_requests", "users"] });
+  invalidateAlphaExchangeStoreCache();
+  return snapshot;
+}
+
+async function resolveFixtureDispute() {
+  const snapshot = await repository.loadSnapshot();
+  snapshot.disputes[0].status = "resolved";
+  snapshot.disputes[0].updatedAt = new Date().toISOString();
+  await repository.saveSnapshot(snapshot, { selectedTables: ["disputes"] });
+  invalidateAlphaExchangeStoreCache();
 }
 
 beforeAll(async () => {
@@ -288,5 +314,106 @@ describe("atomic seller receipt SMS persistence", () => {
     await expect(upload()).resolves.toMatchObject({ request: { status: "usdt_sent" } });
     expect((await database.query("select event_key from alpha_exchange.sms_deliveries order by event_key")).rows)
       .toEqual([{ event_key: "trade:other:usdt-sent:buyer:buyer" }, { event_key: "trade:receipt-trade:usdt-sent:buyer:buyer" }]);
+  });
+});
+
+describe("disputed receipt lifecycle protection", () => {
+  it.each(["buyer", "seller"] as const)("stores %s evidence during a dispute without advancing lifecycle or financial state", async side => {
+    // Buyer accepted + dispute also covers recovered historical inconsistent records.
+    if (side === "buyer") await database.exec("update alpha_exchange.purchase_requests set status='accepted',payload=jsonb_set(payload,'{status}','\"accepted\"')");
+    const before = await addOpenDispute();
+    const initialStatus = before.purchaseRequests[0].status;
+    vi.mocked(publishRealtimeEvent).mockClear();
+    beforeQuery = sql => { if (sql === "commit") expect(publishRealtimeEvent).not.toHaveBeenCalled(); };
+    const result = await upload(side);
+    beforeQuery = undefined;
+
+    expect(result.metrics).toMatchObject({ autoAdvancedToPaymentSent: false, autoAdvancedToUsdtSent: false, replayed: false });
+    expect(result.request.status).toBe(initialStatus);
+    const after = await repository.loadSnapshot();
+    expect(after.purchaseRequests[0]).toMatchObject({ status: initialStatus,
+      actionReminderState: before.purchaseRequests[0].actionReminderState, usdtAmount: "100", fiatAmount: "320" });
+    expect(after.purchaseRequests[0].paymentSentAt).toBeUndefined();
+    expect(after.purchaseRequests[0].usdtSentAt).toBeUndefined();
+    expect(after.purchaseRequests[0].timeline.map(entry => entry.type)).toEqual(["dispute_opened", `${side}_evidence_uploaded`]);
+    expect(after.disputes).toEqual(before.disputes);
+    expect(after.marketplaceListings).toEqual(before.marketplaceListings);
+    expect(after.commissionRecords).toEqual(before.commissionRecords);
+    expect(after.smsDeliveries).toEqual([]);
+    expect(after.notifications).toHaveLength(1);
+    expect(after.notifications[0]).toMatchObject({ title: "Trade evidence updated", userId: side === "buyer" ? "seller" : "buyer" });
+    const bytes = (await database.query<{ content: Uint8Array }>("select content from alpha_exchange.evidence")).rows[0].content;
+    expect(Buffer.from(bytes)).toEqual(png);
+  });
+
+  it("keeps disputed receipt retries idempotent, even after resolution, until an explicit seller action", async () => {
+    await addOpenDispute();
+    const first = await upload();
+    const before = await repository.loadSnapshot();
+    vi.mocked(publishRealtimeEvent).mockClear();
+    const replay = await upload();
+    expect(replay.metrics).toMatchObject({ replayed: true, autoAdvancedToUsdtSent: false });
+    expect(replay.request.sellerEvidence?.id).toBe(first.request.sellerEvidence?.id);
+    expect(await repository.loadSnapshot()).toEqual(before);
+    expect(publishRealtimeEvent).not.toHaveBeenCalled();
+    await expect(updatePurchaseRequestStatus({ requestId: "receipt-trade", actorUserId: "seller",
+      actorRole: "approved_seller", nextStatus: "usdt_sent" })).rejects.toMatchObject({ code: "trade-disputed" });
+
+    await resolveFixtureDispute();
+    expect((await upload()).metrics).toMatchObject({ replayed: true, autoAdvancedToUsdtSent: false });
+    expect(await status()).toBe("usdt_release_pending");
+    await expect(updatePurchaseRequestStatus({ requestId: "receipt-trade", actorUserId: "seller",
+      actorRole: "approved_seller", nextStatus: "usdt_sent" })).resolves.toMatchObject({ request: { status: "usdt_sent" } });
+    expect(await status()).toBe("usdt_sent");
+  });
+
+  it("uses a dispute committed before the upload acquires its transaction", async () => {
+    const begin = repository.beginTradeLifecycleTransaction.bind(repository);
+    vi.spyOn(repository, "beginTradeLifecycleTransaction").mockImplementationOnce(async (...args) => {
+      await addOpenDispute();
+      return begin(...args);
+    });
+    const result = await upload();
+    expect(result.metrics.autoAdvancedToUsdtSent).toBe(false);
+    expect(await status()).toBe("usdt_release_pending");
+    expect((await repository.loadSnapshot()).disputes[0].status).toBe("open");
+  });
+
+  it("rebases a fallback upload when a dispute opens after its read but before commit", async () => {
+    vi.spyOn(repository, "beginTradeLifecycleTransaction").mockResolvedValue(null);
+    const persist = repository.saveSnapshot.bind(repository);
+    vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (snapshot, options) => {
+      await addOpenDispute();
+      return persist(snapshot, options);
+    });
+    vi.mocked(publishRealtimeEvent).mockClear();
+    const result = await upload();
+    expect(result.metrics).toMatchObject({ autoAdvancedToPaymentSent: false, autoAdvancedToUsdtSent: false });
+    const after = await repository.loadSnapshot();
+    expect(after.purchaseRequests[0].status).toBe("usdt_release_pending");
+    expect(after.purchaseRequests[0].usdtSentAt).toBeUndefined();
+    expect(after.purchaseRequests[0].timeline.map(entry => entry.type)).toEqual(["dispute_opened", "seller_evidence_uploaded"]);
+    expect(after.disputes[0].status).toBe("open");
+    expect(after.tradeEvidenceFiles).toHaveLength(1);
+    expect(after.smsDeliveries).toEqual([]);
+    expect(after.notifications.map(notice => notice.title)).toEqual(["Trade evidence updated"]);
+    expect(vi.mocked(publishRealtimeEvent).mock.calls.filter(([event]) => event.type === "trade.status_changed")
+      .every(([event]) => (event.payload as { status: string }).status === "usdt_release_pending")).toBe(true);
+  });
+
+  it("rechecks a resolved dispute before committing a stale fallback evidence decision", async () => {
+    await addOpenDispute();
+    vi.spyOn(repository, "beginTradeLifecycleTransaction").mockResolvedValue(null);
+    const persist = repository.saveSnapshot.bind(repository);
+    vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (snapshot, options) => {
+      await resolveFixtureDispute();
+      return persist(snapshot, options);
+    });
+    expect((await upload()).metrics.autoAdvancedToUsdtSent).toBe(true);
+    const after = await repository.loadSnapshot();
+    expect(after.purchaseRequests[0].status).toBe("usdt_sent");
+    expect(after.disputes[0].status).toBe("resolved");
+    expect(after.tradeEvidenceFiles).toHaveLength(1);
+    expect(after.smsDeliveries).toHaveLength(1);
   });
 });

@@ -50,25 +50,20 @@ describe("owner trade actions", () => {
     expect(screen.getByRole("status").textContent).toContain("Action saved");
   });
 
-  it("retains an uncertain closure and verifies with a read instead of replaying the write", async () => {
-    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("Connection interrupted")).mockImplementation(async () => snapshot());
+  it("recovers an interrupted closure automatically using the exact canonical trade", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("Connection interrupted"))
+      .mockImplementation(async () => Response.json({ request: { ...trade("review_open"), closedAt: "2026-11-28T00:00:00Z" }, hasOpenDispute: false }));
     vi.stubGlobal("fetch", fetchMock);
     const updated = vi.fn();
     render(<TradeOwnerActions locale="en" isOwner request={trade("review_open")} onUpdated={updated} />);
     fireEvent.click(screen.getByRole("button", { name: "Force close trade" }));
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Owner reviewed history" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm action" }));
-    await screen.findByRole("alert");
-    expect((screen.getByLabelText("Reason") as HTMLTextAreaElement).value).toBe("Owner reviewed history");
-    expect(disabled("Confirm action")).toBe(true);
-    expect(disabled("Verify current state")).toBe(true);
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
     await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/alpha-exchange/admin/purchase-requests/trade-1/force-close");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/alpha-exchange/trade-room/trade-1?view=history");
     expect(fetchMock.mock.calls[1][1].method).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("No action was repeated");
   });
 
@@ -104,7 +99,7 @@ describe("owner trade actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "تأكيد الإجراء" }));
     await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls[0][0]).toBe("/api/alpha-exchange/admin/purchase-requests/trade-1/force-close");
-    expect(disabled("إلغاء الصفقة")).toBe(true);
+    await waitFor(() => expect(disabled("إلغاء الصفقة")).toBe(true));
   });
   it("retains stage and dispute restrictions for an ordinary admin", () => {
     render(<TradeOwnerActions locale="en" isOwner={false} request={trade("payment_sent")} openDispute={{ id: "open", status: "open" } as TradeDisputeCase} onUpdated={vi.fn()} />);
@@ -114,89 +109,79 @@ describe("owner trade actions", () => {
 });
 
 
-describe("trade action uncertainty recovery", () => {
+describe("automatic trade action recovery", () => {
   function confirmCompletion() {
     fireEvent.click(screen.getByRole("button", { name: "Mark as completed" }));
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Verified delivery" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm action" }));
   }
-
-  it("keeps a saved action protected when readback fails, including after remount", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ success: true })).mockRejectedValueOnce(new Error("Offline")).mockImplementation(async () => snapshot());
+  it("finishes a confirmed action even when a following read fails", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ success: true })).mockRejectedValue(new Error("Offline"));
     vi.stubGlobal("fetch", fetchMock);
     const updated = vi.fn();
-    const view = render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
-    confirmCompletion();
-    await screen.findByRole("alert");
-    expect(screen.getByRole("status").textContent).toBe("Action saved.");
-    expect(disabled("Mark as completed")).toBe(true);
-    view.unmount();
     render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
+    confirmCompletion();
+    await screen.findByText("✅ Action saved.");
+    expect(updated).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toBeNull();
+    expect(disabled("Cancel trade")).toBe(false);
     expect(disabled("Mark as completed")).toBe(true);
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
     expect(fetchMock.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
   });
-
-  it("retains a saved receipt after navigation without updating an unmounted page", async () => {
+  it("clears a confirmed action after unmount without updating an unmounted page", async () => {
     let finish!: (response: Response) => void;
-    const fetchMock = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; })).mockImplementation(async () => snapshot());
+    const fetchMock = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
     vi.stubGlobal("fetch", fetchMock);
     const updated = vi.fn();
     const view = render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
-    confirmCompletion();
-    view.unmount();
-    finish(Response.json({ success: true }));
-    await waitFor(() => expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toContain('"outcome":"saved"'));
+    confirmCompletion(); view.unmount(); finish(Response.json({ success: true }));
+    await waitFor(() => expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toBeNull());
     expect(updated).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
-    expect(disabled("Mark as completed")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
-    expect(fetchMock.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
   });
-
-  it("keeps completion protected when a fresh read does not yet confirm completion", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json({ request: trade("accepted"), hasOpenDispute: false })));
-    render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={vi.fn()} />);
-    confirmCompletion();
-    await screen.findByRole("alert");
-    expect(disabled("Mark as completed")).toBe(true);
-    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toContain('"outcome":"saved"');
-  });
-
-  it("does not accept malformed success as a saved receipt", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ success: false })));
+  it("does not infer completion from an unchanged or wrong canonical trade", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("Lost reply"))
+      .mockResolvedValue(Response.json({ request: { id: "different", status: "completed" }, hasOpenDispute: false }));
+    vi.stubGlobal("fetch", fetchMock);
     const updated = vi.fn();
     render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
     confirmCompletion();
-    await screen.findByRole("alert");
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(disabled("Mark as completed")).toBe(true);
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, options]) => options.method !== "POST").length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
     expect(updated).not.toHaveBeenCalled();
+    expect(disabled("Mark as completed")).toBe(true);
+    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toContain('"outcome":"unknown"');
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
   });
-
-  it("requires the exact trade on readback and blocks further changes after access loss", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ success: true }))
-      .mockResolvedValueOnce(Response.json({ request: { id: "other", status: "completed" }, hasOpenDispute: false }))
-      .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  it("resolves a lost reply automatically and never repeats the write", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("Lost reply")).mockImplementation(async () => snapshot());
     vi.stubGlobal("fetch", fetchMock);
     render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={vi.fn()} />);
     confirmCompletion();
-    await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Verify current state" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull());
+    await screen.findByText("✅ Trade updated automatically. No action was repeated.");
+    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toBeNull();
+    expect(fetchMock.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
+  });
+  it("blocks further writes when automatic readback reports access loss", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("Lost reply")).mockResolvedValue(Response.json({}, { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={vi.fn()} />);
+    confirmCompletion();
+    await screen.findByText(/Trade access is no longer available/);
     expect(screen.queryByRole("button", { name: "Mark as completed" })).toBeNull();
     expect(fetchMock.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
   });
-
-  it("sends nothing if session recovery storage is unavailable", async () => {
+  it("automatically retires a legacy saved marker without blocking controls", async () => {
+    sessionStorage.setItem("alpha-pending-trade-action:trade-1", JSON.stringify({ id: "old-receipt", action: "force-complete", outcome: "saved" }));
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Offline")));
+    render(<TradeOwnerActions locale="en" isOwner request={trade("completed")} onUpdated={vi.fn()} />);
+    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).toBeNull();
+    expect(disabled("Force close trade")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Verify current state" })).toBeNull();
+  });
+  it("sends nothing if recovery storage is unavailable", async () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage unavailable"); });
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock);
     render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={vi.fn()} />);
     confirmCompletion();
     await screen.findByRole("alert");

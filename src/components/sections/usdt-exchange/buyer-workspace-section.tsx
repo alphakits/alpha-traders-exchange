@@ -156,12 +156,12 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                 </div>
                 <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
                   <Link href={`/trade-room/${pendingBuyerReviewTrade.id}`}>
-                    <Button size="sm" className="w-full sm:w-auto">
+                    <Button variant="exchange" size="sm" className="w-full sm:w-auto">
                       {isAr ? "إضافة تقييم" : "Leave Feedback"}
                     </Button>
                   </Link>
                   <Link href={`/trade-room/${pendingBuyerReviewTrade.id}`}>
-                    <Button size="sm" variant="secondary" className="w-full sm:w-auto">
+                    <Button size="sm" variant="exchange-secondary" className="w-full sm:w-auto">
                       {isAr ? "عرض الصفقة السابقة" : "View Previous Trade"}
                     </Button>
                   </Link>
@@ -183,7 +183,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                   </div>
                 </div>
                 <Link href={`/trade-room/${archivedConfirmationTrade.id}`} className="shrink-0">
-                  <Button size="sm" className="w-full sm:w-auto">
+                  <Button variant="exchange" size="sm" className="w-full sm:w-auto">
                     {isAr ? "فتح غرفة التداول" : "Open Trade Room"}
                   </Button>
                 </Link>
@@ -225,7 +225,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                 {desktopNavigation && purchaseRequestsState === "error" ? (
                   <div role="alert" className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-100">
                     <p>{isAr ? "تعذر تحميل أحدث صفقاتك. حاول مرة أخرى." : "We couldn't load your latest trades. Please try again."}</p>
-                    <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={onRetryPurchaseRequests}>
+                    <Button type="button" size="sm" variant="exchange-secondary" className="mt-3" onClick={onRetryPurchaseRequests}>
                       {isAr ? "إعادة المحاولة" : "Retry"}
                     </Button>
                   </div>
@@ -240,10 +240,10 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                         : (isAr ? "لا توجد صفقات مطابقة للفلاتر الحالية." : "No trades found for current filters.")}</p>
                     <p className="mt-1 text-xs text-[#9CA3AF]">{isAr ? "تصفح البائعين لبدء صفقة جديدة، أو راجع سجل صفقاتك." : "Browse sellers to start a new trade, or review your trade history."}</p>
                     <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      <Button type="button" size="sm" variant="secondary" onClick={onBrowseSellers}>
+                      <Button type="button" size="sm" variant="exchange-secondary" onClick={onBrowseSellers}>
                         {isAr ? "تصفح البائعين" : "Browse Sellers"}
                       </Button>
-                      {buyerRequests.length > 0 ? <Button type="button" size="sm" variant="secondary" onClick={() => { setBuyerTradeQuery(""); setBuyerTradeStatus("all"); }}>
+                      {buyerRequests.length > 0 ? <Button type="button" size="sm" variant="exchange-secondary" onClick={() => { setBuyerTradeQuery(""); setBuyerTradeStatus("all"); }}>
                         {isAr ? "عرض جميع الصفقات" : "View All Trades"}
                       </Button> : null}
                     </div>
@@ -277,6 +277,8 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                       const presentation = getTradeQueuePresentation(request, "buyer", isAr);
                       const isExpanded = buyerExpandedTradeId === request.id;
                       const isCashTrade = isCashTradePaymentMethod(request.paymentMethod);
+                      const pendingProposal = request.termsProposal?.status === "pending" && (request.status === "pending" || request.status === "accepted") ? request.termsProposal : null;
+                      const reviewOfferLabel = isAr ? "مراجعة عرض البائع" : "Review seller offer";
                       return (
                         <div key={request.id} className="border-t border-white/10 first:border-t-0">
                           <button
@@ -295,13 +297,20 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                               <span className={`rounded-full border px-2.5 py-1 font-semibold tracking-[0.08em] ${presentation.badgeTone}`}>{currencyText(presentation.badge)}</span>
                             </div>
                             <div className="text-sm text-[#D1D5DB]">
-                              <p>{currencyText(`${request.usdtAmount} USDT`)}</p>
-                              <p className="mt-1 text-xs text-[#9CA3AF]">{currencyText(`${toNumber(request.fiatAmount).toLocaleString("en-IL")} ${request.currency}`)}</p>
+                              <p>{currencyText(`${pendingProposal?.usdtAmount ?? request.usdtAmount} USDT`)}</p>
+                              <p className="mt-1 text-xs text-[#9CA3AF]">{currencyText(`${toNumber(pendingProposal?.fiatAmount ?? request.fiatAmount).toLocaleString("en-IL")} ${request.currency}`)}</p>
                             </div>
                             <p className="text-sm text-[#D1D5DB]">{currencyText(paymentMethodEmoji(request.paymentMethod))} {currencyText(paymentMethodLabel(request.paymentMethod, isAr))}</p>
                             <p className="text-sm text-[#D1D5DB]">{new Date(request.completedAt ?? request.updatedAt).toLocaleDateString(isAr ? "ar-IL" : "en-IL")}</p>
                             <p className="text-sm text-[#C9A227] md:text-end">{isExpanded ? (isAr ? "إخفاء" : "Hide") : (isAr ? "توسيع" : "Expand")}</p>
                           </button>
+                          {pendingProposal ? <div className="mx-4 mb-3 rounded-xl border border-sky-300/25 bg-sky-400/10 p-3" data-testid="buyer-pending-counter-offer">
+                            <p className="text-sm font-semibold text-sky-100">{isAr ? "عرض جديد من البائع — ردك مطلوب" : "New seller offer — your response is needed"}</p>
+                            <p dir="ltr" className="mt-2 break-words text-sm tabular-nums">{currencyText(`${pendingProposal.usdtAmount} USDT · ${pendingProposal.pricePerUsdt} ${request.currency}/USDT`)}</p>
+                            <p className="mt-1 text-sm">{isAr ? "الإجمالي المقترح" : "Proposed total"}: {currencyText(`${pendingProposal.fiatAmount} ${request.currency}`)}</p>
+                            {request.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="mt-1 text-xs text-[#D1D5DB]">{isAr ? "يشمل عمولة المشتري 1%." : "Includes the buyer’s 1% fee."}</p> : null}
+                            <Button type="button" variant="exchange" className="mt-3 min-h-11 w-full sm:w-auto" onMouseEnter={() => handlePrefetchTradeRoom(request.id)} onFocus={() => handlePrefetchTradeRoom(request.id)} onClick={() => handleOpenTradeRoom(request.id)}>{reviewOfferLabel}</Button>
+                          </div> : null}
                           {isExpanded ? (
                             <div id={`buyer-trade-details-${request.id}`} className="space-y-3 border-t border-white/10 bg-black/25 px-4 py-4">
                               <div className="grid gap-2 text-sm md:grid-cols-3">
@@ -313,21 +322,21 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                               </div>
                               <div className="rounded-xl border border-[#6CAEFF]/25 bg-[#6CAEFF]/10 p-3 text-xs text-[#D1D5DB]">
                                 <p className="font-medium text-white">{currencyText(paymentMethodEmoji(request.paymentMethod))} {isAr ? "تعليمات الصفقة" : "Trade Instructions"}</p>
-                                <p className="mt-1">{currencyText(paymentMethodTradeInstruction(request.paymentMethod, "buyer", isAr))}</p>
+                                <p className="mt-1">{currencyText(pendingProposal ? (isAr ? "راجع عرض البائع ووافق عليه أو ارفضه قبل متابعة الدفع." : "Review the seller’s offer and accept or decline it before continuing with payment.") : paymentMethodTradeInstruction(request.paymentMethod, "buyer", isAr))}</p>
                                 <p className="mt-1">{isAr ? <>راجع التفاصيل في <Link href="/safety-trust" locale={locale} className="text-[#93C5FD] underline underline-offset-2">مركز الأمان والثقة</Link>.</> : <>Review details in the <Link href="/safety-trust" locale={locale} className="text-[#93C5FD] underline underline-offset-2">Safety & Trust Center</Link>.</>}</p>
                               </div>
                               <div className="flex flex-wrap gap-2">
-                                <Button type="button" size="sm" variant={isCashTrade ? "default" : "secondary"} onMouseEnter={() => handlePrefetchTradeRoom(request.id)} onFocus={() => handlePrefetchTradeRoom(request.id)} onClick={() => handleOpenTradeRoom(request.id)}>
-                                  {isCashTrade ? (isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade") : (isAr ? "فتح غرفة التداول" : "Open Trade Room")}
+                                <Button type="button" size="sm" variant={pendingProposal || isCashTrade ? "exchange" : "exchange-secondary"} onMouseEnter={() => handlePrefetchTradeRoom(request.id)} onFocus={() => handlePrefetchTradeRoom(request.id)} onClick={() => handleOpenTradeRoom(request.id)}>
+                                  {pendingProposal ? reviewOfferLabel : isCashTrade ? (isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade") : (isAr ? "فتح غرفة التداول" : "Open Trade Room")}
                                 </Button>
                                 {!isCashTrade ? (
                                   <>
-                                    <Button type="button" size="sm" disabled={request.status !== "accepted" || !request.buyerEvidence} onClick={() => handleBuyerTradeStatus(request, "payment_sent")}>
+                                    <Button variant="exchange" type="button" size="sm" disabled={Boolean(pendingProposal) || request.status !== "accepted" || !request.buyerEvidence} onClick={() => handleBuyerTradeStatus(request, "payment_sent")}>
                                       {isAr ? "تحديد الدفعة كمُرسلة" : "Mark Payment Sent"}
                                     </Button>
                                   </>
                                 ) : null}
-                                <Button type="button" size="sm" variant="secondary" disabled={!canCancelBuyerHistoryRequest(request, sessionUser?.id)} onClick={() => handleBuyerTradeStatus(request, "cancelled")}>
+                                <Button type="button" size="sm" variant="exchange-secondary" disabled={!canCancelBuyerHistoryRequest(request, sessionUser?.id)} onClick={() => handleBuyerTradeStatus(request, "cancelled")}>
                                   {isAr ? "إلغاء" : "Cancel"}
                                 </Button>
                               </div>
@@ -373,7 +382,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                                       <Button
                                         type="button"
                                         size="sm"
-                                        variant="secondary"
+                                        variant="exchange-secondary"
                                         disabled={!buyerEvidenceFiles[request.id] || evidenceUploading[`${request.id}:buyer`]}
                                         onClick={() => {
                                           const file = buyerEvidenceFiles[request.id];
@@ -399,7 +408,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                                 >
                                   <Textarea aria-label={isAr ? "إضافة تقييم للصفقة" : "Leave trade review"} placeholder={isAr ? "أضف تقييماً واحداً بعد اكتمال الصفقة" : "Leave one review after completed trade"} value={tradeReviewDrafts[request.id] ?? ""} onChange={(event) => setTradeReviewDrafts((prev) => ({ ...prev, [request.id]: event.target.value }))} />
                                   <div>
-                                    <Button type="submit" size="sm" variant="secondary">{isAr ? "إرسال تقييم المشتري" : "Submit Buyer Review"}</Button>
+                                    <Button type="submit" size="sm" variant="exchange-secondary">{isAr ? "إرسال تقييم المشتري" : "Submit Buyer Review"}</Button>
                                   </div>
                                 </form>
                               ) : null}
@@ -426,7 +435,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                   <div className="flex justify-center">
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="exchange-secondary"
                       onClick={() => setBuyerTradeVisibleCount((value) => (
                         value >= sortedBuyerRequests.length ? (isMobileViewport ? 1 : 2) : sortedBuyerRequests.length
                       ))}
@@ -436,7 +445,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                   </div>
                 ) : buyerTradeVisibleCount > (isMobileViewport ? 1 : 2) ? (
                   <div className="flex justify-center">
-                    <Button type="button" variant="secondary" onClick={() => setBuyerTradeVisibleCount(isMobileViewport ? 1 : 2)}>
+                    <Button type="button" variant="exchange-secondary" onClick={() => setBuyerTradeVisibleCount(isMobileViewport ? 1 : 2)}>
                       {isAr ? "عرض أقل" : "Show less"}
                     </Button>
                   </div>

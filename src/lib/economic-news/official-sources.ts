@@ -39,6 +39,13 @@ export function officialSourceUrl(event: CalendarEvent): string | null {
     if (key.includes("pce-")) return `https://www.bea.gov/news/${month[2]}/personal-income-and-outlays-${month[1].toLowerCase()}-${month[2]}`;
     if (key.endsWith("trade-balance")) return `https://www.bea.gov/news/${month[2]}/us-international-trade-goods-and-services-${month[1].toLowerCase()}-${month[2]}`;
   }
+  if (key === "official-bea-gdp-second") {
+    const quarter = /^Q([1-4]) (\d{4})$/.exec(event.reference ?? "");
+    if (!quarter) return null;
+    const ordinal = ["1st", "2nd", "3rd", "4th"][Number(quarter[1]) - 1];
+    const period = `${ordinal}-quarter${quarter[1] === "4" ? "-and-year" : ""}-${quarter[2]}`;
+    return `https://www.bea.gov/news/${event.scheduledAt.slice(0, 4)}/gdp-second-estimate-and-corporate-profits-${period}`;
+  }
   if (key === "official-bea-gdp-advance") return "https://www.bea.gov/news/current-releases";
   // Unstructured speeches require verified editorial summaries, not fabricated sentiment.
   return null;
@@ -114,7 +121,7 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
     if (!ref || !monthName) return null;
     const match = new RegExp(`In the week ending ${monthName} ${Number(ref[1])}, the advance figure for seasonally adjusted initial claims was ([\\d,]+)`, "i").exec(text);
     const lag = Date.parse(event.scheduledAt.slice(0, 10)) - Date.parse(`${monthName} ${ref[1]}, ${ref[3]} UTC`);
-    if (!match || lag < 5 * 86_400_000 || lag > 7 * 86_400_000) return null;
+    if (!match || lag < 4 * 86_400_000 || lag > 7 * 86_400_000) return null;
     actual = `${Number(match[1].replaceAll(",", "")) / 1000}K`;
     // Continuing claims below this paragraph are a different series and week.
     const initialClaims = text.slice(match.index).split(/(?:The )?4-week moving average|advance seasonally adjusted insured/i)[0];
@@ -194,16 +201,26 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
     if (key.includes("pce-") && m && new RegExp(`Personal Income and Outlays, ${reference}`, "i").test(text)) {
       const section = key.endsWith("yoy") ? /From the same month one year ago,[^]*?(?=Personal Income and Related|Annual Update|Technical Notes|$)/i.exec(text)?.[0]
         : /From the preceding month,[^]*?(?=From the same month|Personal Income and Related|$)/i.exec(text)?.[0];
-      if (section) actual = change(section, key.includes("core-pce") ? `Excluding food and energy, the PCE price index ${percent}` : `the PCE price index (?:for ${m} )?${percent}`);
+      if (section) actual = change(section, key.includes("core-pce") ? `Excluding food and energy, the PCE price index (?:also )?${percent}` : `the PCE price index (?:for ${m} )?${percent}`);
     } else if (key.endsWith("trade-balance") && m && new RegExp(`International Trade in Goods and Services, ${reference}`, "i").test(text) && /adjusted for seasonality/i.test(text)) {
       const value = new RegExp(`goods and services (deficit|surplus) was \\$([\\d.]+) billion in ${m}`, "i").exec(text);
       if (value) actual = `${value[1].toLowerCase() === "deficit" ? "-" : ""}${value[2]}B`;
       const prior = /from \$([\d.]+) billion in \w+, revised/i.exec(text);
       if (prior && value) revised = `${value[1].toLowerCase() === "deficit" ? "-" : ""}${prior[1]}B`;
+    } else if (key.endsWith("gdp-second")) {
+      const quarter = /^Q([1-4]) (\d{4})$/.exec(reference);
+      const ordinal = quarter && ["first", "second", "third", "fourth"][Number(quarter[1]) - 1];
+      const label = quarter && ["1st", "2nd", "3rd", "4th"][Number(quarter[1]) - 1];
+      // The exact estimate and quarter must identify the release itself; references
+      // to an earlier estimate in revision notes are not publication evidence.
+      const title = quarter && new RegExp(`GDP \\(Second Estimate\\) and Corporate Profits, ${label} Quarter${quarter[1] === "4" ? " and Year" : ""} ${quarter[2]}`, "i");
+      if (quarter && title?.test(text) && /according to the second estimate released today/i.test(text)) {
+        actual = change(text, `Real gross domestic product \\(\\s*GDP\\s*\\) ${direction} at an annual rate of ${number} percent in the ${ordinal} quarter of ${quarter[2]}`);
+      }
     } else if (key.endsWith("gdp-advance")) {
       const quarter = /^Q([1-4]) (\d{4})$/.exec(reference);
       const ordinal = quarter && ["first", "second", "third", "fourth"][Number(quarter[1]) - 1];
-      if (quarter && /advance.*estimate/i.test(text)) actual = change(text, `Real gross domestic product \\(GDP\\) ${direction} at an annual rate of ${number} percent in the ${ordinal} quarter of ${quarter[2]}`);
+      if (quarter && /advance.*estimate/i.test(text)) actual = change(text, `Real gross domestic product \\(\\s*GDP\\s*\\) ${direction} at an annual rate of ${number} percent in the ${ordinal} quarter of ${quarter[2]}`);
     }
   } else if (event.agency === "census" && m) {
     if (key.includes("durable-goods") && new RegExp(`INVENTORIES AND ORDERS ${reference}`, "i").test(text) && /seasonal(?:ly)? adjust|adjusted for seasonal/i.test(text)) {

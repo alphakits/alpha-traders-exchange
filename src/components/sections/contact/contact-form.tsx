@@ -2,7 +2,8 @@
 
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { ActionFeedback } from "@/components/ui/action-feedback";
-import { useState, useRef, useId } from "react";
+import { useState, useRef, useId, useEffect } from "react";
+import { fetchClientJson } from "@/lib/client-request-deadline";
 import { Loader2, CheckCircle2, AlertCircle, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +37,7 @@ const T = {
     successTitle: "Message received!",
     successBody: "Your message has been received and will be reviewed shortly.",
     errorGeneric: "Something went wrong. Please try again.",
+    errorUnconfirmed: "We could not confirm receipt. Your message may already have been saved. Check with support before sending it again.",
     errorRate: "Too many requests. Please wait a moment and try again.",
     errorValidation: "Please fix the highlighted fields and try again.",
     required: "Required",
@@ -63,6 +65,7 @@ const T = {
     successTitle: "تم استلام رسالتك!",
     successBody: "تم استلام رسالتك وستتم مراجعتها قريباً.",
     errorGeneric: "حدث خطأ ما. يرجى المحاولة مجدداً.",
+    errorUnconfirmed: "لم نتمكن من تأكيد الاستلام. ربما تم حفظ رسالتك بالفعل. تحقّق مع الدعم قبل إرسالها مرة أخرى.",
     errorRate: "طلبات كثيرة جداً. يرجى الانتظار قليلاً والمحاولة مجدداً.",
     errorValidation: "يرجى تصحيح الحقول المميزة والمحاولة مجدداً.",
     required: "مطلوب",
@@ -182,6 +185,8 @@ export function ContactForm({
   const [learningDetails, setLearningDetails] = useState<{ experience: LearningDetails["experience"] | ""; availability: string }>({ experience: "", availability: "" });
   const honeypotRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
+  const requestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { requestRef.current?.abort(); }, []);
 
   const setLearning = (field: "experience" | "availability") => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const value = e.target.value;
@@ -216,9 +221,12 @@ export function ContactForm({
     setErrorMsg("");
     setFieldErrors({});
 
+    const controller = new AbortController();
+    requestRef.current = controller;
     try {
-      const res = await fetch("/api/contact", {
+      const { response: res, payload } = await fetchClientJson<unknown>("/api/contact", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-Locale": locale },
         body: JSON.stringify({
           ...values,
@@ -233,8 +241,12 @@ export function ContactForm({
         }),
       });
 
+      if (controller.signal.aborted) return;
+      const data = payload && typeof payload === "object" && !Array.isArray(payload)
+        ? payload as { ok?: unknown; error?: unknown; issues?: unknown }
+        : {};
+
       if (isLearningInterest && res.status === 409) {
-        const data = await res.json().catch(() => ({}));
         if (data.error === "mentorship_intake_closed") {
           setIntakeClosed(true);
           setStatus("error");
@@ -250,8 +262,7 @@ export function ContactForm({
       }
 
       if (res.status === 400) {
-        const data = await res.json().catch(() => ({}));
-        if (data.issues) {
+        if (data.issues && typeof data.issues === "object" && !Array.isArray(data.issues)) {
           const mapped: Record<string, string> = {};
           for (const [k, msgs] of Object.entries(data.issues as Record<string, string[]>)) {
             const code = Array.isArray(msgs) ? msgs[0] : undefined;
@@ -269,7 +280,17 @@ export function ContactForm({
 
       if (!res.ok) {
         setStatus("error");
-        setErrorMsg(t.errorGeneric);
+        // Only this explicit response is known to precede the database write.
+        // Other server failures may arrive after a committed request.
+        const rejectedBeforeWrite = res.status === 503 && data.error === "service_unavailable";
+        setErrorMsg(res.status >= 500 && !rejectedBeforeWrite ? t.errorUnconfirmed : t.errorGeneric);
+        return;
+      }
+
+      // HTTP success alone is not the API's confirmation of a durable request.
+      if (data.ok !== true) {
+        setStatus("error");
+        setErrorMsg(t.errorUnconfirmed);
         return;
       }
 
@@ -277,10 +298,14 @@ export function ContactForm({
       setValues({ name: "", email: "", subject: isLearningInterest ? LEARNING_INTEREST_SUBJECT[locale] : "", message: "" });
       setLearningDetails({ experience: "", availability: "" });
     } catch {
+      if (controller.signal.aborted) return;
       setStatus("error");
-      setErrorMsg(t.errorGeneric);
+      setErrorMsg(t.errorUnconfirmed);
     } finally {
-      submittingRef.current = false;
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        submittingRef.current = false;
+      }
     }
   }
 

@@ -1,1 +1,1 @@
-export { formatMoneyNumber, splitAccentText } from "@alpha-traders/contracts";
+export { formatMoneyAmount, formatMoneyNumber, splitAccentText } from "@alpha-traders/contracts";

@@ -11,6 +11,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/structured-logging";
 import { prepareTradeEventEmails } from "@/lib/marketplace-email-events";
 import { tradeDestination } from "@/lib/action-destinations";
+import { ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
 
 // These are deliberately fixed messages for typed canonical trade blockers.
 // Do not expose arbitrary error.details or storage/driver exception text.
@@ -51,7 +52,10 @@ export async function GET() {
   const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
   if (emailVerificationRequired) return emailVerificationRequired;
   const requests = await getMyPurchaseRequests(user.id, user.role);
-  return NextResponse.json({ requests }, {
+  // The collection uses references only after actor sanitization; Trade Room
+  // reads retain their original media and complete conversation history.
+  const responseRequests = user.role === "owner" ? ownerDashboardPurchaseRequests(requests) : requests;
+  return NextResponse.json({ requests: responseRequests }, {
     status: 200,
     headers: { "Cache-Control": "private, no-store, max-age=0", Pragma: "no-cache" },
   });

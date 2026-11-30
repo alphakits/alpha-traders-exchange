@@ -1,3 +1,4 @@
+import { hasRailwayPublicIngress, isRailwayEnvironment } from "./deployment-environment";
 import { isProductionSecurityRuntime } from "@/lib/runtime-safety";
 
 /** Edge-compatible IP parsing. Never use an arbitrary header as an identity. */
@@ -26,6 +27,13 @@ export function normalizeClientIp(raw: string | null | undefined): string | null
 }
 
 export function resolveClientIp(headers: Headers): string {
+  if (isRailwayEnvironment()) {
+    // Railway's public HTTP edge overwrites X-Real-IP. Private networking and
+    // TCP proxies are not trusted ingress; configure this only on the dedicated
+    // web service. Never trust Vercel/Cloudflare headers or select an XFF hop.
+    if (!hasRailwayPublicIngress()) return "unknown";
+    return normalizeClientIp(headers.get("x-real-ip")) ?? "unknown";
+  }
   if (process.env.VERCEL === "1" || process.env.VERCEL_ENV) {
     // Vercel overwrites these headers at ingress. In particular, do not trust
     // cf-connecting-ip on a direct Vercel deployment or pick an IP from a

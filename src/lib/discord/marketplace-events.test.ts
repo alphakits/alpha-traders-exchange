@@ -23,7 +23,7 @@ describe("marketplace Discord event signatures", () => {
     await sendMarketplaceEventToDiscord({ type: "trade_completed", title: "1234 trades completed",
       message: "AT-123456 sold 14999.999999 USDT", amountUsdt: 14999.999999, tradeId: "TR-123456" });
     const [embed] = JSON.parse(String(post.mock.calls[0]?.[1]?.body)).embeds;
-    expect(embed).toMatchObject({ title: "1,234 trades completed", description: "AT-123456 sold 14,999.999999 USDT" });
+    expect(embed).toMatchObject({ title: "1,234 trades completed", description: "AT-123456 sold 15,000.00 USDT" });
     expect(embed.fields).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "Trade", value: "TR-123456" }),
       expect.objectContaining({ name: "Amount", value: "14,999.999999 USDT" }),

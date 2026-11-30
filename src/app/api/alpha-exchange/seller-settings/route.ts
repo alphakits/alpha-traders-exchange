@@ -13,9 +13,13 @@ import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { isOwnerApprovedSeller } from "@/lib/seller-approval";
 import type { SellerAvailabilityStatus, SupportedNetwork } from "@/types/alpha-exchange";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const { user, unauthorized } = await requireApiSellerWorkspaceActor();
   if (!user) return unauthorized;
+  const expectedUserId = request?.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const sellerOperationAllowed = canPublishListings(user);
   const sellerApprovalVerified = isOwnerApprovedSeller(user);
   const bankAccounts = sellerOperationAllowed ? await getSellerBankAccountsForUser(user.id) : [];
@@ -45,6 +49,10 @@ export async function GET() {
 export async function PATCH(request: NextRequest) {
   const { user, unauthorized } = await requireApiSellerWorkspaceActor();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const rate = await checkSharedRateLimit({ headers: request.headers, key: "exchange:seller-settings", identifier: user.id, maxRequests: 20, windowMs: 60_000 });
   if (!rate.allowed) {
     return NextResponse.json({ error: "Too many settings update requests. Please try again shortly." }, { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } });

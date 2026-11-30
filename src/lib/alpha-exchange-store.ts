@@ -1,3 +1,7 @@
+import { applyOwnerCommissionResolution, commissionIsResolved, OwnerCommissionValidationError, requireOwnerCommissionOperationId } from "./commission-owner-resolution";
+import { assertOwnerCommissionStorageReady } from "./commission-owner-resolution-runtime";
+import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
+import { isOwnerDashboardAttachmentId, OwnerDashboardAttachmentError, ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
 import { parseTradeChatLocation, readTradeChatLocation, TRADE_LOCATION_MESSAGE } from "@alpha-traders/contracts";
 import { canShareTradeLocation, TRADE_LOCATION_UNAVAILABLE } from "@/lib/trade-location-policy";
 import { buildTradeReceipt } from "@/lib/trade-receipt";
@@ -14,8 +18,9 @@ import { requireManualCommissionOperationId } from "@/lib/manual-commission-oper
 import { priceAlertSchema, priceAlertMatchesListing, readMarketplacePriceAlert, type MarketplacePriceAlert } from "@/lib/marketplace-price-alert";
 import { accountSessionId, presentAccountSession } from "@/lib/account-session-presentation";
 import { buildMarketplaceOperationalSnapshot } from "@/lib/marketplace-operational-health";
-import { ownerFollowUpAlerts, OWNER_FOLLOW_UP_REASON } from "@/lib/owner-follow-up-alerts";
+import { ownerFollowUpAlerts, ownerFollowUpEventKey } from "@/lib/owner-follow-up-alerts";
 import { hasVisibleCompletedReview, measureSellerActivity, withLegacySellerReviews } from "@/lib/seller-activity-metrics";
+import { canCollectRecoveryFee, sellerRecoveryRecord } from "@/lib/recovery-fee-payments";
 import { readUserPresence, visibleUserPresence, endPresenceSession } from "@/lib/user-presence-store";
 import { compareSellerResponseTimes, deriveUserPresence, type SellerMetricEvidence } from "@alpha-traders/contracts";
 import { normalizePrivateContact, requiresBuyerContact } from "@/lib/buyer-contact";
@@ -44,6 +49,7 @@ import { cache } from "react";
 import { after } from "next/server";
 import { normalizeTransactionHash } from "@/lib/tx-hash-utils";
 import { isAlphaExchangeOwnerEmail } from "@/lib/alpha-exchange-identity";
+import { readNewTronRoute, routeForNewTrade } from "./commission-tron-route";
 import { CANONICAL_TRC20_COMMISSION_WALLET, COMMISSION_PAYMENT_CLOCK_SKEW_MS } from "@/lib/commission-config";
 import { createExchangeDisplayLookup, normalizeDisplayNumber, replaceExchangeEntityIds } from "./alpha-exchange-display";
 import { calculateSellerTrustSnapshot, rankTrustSnapshots } from "@/lib/trust-engine";
@@ -61,7 +67,7 @@ import {
 } from "@/lib/marketplace-policy";
 import { evaluateSellerAchievements } from "@/lib/seller-achievements";
 import { runEnvValidation } from "@/lib/env-validation";
-import { getAlphaExchangeRepository, type SnapshotTableName, type TradeLifecycleTransaction } from "@/lib/alpha-exchange-repository";
+import { getAlphaExchangeRepository, type ExchangeDatabaseClient, type SnapshotTableName, type TradeLifecycleTransaction } from "@/lib/alpha-exchange-repository";
 import { addRole, dedupeRoles, hasRole, isUserRole, normalizeRolesForUser, removeRole, resolvePrimaryRole } from "@/lib/roles";
 import { publishIsolatedRealtimeEvent, publishRealtimeEvent, type RealtimeEvent } from "@/lib/realtime";
 import { scheduleBrowserPushDelivery } from "@/lib/browser-push";
@@ -653,6 +659,9 @@ export function sanitizeNotificationForClient(notification: AlphaExchangeNotific
   delete clientNotification.whatsappEventAt;
   delete clientNotification.whatsappEventKey;
   delete clientNotification.whatsappChannelOnly;
+  delete clientNotification.eventKey;
+  delete clientNotification.deletedAt;
+  delete clientNotification.acknowledgedAt;
   return clientNotification;
 }
 
@@ -739,6 +748,10 @@ function createNotificationTextFormatter(db: AlphaExchangeDb) {
 }
 
 function enrichNotification(db: AlphaExchangeDb, notification: AlphaExchangeNotification, cachedLookup?: Record<string, string>, cachedTextFormatter?: ReturnType<typeof createNotificationTextFormatter>): AlphaExchangeNotification {
+  if (notification.title === "Marketplace compliance restriction issued" && notification.relatedHref === "/dashboard/seller/compliance-payment") {
+    const message = "Open your recovery case for review. If you already paid, submit the existing receipt. No new transfer is requested.";
+    notification = { ...notification, message, messageEn: message, messageAr: "افتح ملف الامتثال للمراجعة. إذا سبق أن دفعت، أرسل الإيصال السابق. لا يُطلب تحويل جديد." };
+  }
   const publicHref = (value?: string) => {
     const href = sanitizeInternalNotificationHref(value);
     const profileRoute = href?.match(/^(\/(?:en|ar))?\/(exchange\/seller|u)\/([^/?#]+)/);
@@ -880,17 +893,63 @@ function enrichNotification(db: AlphaExchangeDb, notification: AlphaExchangeNoti
 const MAX_NOTIFICATIONS_PER_USER = 600;
 const MAX_NOTIFICATIONS_GLOBAL = 2400;
 
+function ownerNotificationEpisode(notification: AlphaExchangeNotification) {
+  const eventKey = ownerFollowUpEventKey(notification.reason);
+  return eventKey ? notification.userId + "\u0000" + eventKey : undefined;
+}
+
+function isAcknowledgedNotification(notification: AlphaExchangeNotification) {
+  return notification.isRead || notification.state === "read" || notification.state === "archived" || Boolean(notification.deletedAt);
+}
+
+function ownerNotificationRetentionRank(notification: AlphaExchangeNotification) {
+  if (notification.deletedAt) return 4;
+  if (notification.acknowledgedAt || notification.state === "read") return 3;
+  if (!notification.isRead && notification.state !== "archived") return 2;
+  // Old archived rows may be automatic resolutions, not user acknowledgements.
+  return 1;
+}
+
+function ownerNotificationRepresentatives(recipientNotifications: readonly AlphaExchangeNotification[]) {
+  const ownerRepresentatives = new Map<string, AlphaExchangeNotification>();
+  for (const notification of recipientNotifications) {
+    const key = ownerNotificationEpisode(notification);
+    if (!key) continue;
+    const prior = ownerRepresentatives.get(key);
+    if (!prior || ownerNotificationRetentionRank(notification) > ownerNotificationRetentionRank(prior)
+      || (ownerNotificationRetentionRank(notification) === ownerNotificationRetentionRank(prior)
+        && notification.createdAt < prior.createdAt)) ownerRepresentatives.set(key, notification);
+  }
+  return ownerRepresentatives;
+}
+
 function pruneNotificationBacklog(db: AlphaExchangeDb) {
   if (!Array.isArray(db.notifications) || db.notifications.length <= MAX_NOTIFICATIONS_GLOBAL) return;
+  // History retention must never erase the only acknowledgement of an
+  // unresolved incident. Keep one compact row per owner/event outside the
+  // ordinary history budget, preferring an acknowledged row over a duplicate.
+  const ownerEpisodes = new Map<string, AlphaExchangeNotification>();
+  for (const notification of db.notifications) {
+    const key = ownerNotificationEpisode(notification);
+    if (!key) continue;
+    const previous = ownerEpisodes.get(key);
+    if (!previous || ownerNotificationRetentionRank(notification) > ownerNotificationRetentionRank(previous)) {
+      ownerEpisodes.set(key, notification);
+    }
+  }
+  const protectedIds = new Set([...ownerEpisodes.values()].map(notification => notification.id));
   const perUserKept = new Map<string, number>();
   const kept: AlphaExchangeNotification[] = [];
+  let ordinaryKept = 0;
   for (const notification of db.notifications) {
+    if (protectedIds.has(notification.id)) { kept.push(notification); continue; }
+    if (ownerNotificationEpisode(notification)) continue;
     const userId = String(notification.userId ?? "");
     const current = perUserKept.get(userId) ?? 0;
-    if (current >= MAX_NOTIFICATIONS_PER_USER) continue;
+    if (current >= MAX_NOTIFICATIONS_PER_USER || ordinaryKept >= MAX_NOTIFICATIONS_GLOBAL) continue;
     kept.push(notification);
+    ordinaryKept += 1;
     perUserKept.set(userId, current + 1);
-    if (kept.length >= MAX_NOTIFICATIONS_GLOBAL) break;
   }
   db.notifications = kept;
 }
@@ -954,7 +1013,7 @@ function extensionForEvidenceMimeType(mimeType: string) {
 }
 
 const TRADE_ROOM_CHAT_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const TRADE_ROOM_IMAGE_DATA_URL_PATTERN = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i;
+const TRADE_ROOM_IMAGE_DATA_URL_PREFIX_PATTERN = /^data:(image\/(?:png|jpeg|webp));base64,/i;
 
 function assertNoExchangeDirectContact(...values: Array<string | undefined>) {
   for (const value of values) {
@@ -986,15 +1045,50 @@ function sanitizeTradeEvidenceForCounterparty(evidence: TradeEvidenceFile | unde
   };
 }
 
+type DecodedTradeRoomImage = {
+  ok: true;
+  mimeType: "image/jpeg" | "image/png" | "image/webp";
+  raw: Buffer;
+} | { ok: false; reason: "invalid" | "size" };
+
+function decodeTradeRoomImageDataUrl(rawValue: string): DecodedTradeRoomImage {
+  // Only run a regular expression on the short MIME header. Matching an entire
+  // multi-megabyte image can exhaust the runtime's RegExp stack and take down
+  // every dashboard that projects the containing trade.
+  const match = TRADE_ROOM_IMAGE_DATA_URL_PREFIX_PATTERN.exec(rawValue.slice(0, 32));
+  if (!match) return { ok: false, reason: "invalid" };
+  const start = match[0].length;
+  const encodedLength = rawValue.length - start;
+  if (encodedLength <= 0) return { ok: false, reason: "invalid" };
+  const maxBytes = getMaxEvidenceSizeBytes();
+  if (encodedLength > Math.ceil(maxBytes / 3) * 4) return { ok: false, reason: "size" };
+
+  // Preserve supported unpadded base64 and up to two trailing padding chars.
+  // A bounded linear scan avoids regex backtracking and rejects whitespace,
+  // URL-safe base64, embedded padding, and non-ASCII characters before decode.
+  let end = rawValue.length;
+  if (rawValue.charCodeAt(end - 1) === 61) end -= 1;
+  if (rawValue.charCodeAt(end - 1) === 61) end -= 1;
+  if (end <= start) return { ok: false, reason: "invalid" };
+  for (let index = start; index < end; index += 1) {
+    const code = rawValue.charCodeAt(index);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+      || (code >= 48 && code <= 57) || code === 43 || code === 47)) {
+      return { ok: false, reason: "invalid" };
+    }
+  }
+  const raw = Buffer.from(rawValue.slice(start), "base64");
+  if (!raw.length || raw.length > maxBytes) return { ok: false, reason: "size" };
+  return {
+    ok: true,
+    mimeType: match[1]!.toLowerCase() as "image/jpeg" | "image/png" | "image/webp",
+    raw,
+  };
+}
+
 function isSafeStoredTradeRoomImageUrl(value: string | undefined) {
-  const match = TRADE_ROOM_IMAGE_DATA_URL_PATTERN.exec(String(value ?? "").trim());
-  if (!match) return false;
-  const mimeType = match[1]!.toLowerCase();
-  if (!TRADE_ROOM_CHAT_IMAGE_MIME_TYPES.has(mimeType)) return false;
-  const raw = Buffer.from(match[2]!, "base64");
-  return raw.length > 0
-    && raw.length <= getMaxEvidenceSizeBytes()
-    && validateUploadContent(raw, mimeType as "image/jpeg" | "image/png" | "image/webp");
+  const decoded = decodeTradeRoomImageDataUrl(String(value ?? "").trim());
+  return decoded.ok && validateUploadContent(decoded.raw, decoded.mimeType);
 }
 
 function containsCardlessCredentialLikeContent(value: string) {
@@ -1085,20 +1179,19 @@ function sanitizeTradeTimelineForCounterparty(entry: TradeTimelineEntry, canView
 function parseTradeRoomImageDataUrl(value: string | undefined, declaredMimeType: string | undefined) {
   const rawValue = String(value ?? "").trim();
   if (!rawValue) return null;
-  const match = TRADE_ROOM_IMAGE_DATA_URL_PATTERN.exec(rawValue);
-  if (!match) {
+  const decoded = decodeTradeRoomImageDataUrl(rawValue);
+  if (!decoded.ok) {
+    if (decoded.reason === "size") {
+      throw new Error(`Trade Room attachment exceeds limit (${Math.round(getMaxEvidenceSizeBytes() / (1024 * 1024))}MB).`);
+    }
     throw new Error("Trade Room attachments must be PNG, JPEG, or WebP images.");
   }
-  const mimeType = match[1]!.toLowerCase();
+  const { mimeType, raw } = decoded;
   const declared = String(declaredMimeType ?? "").trim().toLowerCase();
-  if (!TRADE_ROOM_CHAT_IMAGE_MIME_TYPES.has(mimeType) || (declared && declared !== mimeType)) {
+  if (declared && declared !== mimeType) {
     throw new Error("Trade Room attachment type is invalid.");
   }
-  const raw = Buffer.from(match[2]!, "base64");
-  if (!raw.length || raw.length > getMaxEvidenceSizeBytes()) {
-    throw new Error(`Trade Room attachment exceeds limit (${Math.round(getMaxEvidenceSizeBytes() / (1024 * 1024))}MB).`);
-  }
-  if (!validateUploadContent(raw, mimeType as "image/jpeg" | "image/png" | "image/webp")) {
+  if (!validateUploadContent(raw, mimeType)) {
     throw new Error("Trade Room attachment content does not match its declared file type.");
   }
   return { dataUrl: rawValue, mimeType };
@@ -1177,7 +1270,7 @@ function ensureCommissionPaymentExpectedAmounts(db: AlphaExchangeDb) {
   const issuedUniqueExpectedMicros = new Map<number, string>();
   const usedExpectedMicros = new Set<number>();
   const payableRecords = db.commissionRecords.filter(
-    (record) => normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid",
+    (record) => !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) }),
   );
   let changed = shortfallsChanged;
   const assignmentUpdatedAt = nowIso();
@@ -1267,7 +1360,7 @@ function ensureCommissionPaymentExpectedAmounts(db: AlphaExchangeDb) {
     }
     issuedUniqueExpectedMicros.set(storedMicros, record.id);
     usedExpectedMicros.add(storedMicros);
-    if (normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid") {
+    if (!commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) })) {
       assignments.set(record.id, storedMicros);
       if (!record.paymentExpectedAmountAssignedAt) {
         record.paymentExpectedAmountAssignedAt = assignmentUpdatedAt;
@@ -1384,8 +1477,8 @@ function normalizeSellerAvailabilityStatus(value: string | undefined): SellerAva
   return "available";
 }
 
-function normalizeCommissionPaymentStatus(value: string | undefined, dueAt?: string) {
-  if (value === "paid") return "paid" as const;
+function normalizeCommissionPaymentStatus(value: string | undefined, dueAt?: string): CommissionRecord["paymentStatus"] {
+  if (value === "paid" || value === "waived") return value;
   const dueMs = dueAt ? new Date(dueAt).getTime() : 0;
   if (dueMs && !Number.isNaN(dueMs) && dueMs < Date.now()) return "overdue" as const;
   return "pending" as const;
@@ -1408,7 +1501,7 @@ function getUnpaidSellerCommissionRecords(db: AlphaExchangeDb, sellerId: string)
       ...record,
       paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt),
     }))
-    .filter((record) => record.paymentStatus !== "paid")
+    .filter((record) => !commissionIsResolved(record))
     .sort((left, right) => {
       const leftDue = left.dueAt ? new Date(left.dueAt).getTime() : Number.POSITIVE_INFINITY;
       const rightDue = right.dueAt ? new Date(right.dueAt).getTime() : Number.POSITIVE_INFINITY;
@@ -1485,15 +1578,16 @@ function assertSellerTradeCapacity(db: AlphaExchangeDb, listing: MarketplaceList
 }
 
 /** Keep the legacy pointer as a representative, never as the concurrency limit. */
-function synchronizeListingTradeLock(db: AlphaExchangeDb, listing: MarketplaceListing | undefined) {
-  if (!listing) return;
+function synchronizeListingTradeLock(db: AlphaExchangeDb, listing: MarketplaceListing | undefined, excludingRequestId?: string) {
+  if (!listing) return false;
   const active = db.purchaseRequests.filter(request => request.listingId === listing.id
-    && request.sellerId === listing.sellerId && isDemandReservedTrade(request));
+    && request.id !== excludingRequestId && request.sellerId === listing.sellerId && isDemandReservedTrade(request));
   if (active.length) {
     listing.activeTradeRequestId = active[0].id;
     listing.status = active.some(request => request.status !== "accepted" && request.status !== "pending") ? "in_trade" : "matched";
     listing.lockedAt ??= active[0].updatedAt;
   }
+  return active.length > 0;
 }
 
 function getSellerPendingCommissionCount(db: AlphaExchangeDb, sellerId: string) {
@@ -1524,6 +1618,26 @@ function getSellerOpenListingCount(db: AlphaExchangeDb, sellerId: string) {
   return db.marketplaceListings.filter((listing) => listing.sellerId === sellerId && isListingCountedAgainstCreateLimit(listing.status)).length;
 }
 
+function assertSellerListingActor(db: AlphaExchangeDb, sellerId: string, actorUserId: string, allowAdmin = false) {
+  if (actorUserId !== sellerId) {
+    if (!allowAdmin) throw new Error("You can manage only your own listings.");
+    assertAccountAdministrationActor(db, actorUserId, false);
+    return;
+  }
+  const seller = db.users.find(user => user.id === sellerId);
+  if (!seller || seller.disabled) throw new Error("This account is restricted.");
+  if (!canPublishListings(seller)) throw new Error("Approved seller access is required.");
+}
+
+function assertSellerListingActivationCapacity(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  // Pausing releases a listing slot. Restoring that offer must acquire a slot
+  // again, just like creation, while renewing an already-counted offer does not.
+  if (!isListingCountedAgainstCreateLimit(listing.status)
+    && getSellerOpenListingCount(db, listing.sellerId) >= MAX_ACTIVE_LISTINGS_PER_SELLER) {
+    throw new Error("You already have 2 open listings, including listings awaiting review. Close one before creating another.");
+  }
+}
+
 function getMarketplaceEnforcementRecords(db: AlphaExchangeDb) {
   return db.marketplaceEnforcementRecords ?? [];
 }
@@ -1537,7 +1651,7 @@ function getOwnerComplianceRecoveryWalletConfig(db: AlphaExchangeDb): Marketplac
   const config = owner?.ownerSettings?.marketplaceComplianceRecoveryWallet;
   if (!config) return null;
   const walletAddress = normalizeWalletAddress(config.walletAddress ?? "");
-  if (!walletAddress || !isSupportedNetwork(config.network)) return null;
+  if (!isSupportedNetwork(config.network) || !canCollectRecoveryFee(config.network, walletAddress)) return null;
   return {
     network: config.network,
     walletAddress,
@@ -1594,14 +1708,7 @@ function appendMarketplaceEnforcementAudit(db: AlphaExchangeDb, input: {
 function getSellerEnforcementRestrictionMessage(db: AlphaExchangeDb, sellerId: string) {
   const activeRecord = getSellerActiveEnforcementRecord(db, sellerId);
   if (!activeRecord) return null;
-  const paymentStatus = getRecoveryFeePaymentStatus(activeRecord);
-  const statusText = paymentStatus === "awaiting_verification"
-    ? " Payment is awaiting owner verification."
-    : "";
-  const dueText = activeRecord.dueAt
-    ? ` Due by ${new Date(activeRecord.dueAt).toLocaleString("en-IL", { dateStyle: "medium", timeStyle: "short" })}.`
-    : "";
-  return `Your seller account is temporarily restricted due to marketplace policy violation #${activeRecord.violationNumber}. Pay the Marketplace Recovery Fee (${activeRecord.feeAmount.toLocaleString("en-IL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${activeRecord.feeCurrency}) to restore listing and publishing access.${statusText}${dueText}`;
+  return "Your seller account is temporarily restricted for compliance review. If you already paid, submit your receipt from the recovery case. No new transfer is requested.";
 }
 
 function getSellerListingBlockReason(db: AlphaExchangeDb, sellerId: string) {
@@ -1700,7 +1807,7 @@ function buildSellerAchievements(db: AlphaExchangeDb, seller: AlphaExchangeUser,
     sellerName: publicAccountName(seller),
     rank: seller.sellerPrestigeRank ?? "bronze",
     lifetimeVolumeUsdt: Math.max(0, Number(seller.lifetimeCompletedVolumeUsdt ?? 0)),
-    completedTrades: qualifyingTrades.length,
+    completedTrades: qualifyingTrades.length + validatedOfflineTradeRecognitions(db).filter(record => record.sellerId === seller.id).length,
     reviewCount: reviewFacts.totalReviews,
     averageRating: reviewFacts.rating,
     responseTimeMinutes,
@@ -1862,9 +1969,10 @@ function buildPublicUserProfileDataForUser(input: {
   const trustSnapshot = input.trustSnapshot ?? (isTrustEligibleSeller(user) ? computeSellerReputationSnapshot(db, user.id) : null);
   const buyerRequests = db.purchaseRequests.filter((request) => request.buyerId === user.id);
   const sellerRequests = db.purchaseRequests.filter((request) => request.sellerId === user.id);
-  const buyerActivity = summarizeBuyerPurchases(buyerRequests, user.id, db.sellerReviews);
+  const buyerActivity = summarizeBuyerPurchases(buyerRequests, user.id, db.sellerReviews, validatedOfflineTradeRecognitions(db));
   const completedAsBuyer = buyerActivity.completedTrades;
-  const completedAsSeller = sellerRequests.filter((request) => request.status === "completed" || Boolean(request.completedAt) || isOwnerAttestedHistoricalCompletion(request)).length;
+  const completedAsSeller = sellerRequests.filter((request) => request.status === "completed" || Boolean(request.completedAt) || isOwnerAttestedHistoricalCompletion(request)).length
+    + validatedOfflineTradeRecognitions(db).filter(record => record.sellerId === user.id).length;
   const reviewsWritten = buyerActivity.reviewsGiven;
   const reviewsReceived = trustSnapshot?.totalReviews ?? 0;
 
@@ -1969,6 +2077,7 @@ function isTrustEligibleSeller(user: AlphaExchangeUser) {
 }
 
 function computeTrustSnapshotMap(db: AlphaExchangeDb) {
+  const offlineTradeRecognitions = validatedOfflineTradeRecognitions(db);
   // Cached legacy snapshots included estimated facts. Recompute from current
   // records so public pages, owner reports and worker decisions agree.
   const listingsBySeller = new Map<string, MarketplaceListing[]>();
@@ -1998,6 +2107,7 @@ function computeTrustSnapshotMap(db: AlphaExchangeDb) {
         requests: requestsBySeller.get(seller.id) ?? [],
         commissions: commissionsBySeller.get(seller.id) ?? [],
         enforcementRecords: getMarketplaceEnforcementRecords(db),
+        offlineTradeRecognitions,
       });
       snapshot.totalUsdtVolume = Math.max(snapshot.totalUsdtVolume, seller.lifetimeCompletedVolumeUsdt ?? 0);
       const effectiveRank = seller.sellerRankOverride?.rank ?? resolveSellerPrestigeRankWithFloor(snapshot.totalUsdtVolume, seller.sellerPrestigeRank);
@@ -2072,6 +2182,7 @@ function computeSellerReputationSnapshot(db: AlphaExchangeDb, sellerId: string):
     requests: db.purchaseRequests.filter((request) => request.sellerId === seller.id),
     commissions: db.commissionRecords.filter((record) => record.sellerId === seller.id),
     enforcementRecords: getMarketplaceEnforcementRecords(db),
+    offlineTradeRecognitions: validatedOfflineTradeRecognitions(db),
     marketplacePosition: 0,
   });
   snapshot.totalUsdtVolume = Math.max(snapshot.totalUsdtVolume, seller.lifetimeCompletedVolumeUsdt ?? 0);
@@ -2440,6 +2551,9 @@ export async function getPremiumSellerProfile(input: {
     acc[request.buyerId] = (acc[request.buyerId] ?? 0) + 1;
     return acc;
   }, {});
+  for (const recognition of validatedOfflineTradeRecognitions(db).filter(record => record.sellerId === seller.id)) {
+    completedBuyerCounts[recognition.buyerId] = (completedBuyerCounts[recognition.buyerId] ?? 0) + 1;
+  }
   const completedBuyerCount = Object.keys(completedBuyerCounts).length;
   const repeatBuyerCount = Object.values(completedBuyerCounts).filter((count) => count > 1).length;
   const repeatBuyersPercent = completedBuyerCount ? (repeatBuyerCount / completedBuyerCount) * 100 : 0;
@@ -2549,7 +2663,7 @@ export async function getPremiumSellerProfile(input: {
     publicVolumeRange: canSeeExactSellerStats ? getSellerPublicVolumeLabel(currentRank) : "",
     lifetimeCompletedVolumeUsdt: canSeeExactSellerStats ? Number(lifetimeCompletedVolumeUsdt.toFixed(2)) : undefined,
     trustScore: Number(trustSnapshot.trustScore.toFixed(1)),
-    completedTrades: completedTrades.length,
+    completedTrades: completedTrades.length + validatedOfflineTradeRecognitions(db).filter(record => record.sellerId === seller.id).length,
     tradeVolume: canSeeExactSellerStats ? Number(trustSnapshot.totalUsdtVolume.toFixed(2)) : undefined,
     exactTradeVolume: canSeeExactSellerStats ? Number(trustSnapshot.totalUsdtVolume.toFixed(2)) : undefined,
     commissionPaid: canSeeExactSellerStats ? Number(trustSnapshot.estimatedCommissionPaid.toFixed(6)) : undefined,
@@ -3918,6 +4032,7 @@ function claimDueTradeActionReminders(
         actionHref: requestDetailsHref(request.id),
         actionLabel: "Open Trade Room",
         reason: TRADE_ACTION_REMINDER_REASON,
+        eventKey: `trade-action:${request.id}:${plan.stage}:${plan.actionStartedAt}:${recipient.userId}:${nowTimestamp}`,
         whatsappEvent: "trade_room_reminder",
         priority: plan.priority,
         forceInApp: true,
@@ -4099,50 +4214,76 @@ export async function runOwnerFollowUpAlerts(input?: { now?: Date }) {
     const owners = snapshot.users.filter(user => !user.disabled && hasRole(user, "owner"));
     const ownerIds = new Set(owners.map(user => user.id));
     const alerts = ownerFollowUpAlerts(snapshot, now);
-    const activeReasons = new Set(alerts.map(alert => alert.reason));
-    const archived: AlphaExchangeNotification[] = [];
+    const activeEvents = new Set(alerts.map(alert => ownerFollowUpEventKey(alert.reason)));
+    const updated: AlphaExchangeNotification[] = [];
     const publications: DeferredNotificationPublication[] = [];
     for (const notification of snapshot.notifications) {
-      if (!notification.reason?.startsWith(OWNER_FOLLOW_UP_REASON) || notification.state === "archived") continue;
-      if (ownerIds.has(notification.userId) && activeReasons.has(notification.reason)) continue;
+      const eventKey = ownerFollowUpEventKey(notification.reason);
+      if (!eventKey || notification.state === "archived") continue;
+      if (ownerIds.has(notification.userId) && activeEvents.has(eventKey)) continue;
       notification.state = "archived";
       notification.isRead = true;
       notification.archivedAt = now.toISOString();
       notification.updatedAt = now.toISOString();
-      archived.push(notification);
+      updated.push(notification);
     }
     for (const owner of owners) {
-      // An acknowledged/dismissed alert stays dismissed for this episode.
-      const existing = new Set(snapshot.notifications.filter(item => item.userId === owner.id).map(item => item.reason));
       for (const alert of alerts) {
-        if (existing.has(alert.reason)) continue;
+        const eventKey = ownerFollowUpEventKey(alert.reason)!;
+        const siblings = snapshot.notifications.filter(item => item.userId === owner.id
+          && ownerFollowUpEventKey(item.reason) === eventKey);
+        if (siblings.length) {
+          const explicitlyAcknowledged = siblings.find(item => item.acknowledgedAt || item.deletedAt || item.state === "read");
+          const hasUnreadSibling = siblings.some(item => !item.isRead && item.state !== "archived");
+          const acknowledged = explicitlyAcknowledged ?? (!hasUnreadSibling ? siblings.find(isAcknowledgedNotification) : undefined);
+          const deleted = siblings.find(item => item.deletedAt);
+          // Reconcile old verifier-status variants into one acknowledged
+          // episode. Retrying verification cannot resurrect an old alert.
+          for (const item of siblings) {
+            const shouldRead = Boolean(acknowledged);
+            const nextState = deleted ? "archived" : shouldRead
+              ? (acknowledged!.state === "archived" ? "archived" : "read") : item.state ?? "unread";
+            const changed = item.reason !== alert.reason || item.message !== alert.message
+              || item.title !== alert.title || item.state !== nextState
+              || item.isRead !== (nextState !== "unread") || Boolean(deleted && !item.deletedAt);
+            if (!changed) continue;
+            Object.assign(item, {
+              reason: alert.reason, eventKey, title: alert.title, titleEn: alert.title, titleAr: alert.titleAr,
+              message: alert.message, messageEn: alert.message, messageAr: alert.messageAr,
+              actionHref: alert.href, relatedHref: alert.href, state: nextState, isRead: nextState !== "unread",
+              ...(deleted ? { deletedAt: deleted.deletedAt } : {}),
+              ...(acknowledged?.acknowledgedAt ? { acknowledgedAt: acknowledged.acknowledgedAt } : {}),
+              ...(nextState === "archived" ? { archivedAt: item.archivedAt ?? now.toISOString() } : {}),
+              updatedAt: now.toISOString(),
+            });
+            updated.push(item);
+          }
+          continue;
+        }
         const publication = pushNotification(snapshot, {
           userId: owner.id, category: "system", title: alert.title, titleEn: alert.title, titleAr: alert.titleAr,
           message: alert.message, messageEn: alert.message, messageAr: alert.messageAr,
           relatedRequestId: alert.requestId, relatedListingId: alert.listingId,
           actionHref: alert.href, relatedHref: alert.href, actionLabel: "Open record",
-          reason: alert.reason, priority: alert.priority, dedupeKey: alert.href,
+          reason: alert.reason, eventKey, priority: alert.priority, dedupeKey: alert.href,
           forceInApp: true, deferRealtime: true,
         });
         if (publication) publications.push(publication);
       }
     }
-    // A new episode can reuse a recent notification row. Do not publish its
-    // stale archived version after the latest unread update.
-    const republishedIds = new Set(publications.map(publication => publication.notification.id));
-    return { publications, archived: archived.filter(notification => !republishedIds.has(notification.id)) };
+    return { publications, updated };
   };
   const db = await readDbForSelectedTables(tables);
   let changes = reconcile(db);
-  if (changes.publications.length || changes.archived.length) {
+  if (changes.publications.length || changes.updated.length) {
     await writeDb(db, {
       selectedTables: ["notifications"], rebaseTables: tables, cacheResult: false,
       rebaseOnLatest: latest => { changes = reconcile(latest); return latest; },
     });
     for (const publication of changes.publications) publishNotificationPublication(publication);
-    publishArchivedNotifications(changes.archived);
+    publishArchivedNotifications(changes.updated);
   }
-  return { created: changes.publications.length, archived: changes.archived.length };
+  return { created: changes.publications.length, archived: changes.updated.filter(item => item.state === "archived").length };
 }
 
 const USER_PROFILE_TABLES = ["users", "seller_profiles", "seller_settings"] as const satisfies readonly SnapshotTableName[];
@@ -4162,7 +4303,7 @@ const TRADE_STATUS_BASE_TABLES = ["purchase_requests", "listings", "notification
 const TRADE_COMPLETION_CORE_TABLES = ["purchase_requests", "listings", "notifications", "audit_logs", "commissions", "activity_logs", "sms_deliveries"] as const satisfies readonly SnapshotTableName[];
 // For completed/declined/cancelled: trust data written after the response via after() (non-critical path).
 const TRADE_COMPLETION_TRUST_TABLES = [...USER_PROFILE_TABLES, "purchase_requests", "notifications", "audit_logs", "activity_logs", "trust_snapshots", "trust_score_history"] as const satisfies readonly SnapshotTableName[];
-const TRADE_EVIDENCE_BASE_TABLES = ["purchase_requests", "audit_logs", "activity_logs", "evidence"] as const satisfies readonly SnapshotTableName[];
+const TRADE_EVIDENCE_BASE_TABLES = ["purchase_requests", "notifications", "audit_logs", "activity_logs", "evidence"] as const satisfies readonly SnapshotTableName[];
 const TRADE_EVIDENCE_PAYMENT_TABLES = ["purchase_requests", "listings", "notifications", "audit_logs", "activity_logs", "evidence"] as const satisfies readonly SnapshotTableName[];
 const TRADE_EVIDENCE_RELEASE_TABLES = [...TRADE_EVIDENCE_PAYMENT_TABLES, "sms_deliveries"] as const satisfies readonly SnapshotTableName[];
 const TRADE_EVIDENCE_READ_TABLES = [
@@ -4171,6 +4312,7 @@ const TRADE_EVIDENCE_READ_TABLES = [
 const TRADE_REVIEW_TABLES = ["purchase_requests", "notifications", "audit_logs", "activity_logs"] as const satisfies readonly SnapshotTableName[];
 const TRADE_REVIEW_READ_TABLES = [
   ...TRADE_REVIEW_TABLES, "users", "seller_applications", "listings", "commissions", "trust_snapshots",
+  "marketplace_enforcement_records",
 ] as const satisfies readonly SnapshotTableName[];
 const COMMISSION_PAYMENT_TABLES = ["purchase_requests", "commissions", "notifications", "audit_logs"] as const satisfies readonly SnapshotTableName[];
 const PURCHASE_REQUEST_ONLY_TABLES = ["purchase_requests"] as const satisfies readonly SnapshotTableName[];
@@ -4210,6 +4352,7 @@ const MARKETPLACE_LISTING_READ_TABLES = [
   "marketplace_enforcement_records",
 ] as const satisfies readonly SnapshotTableName[];
 const ACCOUNT_PROFILE_READ_TABLES = [
+  "audit_logs",
   "users",
   "seller_applications",
   "sessions",
@@ -4271,7 +4414,7 @@ async function writeDb(
     selectedTables?: readonly SnapshotTableName[];
     validateBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
     validateLatestBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
-    rebaseOnLatest?: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>;
+    rebaseOnLatest?: (snapshot: AlphaExchangeDb, databaseClient?: ExchangeDatabaseClient) => AlphaExchangeDb | Promise<AlphaExchangeDb>;
     rebaseTables?: readonly SnapshotTableName[];
     cacheResult?: boolean;
     beforeWrite?: () => Promise<void>;
@@ -4296,8 +4439,8 @@ async function writeDb(
       validateBeforeCommit: options?.validateBeforeCommit,
       validateLatestBeforeCommit: options?.validateLatestBeforeCommit,
       rebaseOnLatest: options?.rebaseOnLatest
-        ? async (persistedSnapshot) => {
-          const rebased = normalizeDb(await options.rebaseOnLatest!(structuredClone(persistedSnapshot)));
+        ? async (persistedSnapshot, databaseClient) => {
+          const rebased = normalizeDb(await options.rebaseOnLatest!(structuredClone(persistedSnapshot), databaseClient));
           Object.assign(normalized, rebased);
           return normalized;
         }
@@ -4500,8 +4643,8 @@ export async function getNotificationRevisionForUser(userId: string) {
  */
 async function reconcileVerifiedUnpaidCommissions(snapshot: AlphaExchangeDb) {
   const inconsistentRecords = snapshot.commissionRecords.filter((record) => (
-    record.paymentVerificationStatus === "verified"
-    && normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid"
+    (record.onchainRoute === undefined && record.checkoutPolicy === undefined) && record.paymentVerificationStatus === "verified"
+    && !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) })
   ));
   if (inconsistentRecords.length === 0) {
     return {
@@ -4540,7 +4683,7 @@ async function reconcileVerifiedUnpaidCommissions(snapshot: AlphaExchangeDb) {
         paymentVerificationStatus: "failed",
         paymentVerificationNotes: hasConflictingReservedSignature
           ? "This legacy verification conflicts with a TxID already reserved by another commission, so it was not credited. Contact Alpha Traders support."
-          : "This legacy verification has no complete blockchain payment proof, so it was not credited. Submit a valid public TRON (TRC20) TxID for the newly shown exact amount.",
+          : "This legacy payment has no complete blockchain payment proof. Save the original receipt and contact support for review.",
         updatedAt: now,
       };
       await appendAuditLog(snapshot, {
@@ -5139,7 +5282,7 @@ async function deliverPendingCommissionPaymentConfirmationEmail(commissionId: st
     const db = await readDbForSelectedTables(["users", "commissions"]);
     const record = db.commissionRecords.find((item) => item.id === commissionId);
     const pending = record?.paymentConfirmationEmailPending;
-    if (!record || record.paymentStatus !== "paid" || !pending) return "skipped" as const;
+    if (!record || !commissionIsResolved(record) || !pending) return "skipped" as const;
     let claimed = false;
     const markAttempt = (snapshot: AlphaExchangeDb) => {
       const current = snapshot.commissionRecords.find((item) => item.id === commissionId);
@@ -5430,6 +5573,8 @@ function pushNotification(
     state?: NotificationState;
     /** Transactional trade communication may not be silently hidden by a stale UI preference. */
     forceInApp?: boolean;
+    /** Stable source event identity; a retry preserves acknowledgement. */
+    eventKey?: string;
     /** Distinguishes same-title notifications that represent different records. */
     dedupeKey?: string;
     /** Persist first, then emit the notification event from the caller. */
@@ -5467,19 +5612,33 @@ function pushNotification(
 
   const duplicate = db.notifications.find((item) => {
     if (item.userId !== input.userId) return false;
+    if (input.eventKey && item.eventKey === input.eventKey) return true;
+    // Chat keeps one current alert per recipient during a rapid conversation.
+    // Its source message key still distinguishes a real new message from a retry.
+    if (input.eventKey && !(input.reason === "trade_room_message" && item.reason === "trade_room_message")) return false;
+    if (!input.eventKey && item.eventKey) return false;
     if (item.category !== input.category) return false;
     if (item.title !== input.title) return false;
     if ((item.relatedRequestId ?? "") !== (relatedRequestId ?? "")) return false;
+    if ((item.relatedListingId ?? "") !== (input.relatedListingId ?? inferredRequest?.listingId ?? "")) return false;
     if (input.dedupeKey && sanitizeInternalNotificationHref(item.actionHref) !== input.dedupeKey) return false;
     const ageMs = Date.now() - new Date(item.createdAt).getTime();
     return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 45_000;
   });
 
   if (duplicate) {
+    // Explicit source identities are idempotent, including after mark-as-read.
+    // Identical legacy retry copy also keeps its acknowledgement; repeatable
+    // chat, Poke, scheduled reminders and security events carry distinct keys.
+    const sameEvent = input.eventKey ? duplicate.eventKey === input.eventKey
+      : duplicate.reason === input.reason && duplicate.message === input.message
+        && duplicate.actionHref === (sanitizeInternalNotificationHref(input.actionHref) ?? relatedHref);
+    if (sameEvent && (input.eventKey || isAcknowledgedNotification(duplicate))) return null;
     const duplicateIndex = db.notifications.findIndex((item) => item.id === duplicate.id);
     if (duplicateIndex >= 0) {
       const updated = enrichNotification(db, {
         ...duplicate,
+        eventKey: input.eventKey ?? duplicate.eventKey,
         title: input.title,
         message: input.message,
         titleEn: input.titleEn ?? duplicate.titleEn,
@@ -5505,7 +5664,8 @@ function pushNotification(
         whatsappEventKey: input.whatsappEvent ? `wae-${randomUUID()}` : undefined,
         whatsappChannelOnly: channelOnly || undefined,
         archivedAt: nextState === "archived" ? createdAt : undefined,
-        updatedAt: createdAt,
+        acknowledgedAt: nextState === "unread" ? undefined : duplicate.acknowledgedAt,
+        updatedAt: nowIsoAfter(duplicate.updatedAt ?? duplicate.createdAt, createdAt),
       });
       db.notifications[duplicateIndex] = updated;
       const publication = { type: "notification.updated" as const, notification: updated };
@@ -5516,6 +5676,7 @@ function pushNotification(
 
   const notification = enrichNotification(db, {
     id: `notif-${randomUUID()}`,
+    eventKey: input.eventKey,
     userId: input.userId,
     category: input.category,
     title: input.title,
@@ -5716,6 +5877,12 @@ async function expireListing(db: AlphaExchangeDb, listing: MarketplaceListing, a
 
 async function unlockListingAfterCancelledTrade(db: AlphaExchangeDb, listing: MarketplaceListing, actorUserId: string, request: PurchaseRequest, reason: string) {
   const now = nowIso();
+  // The cancelling request is still in the working snapshot here. Preserve
+  // every other reservation before emitting any reopening or expiry effects.
+  if (synchronizeListingTradeLock(db, listing, request.id)) {
+    listing.updatedAt = now;
+    return;
+  }
   const hadExpiredClock = Boolean(listing.expiresAt) && new Date(listing.expiresAt!).getTime() <= Date.now();
   if (hadExpiredClock) {
     await expireListing(db, listing, actorUserId, reason);
@@ -5894,6 +6061,19 @@ async function claimOverdueReleases(db: AlphaExchangeDb, candidateIds: ReadonlyS
     requests.push(enrichRequestWithEvidence(db, request));
   }
   return { archived, notifications, requests };
+}
+
+function publishCommittedListingEvent(event: RealtimeEvent) {
+  try {
+    if (publishIsolatedRealtimeEvent(event)) return;
+  } catch {
+    // Delivery cannot change the outcome of an already persisted listing action.
+  }
+  try {
+    logEvent("warn", { event: "listing_realtime_publication", outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
+  } catch {
+    // Keep a diagnostic failure separate from the committed mutation result.
+  }
 }
 
 function publishCommittedOverdueEvent(event: Extract<RealtimeEvent, { type: "notification.updated" | "trade.status_changed" }>) {
@@ -6162,6 +6342,7 @@ async function recalculateTrustEngine(db: AlphaExchangeDb, input: { reason: stri
     else commissionsBySeller.set(record.sellerId, [record]);
   }
 
+  const offlineTradeRecognitions = validatedOfflineTradeRecognitions(db);
   const computed = rankTrustSnapshots(
     eligibleSellers
       .map((seller) => {
@@ -6171,6 +6352,7 @@ async function recalculateTrustEngine(db: AlphaExchangeDb, input: { reason: stri
           requests: requestsBySeller.get(seller.id) ?? [],
           commissions: commissionsBySeller.get(seller.id) ?? [],
           enforcementRecords: getMarketplaceEnforcementRecords(db),
+        offlineTradeRecognitions,
         });
         snapshot.totalUsdtVolume = Math.max(snapshot.totalUsdtVolume, seller.lifetimeCompletedVolumeUsdt ?? 0);
       const effectiveRank = seller.sellerRankOverride?.rank ?? resolveSellerPrestigeRankWithFloor(snapshot.totalUsdtVolume, seller.sellerPrestigeRank);
@@ -7637,6 +7819,7 @@ export async function updateOwnerMarketplaceComplianceRecoveryWallet(input: {
   const ownerIndex = db.users.findIndex((user) => user.id === input.actorUserId && hasRole(user, "owner"));
   if (ownerIndex === -1) throw new Error("Owner account not found.");
   const walletAddress = normalizeWalletAddress(input.walletAddress);
+  if (!canCollectRecoveryFee(input.network, walletAddress)) throw new Error("Recovery fee collection is paused until verified settlement is available.");
   const validationError = getWalletAddressValidationError(input.network, walletAddress);
   if (validationError) throw new Error(validationError);
   const now = nowIso();
@@ -7713,7 +7896,7 @@ export async function getCommissionResetTraceByEmail(email: string) {
         ...record,
         paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt),
       }))
-      .filter((record) => record.paymentStatus !== "paid");
+      .filter((record) => !commissionIsResolved(record));
     const pendingCount = pendingRecords.length;
     const amountDue = sumCommissionAmounts(pendingRecords.map(record => getCommissionAmountDueUsdt(db, record)));
     const blockedReason = getSellerListingBlockReason(db, user.id);
@@ -8487,9 +8670,15 @@ export async function getSellerMarketplaceEnforcementStatus(sellerId: string, db
   return {
     restricted: Boolean(activeRecord),
     blockReason: getSellerEnforcementRestrictionMessage(db, sellerId),
-    activeRecord,
-    latestRecord,
-    recentAuditEntries: latestAuditEntries,
+    activeRecord: sellerRecoveryRecord(activeRecord),
+    latestRecord: sellerRecoveryRecord(latestRecord),
+    recentAuditEntries: latestAuditEntries.map(entry => {
+      const metadata = { ...entry.metadata };
+      delete metadata.recoveryWalletAddress;
+      delete metadata.recoveryWalletNetwork;
+      delete metadata.recoveryPaymentQrPayload;
+      return { ...entry, metadata };
+    }),
     totalCases: getMarketplaceEnforcementRecords(db).filter((record) => record.sellerId === sellerId).length,
   };
 }
@@ -8537,7 +8726,7 @@ export async function issueMarketplaceEnforcementFeeByAdmin(input: {
 
   const walletConfig = getOwnerComplianceRecoveryWalletConfig(db);
   if (!walletConfig) {
-    throw new Error("Marketplace Compliance Recovery Wallet is not configured in Owner Settings.");
+    throw new Error("Recovery fee collection is paused until verified settlement is available. No fee was issued.");
   }
 
   const evidenceReferences: MarketplaceComplianceEvidenceReference[] = [];
@@ -8647,11 +8836,17 @@ export async function issueMarketplaceEnforcementFeeByAdmin(input: {
 
 export async function submitMarketplaceEnforcementPaymentBySeller(input: {
   sellerId: string;
+  caseId?: string;
+  previousTransferReference?: string;
   note?: string;
 }) {
   const db = await readDb();
   const activeRecord = getSellerActiveEnforcementRecord(db, input.sellerId);
   if (!activeRecord) throw new Error("No active marketplace restriction found for this seller.");
+  const receipt = input.previousTransferReference?.trim();
+  if (input.caseId !== activeRecord.id || !receipt || receipt.length > 200) {
+    throw new Error("Use the current recovery case to submit the reference for an existing transfer. New transfers are paused.");
+  }
   if (!activeRecord.recoveryWalletAddress || !activeRecord.recoveryWalletNetwork) {
     throw new Error("Recovery wallet details are missing from this compliance record.");
   }
@@ -8662,7 +8857,7 @@ export async function submitMarketplaceEnforcementPaymentBySeller(input: {
   activeRecord.recoveryPaymentStatus = "awaiting_verification";
   activeRecord.recoveryPaymentSubmittedAt = now;
   activeRecord.recoveryPaymentSubmittedByUserId = input.sellerId;
-  activeRecord.recoveryPaymentSubmissionNote = input.note?.trim() || undefined;
+  activeRecord.recoveryPaymentSubmissionNote = receipt;
   activeRecord.updatedAt = now;
 
   appendMarketplaceEnforcementAudit(db, {
@@ -8842,6 +9037,9 @@ export async function markMarketplaceEnforcementFeePaidByAdmin(input: {
   const db = await readDb();
   const activeRecord = getSellerActiveEnforcementRecord(db, input.sellerId);
   if (!activeRecord) throw new Error("No active marketplace restriction found for this seller.");
+  const actor = db.users.find(user => user.id === input.actorUserId);
+  if (!actor || !hasRole(actor, "owner")) throw new Error("Owner access required to confirm a recovery fee.");
+  if (getRecoveryFeePaymentStatus(activeRecord) !== "awaiting_verification") throw new Error("An existing payment receipt must be submitted for owner verification.");
   const now = nowIso();
   activeRecord.status = "resolved_paid";
   activeRecord.paidAt = now;
@@ -9342,7 +9540,7 @@ export async function getMarketplacePulse(dbInput?: AlphaExchangeDb): Promise<Ma
   const sellerById = new Map(db.users.map((user) => [user.id, user]));
   const blockedByCommission = new Set(
     db.commissionRecords
-      .filter((record) => normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid")
+      .filter((record) => !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) }))
       .map((record) => record.sellerId),
   );
   const blockedByEnforcement = new Set(
@@ -9849,7 +10047,7 @@ export async function createMarketplaceListing(input: {
   } finally { tradeMutationPublications.delete(db); }
   pendingPublications.notifications.forEach(publishNotificationPublication);
   pendingPublications.trustNotifications.forEach(publishNotificationPublication);
-  pendingPublications.trustEvents.forEach(publishRealtimeEvent);
+  pendingPublications.trustEvents.forEach(publishCommittedListingEvent);
   for (const email of pendingPublications.promotionEmails) await sendSellerPrestigePromotionEmail(email);
   await dispatchOwnerActionRequiredEmails(db, {
     event: "owner_listing_review_required",
@@ -9872,7 +10070,7 @@ export async function createMarketplaceListing(input: {
     idempotencyKey: `listing-${listing.id}-submitted`,
   });
   logProfile("writeDbForListingCreation");
-  publishRealtimeEvent({ type: "listing.created", payload: { listing } });
+  publishCommittedListingEvent({ type: "listing.created", payload: { listing } });
   logProfile("publishRealtimeEvent");
   return listing;
 }
@@ -9910,11 +10108,16 @@ export async function updateMarketplaceListingForSeller(input: {
     input.changeExplanation,
     ...(input.photos ?? []),
   );
-  const db = await readDb(concurrencyRetryCount > 0 ? { bypassCache: true } : undefined);
+  // Status retries may return without writing. Read canonical state first so a
+  // different instance's status/authority change cannot be hidden by a cache hit.
+  const db = await readDb(concurrencyRetryCount > 0 || input.status !== undefined ? { bypassCache: true } : undefined);
   const index = db.marketplaceListings.findIndex((listing) => listing.id === input.listingId);
   if (index === -1) throw new Error("Listing not found.");
   const current = db.marketplaceListings[index];
   if (current.sellerId !== input.sellerId) throw new Error("You can edit only your own listings.");
+  // A route's earlier authorization snapshot can become stale while a request
+  // waits. Recheck the canonical actor on every mutation/rebase, including retries.
+  assertSellerListingActor(db, input.sellerId, input.actorUserId);
   const isStatusOnlyRetry = input.status !== undefined && [
     input.photos,
     input.availableAmount,
@@ -9956,7 +10159,8 @@ export async function updateMarketplaceListingForSeller(input: {
   // Mobile networks can deliver a successful status mutation after the client
   // has already timed out. Repeating the same pause/resume request must not
   // create another audit event or overwrite a newer listing snapshot.
-  if (isStatusOnlyRetry && current.status === input.status) return current;
+  if (isStatusOnlyRetry && current.status === input.status
+    && (input.status !== "active" || !current.expiresAt || Date.parse(current.expiresAt) > Date.now())) return current;
   const enforcementRestriction = getSellerEnforcementRestrictionMessage(db, input.sellerId);
   if (enforcementRestriction) {
     throw new Error(enforcementRestriction);
@@ -9976,6 +10180,7 @@ export async function updateMarketplaceListingForSeller(input: {
   if (input.status === "paused" && current.status !== "active") {
     throw new Error("Only active listings can be paused.");
   }
+  if (input.status === "active") assertSellerListingActivationCapacity(db, current);
   const shouldResubmitForApproval = current.status === "draft" && (
     current.approvalStatus === "rejected" || current.approvalStatus === "changes_requested"
   );
@@ -9985,6 +10190,13 @@ export async function updateMarketplaceListingForSeller(input: {
   // itself, regardless of the sale age or the commission's future due date.
   const requestedExpiry = input.expiresAt?.trim()
     || (input.expirationHours !== undefined ? getListingExpirationIso(updatedAt, input.expirationHours) : current.expiresAt);
+  const requestedExpiryMs = requestedExpiry ? new Date(requestedExpiry).getTime() : Number.NaN;
+  if (input.status === "active" && (
+    (requestedExpiry && (!Number.isFinite(requestedExpiryMs) || requestedExpiryMs <= new Date(updatedAt).getTime()))
+    || (current.status === "expired" && !requestedExpiry)
+  )) {
+    throw new Error("Expired listings must be renewed before they can go live again.");
+  }
   const extendsExpiry = Boolean(requestedExpiry && current.expiresAt
     && new Date(requestedExpiry).getTime() > new Date(current.expiresAt).getTime());
   const addsInventory = input.availableAmount !== undefined
@@ -10208,10 +10420,10 @@ export async function updateMarketplaceListingForSeller(input: {
   }
   priceAlertPublications.forEach(publishNotificationPublication);
   if (current.availableAmount !== next.availableAmount) {
-    publishRealtimeEvent({ type: "listing.quantity_changed", recipientUserId: privateListingEventRecipient(db, next), payload: { listingId: next.id, availableAmount: next.availableAmount } });
+    publishCommittedListingEvent({ type: "listing.quantity_changed", recipientUserId: privateListingEventRecipient(db, next), payload: { listingId: next.id, availableAmount: next.availableAmount } });
   }
   if (current.status !== next.status) {
-    publishRealtimeEvent({ type: "listing.status_changed", recipientUserId: privateListingEventRecipient(db, current) && privateListingEventRecipient(db, next), payload: { listingId: next.id, status: next.status } });
+    publishCommittedListingEvent({ type: "listing.status_changed", recipientUserId: privateListingEventRecipient(db, current) && privateListingEventRecipient(db, next), payload: { listingId: next.id, status: next.status } });
   }
   return next;
 }
@@ -10228,6 +10440,12 @@ export async function renewMarketplaceListing(input: {
   if (index === -1) throw new Error("Listing not found.");
   const listing = db.marketplaceListings[index];
   if (input.sellerId && listing.sellerId !== input.sellerId) throw new Error("You can renew only your own listings.");
+  if (input.sellerId) {
+    assertSellerListingActor(db, input.sellerId, input.actorUserId);
+    assertSellerListingActivationCapacity(db, listing);
+  } else {
+    assertAccountAdministrationActor(db, input.actorUserId, false);
+  }
   if (listing.bankTransferProvider === "wise") {
     assertWiseListingShape(listing);
     getReviewedWiseAccount(db.users.find(user => user.id === listing.sellerId), listing.wiseAccountId);
@@ -10314,7 +10532,7 @@ export async function renewMarketplaceListing(input: {
     },
     idempotencyKey: `listing-${listing.id}-renewed-${listing.lastRenewedAt}`,
   });
-  publishRealtimeEvent({ type: "listing.status_changed", recipientUserId: privateListingEventRecipient(db, listing), payload: { listingId: listing.id, status: listing.status } });
+  publishCommittedListingEvent({ type: "listing.status_changed", recipientUserId: privateListingEventRecipient(db, listing), payload: { listingId: listing.id, status: listing.status } });
   return listing;
 }
 
@@ -10324,51 +10542,74 @@ export async function updateSellerAvailabilityStatus(input: {
   availabilityStatus: SellerAvailabilityStatus;
   reason?: string;
 }) {
-  const db = await readDb();
-  const index = db.users.findIndex((user) => user.id === input.sellerId);
-  if (index === -1) throw new Error("Seller not found.");
-  const seller = db.users[index];
-  const previousStatus = seller.availabilityStatus;
-  if (previousStatus === input.availabilityStatus) return seller;
-  db.users[index] = {
-    ...seller,
-    availabilityStatus: input.availabilityStatus,
-    updatedAt: nowIso(),
-  };
-  await appendAuditLog(db, {
-    action: input.availabilityStatus === "vacation" ? "seller_vacation_enabled" : "seller_vacation_disabled",
-    actorUserId: input.actorUserId,
-    targetUserId: input.sellerId,
-    details: `Seller availability updated to ${input.availabilityStatus}.`,
-    oldValue: { availabilityStatus: previousStatus },
-    newValue: { availabilityStatus: input.availabilityStatus },
-    reason: input.reason,
-  });
-  pushNotification(db, {
-    userId: input.sellerId,
-    category: "account",
-    title: input.availabilityStatus === "vacation" ? "Vacation enabled" : input.availabilityStatus === "away" ? "Availability updated" : "Vacation disabled",
-    message:
-      input.availabilityStatus === "vacation"
-        ? "Your listings are now hidden from buyers until you switch back to Available or Away."
-        : input.availabilityStatus === "away"
-          ? "Your seller availability is now set to Away."
-          : "Your listings are visible to buyers again.",
-    relatedHref: "/usdt-exchange",
-  });
-  const owner = getOwnerUser(db);
-  if (owner && input.availabilityStatus === "vacation") {
-    pushNotification(db, {
-      userId: owner.id,
-      category: "account",
-      title: "Seller entered Vacation Mode",
-      message: `${seller.fullName} is now in Vacation Mode.`,
-      relatedHref: "/admin/alpha-exchange",
-    });
+  if (!["available", "away", "vacation"].includes(input.availabilityStatus)) throw new Error("Invalid seller availability status.");
+  // Availability is a narrow account delta. Reapply it to canonical users so
+  // an in-flight profile action cannot undo a password change or restriction.
+  const committed = await mutateCanonicalAccountRecords(
+    [...SELLER_STATUS_NOTIFICATION_TABLES, "seller_applications"],
+    SELLER_STATUS_NOTIFICATION_TABLES,
+    async db => {
+      const actor = db.users.find(user => user.id === input.actorUserId);
+      if (!actor || actor.disabled) throw new Error("Account access is restricted.");
+      const index = db.users.findIndex(user => user.id === input.sellerId);
+      if (index === -1) throw new Error("Seller not found.");
+      const seller = db.users[index];
+      if (seller.id !== actor.id) {
+        assertAccountAdministrationActor(db, input.actorUserId, false);
+        if (hasRole(seller, "owner")) throw new Error("Owner account cannot be modified.");
+      } else if (!canPublishListings(actor)) {
+        throw new Error("Approved seller access is required.");
+      }
+      const publications: DeferredNotificationPublication[] = [];
+      if (seller.availabilityStatus === input.availabilityStatus) {
+        return { changed: false, result: { seller, publications, changed: false } };
+      }
+      db.users[index] = { ...seller, availabilityStatus: input.availabilityStatus, updatedAt: nowIsoAfter(seller.updatedAt) };
+      await appendAuditLog(db, {
+        action: input.availabilityStatus === "vacation" ? "seller_vacation_enabled" : "seller_vacation_disabled",
+        actorUserId: input.actorUserId,
+        targetUserId: input.sellerId,
+        details: `Seller availability updated to ${input.availabilityStatus}.`,
+        oldValue: { availabilityStatus: seller.availabilityStatus },
+        newValue: { availabilityStatus: input.availabilityStatus },
+        reason: input.reason,
+      });
+      const notification = pushNotification(db, {
+        userId: input.sellerId,
+        category: "account",
+        title: input.availabilityStatus === "vacation" ? "Vacation enabled" : input.availabilityStatus === "away" ? "Availability updated" : "Vacation disabled",
+        message:
+          input.availabilityStatus === "vacation"
+            ? "Your listings are now hidden from buyers until you switch back to Available or Away."
+            : input.availabilityStatus === "away"
+              ? "Your seller availability is now set to Away."
+              : "Your listings are visible to buyers again.",
+        relatedHref: "/usdt-exchange",
+        deferRealtime: true,
+      });
+      if (notification) publications.push(notification);
+      const owner = getOwnerUser(db);
+      if (owner && input.availabilityStatus === "vacation") {
+        const ownerNotification = pushNotification(db, {
+          userId: owner.id,
+          category: "account",
+          title: "Seller entered Vacation Mode",
+          message: `${seller.fullName} is now in Vacation Mode.`,
+          relatedHref: "/admin/alpha-exchange",
+          deferRealtime: true,
+        });
+        if (ownerNotification) publications.push(ownerNotification);
+      }
+      return { changed: true, result: { seller: db.users[index], publications, changed: true } };
+    },
+  );
+  for (const publication of committed.publications) publishNotificationPublication(publication);
+  if (committed.changed) {
+    try {
+      publishRealtimeEvent({ type: "seller.status_changed", recipientUserId: visibleUserPresence(committed.seller, committed.seller).presenceHidden ? input.sellerId : undefined, payload: { sellerId: input.sellerId, onlineStatus: committed.seller.onlineStatus } });
+    } catch { /* A delivery failure cannot undo the canonical availability save. */ }
   }
-  await writeDb(db, { selectedTables: SELLER_STATUS_NOTIFICATION_TABLES });
-  publishRealtimeEvent({ type: "seller.status_changed", recipientUserId: visibleUserPresence(db.users[index], db.users[index]).presenceHidden ? input.sellerId : undefined, payload: { sellerId: input.sellerId, onlineStatus: db.users[index].onlineStatus } });
-  return db.users[index];
+  return committed.seller;
 }
 
 export async function adminOverrideMarketplaceListing(input: {
@@ -10716,10 +10957,12 @@ export async function deleteMarketplaceListingForSeller(input: {
   changeExplanation?: string;
 }, concurrencyRetryCount = 0): Promise<void> {
   assertNoExchangeDirectContact(input.changeReason, input.changeExplanation);
-  const db = await readDb(concurrencyRetryCount > 0 ? { bypassCache: true } : undefined);
+  // Closure is idempotent only against the persisted listing, not an old cache.
+  const db = await readDb({ bypassCache: true });
   const listing = db.marketplaceListings.find((item) => item.id === input.listingId);
   if (!listing) throw new Error("Listing not found.");
   if (listing.sellerId !== input.sellerId) throw new Error("You can remove only your own listings.");
+  assertSellerListingActor(db, input.sellerId, input.actorUserId, true);
   if (isListingLocked(listing.status)) {
     throw new Error("This listing is locked by an active trade and cannot be closed.");
   }
@@ -10764,7 +11007,7 @@ export async function deleteMarketplaceListingForSeller(input: {
     }
     throw error;
   }
-  publishRealtimeEvent({ type: "listing.removed", recipientUserId: listingEventRecipient, payload: { listingId: input.listingId } });
+  publishCommittedListingEvent({ type: "listing.removed", recipientUserId: listingEventRecipient, payload: { listingId: input.listingId } });
 }
 
 export async function getMyMarketplaceListings(sellerId: string, status?: string, dbInput?: AlphaExchangeDb) {
@@ -10833,6 +11076,7 @@ export async function getSellerCommissionStatus(
     const request = db.purchaseRequests.find((item) => item.id === record.purchaseRequestId);
     return {
       commissionId: record.id,
+      ...((record.onchainRoute !== undefined || record.checkoutPolicy !== undefined) ? { onchainCheckoutRequired: true } : {}),
       feePolicyVersion: record.feePolicyVersion,
       sellerFeeAmount: record.sellerFeeAmount,
       buyerFeeCollectedAmount: record.buyerFeeCollectedAmount,
@@ -10864,6 +11108,7 @@ export async function getSellerCommissionStatus(
     payableAmountDue,
     dueAt: primaryRecord?.dueAt,
     commissionId: primaryRecord?.id,
+    ...((primaryRecord?.onchainRoute !== undefined || primaryRecord?.checkoutPolicy !== undefined) ? { onchainCheckoutRequired: true } : {}),
     source: primaryRecord ? primaryRecord.source ?? "trade" as const : undefined,
     issueReason: primaryRecord?.issueReason,
     selectionError: requestedCommissionId && !primaryRecord ? "The requested commission is not available for payment." : undefined,
@@ -10888,7 +11133,7 @@ export async function getSellerListingWorkspaceData(input: {
   let db = await readDbForSellerWorkspace(input.sellerId);
   const requiresCanonicalCommissionMaintenance = db.commissionRecords.some((record) => (
     normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== record.paymentStatus
-    || (record.paymentStatus !== "paid" && record.paymentVerificationStatus === "verified")
+    || (!commissionIsResolved(record) && record.paymentVerificationStatus === "verified")
   )) || ensureCommissionPaymentExpectedAmounts(structuredClone(db));
   // New commissions already carry a durable exact payment intent. Only legacy
   // or newly-overdue rows need the full canonical maintenance transaction;
@@ -12964,6 +13209,7 @@ export async function postTradeRoomMessage(input: {
       actionLabel: "Open Trade Room",
       actionHref: `${requestDetailsHref(canonicalRequest.id)}#chat`,
       reason: "trade_room_message",
+      eventKey: `trade-message:${nextMessage.id}`,
       whatsappEvent: "trade_room_message",
       forceInApp: true,
       deferRealtime: true,
@@ -12976,7 +13222,7 @@ export async function postTradeRoomMessage(input: {
       relatedListingId: canonicalRequest.listingId,
       relatedHref: `${requestDetailsHref(canonicalRequest.id)}#chat`,
       actionLabel: "Open Trade Room", actionHref: `${requestDetailsHref(canonicalRequest.id)}#chat`,
-      reason: "trade_room_message", forceInApp: true, deferRealtime: true,
+      reason: "trade_room_message", eventKey: `trade-message:${nextMessage.id}:owner`, forceInApp: true, deferRealtime: true,
     }) : null;
     committed = {
       ownerNotificationPublication,
@@ -13146,6 +13392,7 @@ export async function postTradeRoomPoke(input: {
     actionLabel: "Open Trade Room",
     actionHref: `${requestDetailsHref(request.id)}#chat`,
     reason: "trade_room_poke",
+    eventKey: `trade-poke:${newestMessage.id}`,
     whatsappEvent: "trade_room_reminder",
     forceInApp: true,
     deferRealtime: true,
@@ -13233,6 +13480,7 @@ export interface AccountProfileSummary {
   language: string;
   preferredLocale: PreferredLocale;
   whatsappNumber: string;
+  isProfileHidden: boolean;
   showTradeStats: boolean;
   showLastActive: boolean;
   allowDirectMessages: boolean;
@@ -13276,7 +13524,7 @@ export interface SellerAccountStats extends SellerMetricEvidence {
 }
 
 function buildBuyerActivityStats(db: AlphaExchangeDb, userId: string): BuyerActivityStats {
-  const activity = summarizeBuyerPurchases(db.purchaseRequests, userId, db.sellerReviews);
+  const activity = summarizeBuyerPurchases(db.purchaseRequests, userId, db.sellerReviews, validatedOfflineTradeRecognitions(db));
   const buyerProgress = getBuyerPrestigeProgress(activity.lifetimeCompletedVolumeUsdt);
   return {
     ...activity,
@@ -13323,6 +13571,7 @@ export async function getAccountProfileData(userId: string): Promise<{
     language: user.languages?.[0] ?? "English",
     preferredLocale: normalizePreferredLocale(user.preferredLocale),
     whatsappNumber: user.whatsappNumber ?? "",
+    isProfileHidden: user.isProfileHidden === true,
     showTradeStats: user.showTradeStats !== false,
     showLastActive: user.showLastActive !== false,
     allowDirectMessages: user.allowDirectMessages !== false,
@@ -13347,7 +13596,8 @@ export async function getAccountProfileData(userId: string): Promise<{
       averageTradeSize: Number(reputation.averageTradeSize.toFixed(2)),
       promotionHistory: [...(user.sellerPromotionHistory ?? [])].slice(0, 10),
       trustScore: reputation.trustScore,
-      completedTrades: sellerRequests.filter((request) => request.status === "completed" || Boolean(request.completedAt) || isOwnerAttestedHistoricalCompletion(request)).length,
+      completedTrades: sellerRequests.filter((request) => request.status === "completed" || Boolean(request.completedAt) || isOwnerAttestedHistoricalCompletion(request)).length
+        + validatedOfflineTradeRecognitions(db).filter(record => record.sellerId === user.id).length,
       activeListings: sellerRequestableListingCount(db, user.id),
       pendingListings: db.marketplaceListings.filter((listing) => listing.sellerId === user.id && isListingPendingApproval(listing)).length,
       averageRating: reputation.rating,
@@ -13580,6 +13830,10 @@ async function uploadTradeEvidenceAttempt(
   }
   const existingEvidenceIdAtRead = existing?.id ?? null;
   const requestStatusAtRead = request.status;
+  const disputeVersionAtRead = openTradeDisputeVersion(db, request.id);
+  const hasOpenDispute = db.disputes.some((candidate) => (
+    candidate.purchaseRequestId === request.id && candidate.status === "open"
+  ));
 
   const evidence: TradeEvidenceFile = {
     id: evidenceId,
@@ -13600,8 +13854,11 @@ async function uploadTradeEvidenceAttempt(
   const requestPaymentMethod = normalizeMarketplacePaymentMethod(request.paymentMethod) ?? "Bank Transfer";
   const isAtmTrade = isCardlessAtmPaymentMethod(requestPaymentMethod);
   const isBankTransferTrade = isBankTransferPaymentMethod(requestPaymentMethod);
-  const shouldAutoSubmitPayment = input.side === "buyer" && request.status === "accepted";
-  const shouldAutoConfirmUsdtSent = input.side === "seller" && request.status === "usdt_release_pending";
+  // Evidence remains available for the review, but an upload cannot bypass
+  // the lifecycle pause enforced by the explicit payment/release commands.
+  // Exact retries above remain acknowledgements, including after resolution.
+  const shouldAutoSubmitPayment = !hasOpenDispute && input.side === "buyer" && request.status === "accepted";
+  const shouldAutoConfirmUsdtSent = !hasOpenDispute && input.side === "seller" && request.status === "usdt_release_pending";
   const notificationPublications: DeferredNotificationPublication[] = [];
   const archivedActionReminders = shouldAutoSubmitPayment || shouldAutoConfirmUsdtSent
     ? archiveSatisfiedTradeActionReminders(db, request, updatedAt)
@@ -13786,6 +14043,7 @@ async function uploadTradeEvidenceAttempt(
           || JSON.stringify(canonicalRequest.termsProposal) !== JSON.stringify(request.termsProposal)
           || canonicalRequest.usdtAmount !== request.usdtAmount
           || (canonicalEvidence?.id ?? null) !== existingEvidenceIdAtRead
+          || openTradeDisputeVersion(canonicalSnapshot, request.id) !== disputeVersionAtRead
         ) {
           throw new ConcurrentTradeMutationError();
         }
@@ -13860,6 +14118,38 @@ export async function getTradeEvidenceForRequest(input: {
   const viewerRole = canonicalTradeViewerRole(db.users.find(user => user.id === input.actorUserId));
   assertTradeParticipantOrAdmin(request, input.actorUserId, viewerRole);
   return sanitizePurchaseRequestForActor(enrichRequestWithEvidence(db, request, input.actorUserId), input.actorUserId, viewerRole);
+}
+
+/** Read-only owner media access; never writes read receipts, audits, or trade state. */
+export async function getOwnerDashboardChatAttachment(input: {
+  requestId: string;
+  messageId: string;
+  actorUserId: string;
+}) {
+  if (!isOwnerDashboardAttachmentId(input.requestId) || !isOwnerDashboardAttachmentId(input.messageId)) {
+    throw new OwnerDashboardAttachmentError(404);
+  }
+  const repository = await getAlphaExchangeRepository();
+  const db = await repository.loadTradeRoomSnapshot([input.requestId], input.actorUserId);
+  if (!db) throw new OwnerDashboardAttachmentError(404);
+  const viewer = db.users.find(user => user.id === input.actorUserId);
+  if (!isPublicOwnerIdentity(viewer)) throw new OwnerDashboardAttachmentError(403);
+  const request = db.purchaseRequests.find(item => item.id === input.requestId);
+  if (!request) throw new OwnerDashboardAttachmentError(404);
+  const matches = (request.messages ?? []).filter(message =>
+    message.id === input.messageId && message.purchaseRequestId === request.id);
+  if (matches.length !== 1) throw new OwnerDashboardAttachmentError(404);
+  const message = matches[0]!;
+  const decoded = decodeTradeRoomImageDataUrl(String(message.imageUrl ?? "").trim());
+  if (!decoded.ok || decoded.mimeType !== String(message.imageMimeType ?? "").toLowerCase()
+    || !validateUploadContent(decoded.raw, decoded.mimeType)) {
+    throw new OwnerDashboardAttachmentError(404);
+  }
+  return {
+    buffer: decoded.raw,
+    mimeType: decoded.mimeType,
+    fileName: `trade-room-attachment.${extensionForEvidenceMimeType(decoded.mimeType)}`,
+  };
 }
 
 export async function downloadTradeEvidenceContent(input: {
@@ -13995,13 +14285,27 @@ function sanitizeSellerReviewForCounterparty(review: SellerReviewRecord, canView
   };
 }
 
+function publishCommittedReviewEvent(event: Extract<RealtimeEvent, { type: "review.count_changed" | "trade.status_changed" }>) {
+  try {
+    if (publishIsolatedRealtimeEvent(event)) return;
+  } catch {
+    // Delivery cannot turn a committed review into an apparent save failure.
+  }
+  try {
+    logEvent("warn", { event: "review_realtime_publication", outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
+  } catch {
+    // Diagnostics must not change the persisted review's result either.
+  }
+}
+
 export async function submitBuyerTradeReview(input: {
   requestId: string;
   buyerUserId: string;
   rating: number;
   comment: string;
 }) {
-  const rating = Math.max(1, Math.min(5, Math.round(input.rating)));
+  const { rating } = input;
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error("Rating must be a whole number between 1 and 5.");
   const comment = String(input.comment ?? "").trim();
   if (!comment) throw new Error("Review comment is required.");
   if (comment.length > 500) throw new Error("Review comment is too long.");
@@ -14141,7 +14445,7 @@ export async function submitBuyerTradeReview(input: {
   }
   if (result.created) {
     if (result.publication) publishNotificationPublication(result.publication);
-    publishRealtimeEvent({
+    publishCommittedReviewEvent({
       type: "review.count_changed",
       ...sellerMetricsAudience(db.users.find(user => user.id === result.metrics.sellerId)),
       payload: result.metrics,
@@ -14210,7 +14514,7 @@ export async function submitSellerBuyerReview(input: {
   if (!result) throw new Error("Failed to save seller review.");
   if (result.created) {
     publishNotificationPublication(result.publication);
-    publishRealtimeEvent({ type: "trade.status_changed", payload: { requestId: result.request.id, request: result.request, status: result.request.status, publishedAtEpochMs: Date.now() } });
+    publishCommittedReviewEvent({ type: "trade.status_changed", payload: { requestId: result.request.id, request: result.request, status: result.request.status, publishedAtEpochMs: Date.now() } });
   }
   return { sellerBuyerReview: result.review };
 }
@@ -14360,30 +14664,60 @@ export async function moderateSellerReview(input: {
   hidden: boolean;
   hiddenReason?: string;
 }) {
-  const db = await readDb();
-  if (input.actorRole !== "admin" && input.actorRole !== "owner") throw new Error("Only admins can moderate reviews.");
-  const requestIndex = db.purchaseRequests.findIndex((item) => `review-${item.id}` === input.reviewId || (item.tradeId ? `review-${item.tradeId}` === input.reviewId : false));
-  if (requestIndex === -1) throw new Error("Review not found.");
-  const request = db.purchaseRequests[requestIndex];
-  if (!request.buyerReview) throw new Error("Review not found.");
-  db.purchaseRequests[requestIndex] = {
-    ...request,
-    buyerReview: {
-      ...request.buyerReview,
-      hidden: input.hidden,
-      hiddenReason: input.hidden ? input.hiddenReason?.trim() || "moderated" : undefined,
-    },
-    updatedAt: nowIso(),
+  type ModerationResult = {
+    review: SellerReviewRecord;
+    metrics: ReturnType<typeof publicSellerMetricUpdate>;
+    audience: ReturnType<typeof sellerMetricsAudience>;
   };
-  const nextReview = buildSellerReviewRecordFromRequest(db.purchaseRequests[requestIndex]);
-  if (!nextReview) throw new Error("Updated review could not be built.");
-  await writeDb(db, { selectedTables: PURCHASE_REQUEST_ONLY_TABLES });
-  publishRealtimeEvent({
-    type: "review.count_changed",
-    ...sellerMetricsAudience(db.users.find(user => user.id === request.sellerId)),
-    payload: publicSellerMetricUpdate(computeSellerReputationSnapshot(db, request.sellerId)),
-  });
-  return nextReview;
+  let committed: ModerationResult | null = null;
+  let changed = false;
+  const applyModeration = (snapshot: AlphaExchangeDb) => {
+    const actor = snapshot.users.find(user => user.id === input.actorUserId && !user.disabled);
+    if (!actor || (!hasRole(actor, "admin") && !hasRole(actor, "owner"))) throw new Error("Only admins can moderate reviews.");
+    const requestIndex = snapshot.purchaseRequests.findIndex((item) => `review-${item.id}` === input.reviewId || (item.tradeId ? `review-${item.tradeId}` === input.reviewId : false));
+    if (requestIndex === -1) throw new Error("Review not found.");
+    const request = snapshot.purchaseRequests[requestIndex];
+    if (!request.buyerReview) throw new Error("Review not found.");
+    const hiddenReason = input.hidden ? input.hiddenReason?.trim() || "moderated" : undefined;
+    changed = (request.buyerReview.hidden === true) !== input.hidden || request.buyerReview.hiddenReason !== hiddenReason;
+    if (changed) {
+      snapshot.purchaseRequests[requestIndex] = {
+        ...request,
+        buyerReview: { ...request.buyerReview, hidden: input.hidden, hiddenReason },
+        updatedAt: nowIsoAfter(request.updatedAt),
+      };
+    }
+    const nextReview = buildSellerReviewRecordFromRequest(snapshot.purchaseRequests[requestIndex]);
+    if (!nextReview) throw new Error("Updated review could not be built.");
+    committed = {
+      review: nextReview,
+      metrics: publicSellerMetricUpdate(computeSellerReputationSnapshot(snapshot, nextReview.sellerId)),
+      audience: sellerMetricsAudience(snapshot.users.find(user => user.id === nextReview.sellerId)),
+    };
+    return snapshot;
+  };
+  // Apply only moderation to the current review. A concurrent seller reply or
+  // account-role change must survive and be rechecked before committing.
+  const { db } = await readDbForCriticalTradeMutation(TRADE_REVIEW_READ_TABLES);
+  applyModeration(db);
+  if (changed) {
+    await writeDb(db, {
+      selectedTables: PURCHASE_REQUEST_ONLY_TABLES,
+      rebaseOnLatest: applyModeration,
+      rebaseTables: TRADE_REVIEW_READ_TABLES,
+      cacheResult: false,
+    });
+  }
+  const result = committed as ModerationResult | null;
+  if (!result) throw new Error("Updated review could not be built.");
+  if (changed) {
+    publishCommittedReviewEvent({
+      type: "review.count_changed",
+      ...result.audience,
+      payload: result.metrics,
+    });
+  }
+  return result.review;
 }
 
 type UpdatePurchaseRequestStatusInput = {
@@ -15454,24 +15788,26 @@ async function updatePurchaseRequestStatusAttempt(
       listing.updatedAt = now;
       if (remainingAmount !== "0") {
         listing.maximumTrade = listingMaximumForAvailableAmount(listing);
-        const expiresMs = listing.expiresAt ? new Date(listing.expiresAt).getTime() : 0;
-        const shouldExpire = Boolean(expiresMs && !Number.isNaN(expiresMs) && expiresMs <= Date.now());
-        const executableMinimum = minimumRequestableListingAmount(listing);
-        const remainderBelowMinimum = isTradeAmountLessThan(remainingAmount ?? "0", String(executableMinimum)) === true;
-        listing.status = shouldExpire ? "expired" : remainderBelowMinimum ? "paused" : "active";
-        listing.expiredAt = shouldExpire ? now : undefined;
-        await appendListingStateAudit(db, {
-          action: shouldExpire ? "listing_expired" : remainderBelowMinimum ? "listing_paused" : "listing_reopened",
-          actorUserId: input.actorUserId,
-          targetUserId: request.sellerId,
-          listingId: request.listingId,
-          purchaseRequestId: request.id,
-          details: shouldExpire
-            ? `Listing ${listing.id} expired after trade completion with ${listing.availableAmount} USDT remaining.`
-            : remainderBelowMinimum
-              ? `Listing ${listing.id} paused because its ${listing.availableAmount} USDT remainder is below the ${executableMinimum} USDT minimum executable trade.`
-            : `Listing ${listing.id} reopened with ${listing.availableAmount} USDT remaining.`,
-        });
+        if (!synchronizeListingTradeLock(db, listing, request.id)) {
+          const expiresMs = listing.expiresAt ? new Date(listing.expiresAt).getTime() : 0;
+          const shouldExpire = Boolean(expiresMs && !Number.isNaN(expiresMs) && expiresMs <= Date.now());
+          const executableMinimum = minimumRequestableListingAmount(listing);
+          const remainderBelowMinimum = isTradeAmountLessThan(remainingAmount ?? "0", String(executableMinimum)) === true;
+          listing.status = shouldExpire ? "expired" : remainderBelowMinimum ? "paused" : "active";
+          listing.expiredAt = shouldExpire ? now : undefined;
+          await appendListingStateAudit(db, {
+            action: shouldExpire ? "listing_expired" : remainderBelowMinimum ? "listing_paused" : "listing_reopened",
+            actorUserId: input.actorUserId,
+            targetUserId: request.sellerId,
+            listingId: request.listingId,
+            purchaseRequestId: request.id,
+            details: shouldExpire
+              ? `Listing ${listing.id} expired after trade completion with ${listing.availableAmount} USDT remaining.`
+              : remainderBelowMinimum
+                ? `Listing ${listing.id} paused because its ${listing.availableAmount} USDT remainder is below the ${executableMinimum} USDT minimum executable trade.`
+              : `Listing ${listing.id} reopened with ${listing.availableAmount} USDT remaining.`,
+          });
+        }
       } else {
         listing.availableAmount = "0";
         listing.status = "completed";
@@ -15531,6 +15867,17 @@ async function updatePurchaseRequestStatusAttempt(
         createdAt: now,
         updatedAt: now,
       };
+      const { newEvmFeePolicy } = await import("./commission-evm-policy");
+      // The lifecycle transaction already owns a pool slot and the financial
+      // lock. A second checkout can deadlock a saturated pool behind this lock.
+      const checkoutPolicy = await newEvmFeePolicy(now, transaction?.databaseClient);
+      if (checkoutPolicy) commission.checkoutPolicy = checkoutPolicy;
+      const onchainRoute = checkoutPolicy ? undefined : routeForNewTrade(now, readNewTronRoute(process.env));
+      if (onchainRoute) {
+        const { assertNewTronFeeStorageReady } = await import("./commission-tron-storage");
+        await assertNewTronFeeStorageReady(transaction?.databaseClient);
+        commission.onchainRoute = onchainRoute;
+      }
       db.commissionRecords.push(commission);
       newlyCreatedCommissionId = commission.id;
       appendTradeTimelineEntry(next, {
@@ -15966,7 +16313,7 @@ export async function getCommissionRecordsForAutomaticReconciliation() {
     const needsCanonicalEffects = probe.commissionRecords.some((record) => (
       needsCommissionOverdueNotification(record, nowMs)
       || (record.paymentVerificationStatus === "verified"
-        && normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid")
+        && !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) }))
     ));
     // Validation may change this scratch projection. Discard it whenever work
     // is needed and reread through the existing canonical/locked write path.
@@ -16027,7 +16374,7 @@ export async function issueSellerCommissionByAdmin(input: {
   };
   let committed: AssignmentResult | null = null;
 
-  const applyAssignmentToCanonicalSnapshot = async (snapshot: AlphaExchangeDb) => {
+  const applyAssignmentToCanonicalSnapshot = async (snapshot: AlphaExchangeDb, databaseClient?: ExchangeDatabaseClient) => {
     const actor = snapshot.users.find((user) => user.id === input.actorUserId);
     if (!actor || (!hasRole(actor, "admin") && !hasRole(actor, "owner"))) {
       throw new Error("Only an admin can issue a seller commission.");
@@ -16058,6 +16405,8 @@ export async function issueSellerCommissionByAdmin(input: {
       throw new Error("Commission due date must be in the future.");
     }
 
+    const { isCommissionRecipientCutoverActive } = await import("./commission-tron-storage");
+    const legacyInstructionsRetired = await isCommissionRecipientCutoverActive(databaseClient);
     const commission: CommissionRecord = {
       id: commissionId,
       source: "admin_manual",
@@ -16074,6 +16423,15 @@ export async function issueSellerCommissionByAdmin(input: {
       createdAt,
       updatedAt: createdAt,
     };
+    const { newEvmFeePolicy } = await import("./commission-evm-policy");
+    const checkoutPolicy = await newEvmFeePolicy(createdAt, databaseClient);
+    if (checkoutPolicy) commission.checkoutPolicy = checkoutPolicy;
+    const onchainRoute = checkoutPolicy ? undefined : routeForNewTrade(createdAt, readNewTronRoute(process.env));
+    if (onchainRoute) {
+      const { assertNewTronFeeStorageReady } = await import("./commission-tron-storage");
+      await assertNewTronFeeStorageReady(databaseClient);
+      commission.onchainRoute = onchainRoute;
+    }
     snapshot.commissionRecords.push(commission);
     // Allocate the immutable six-decimal amount before the seller is notified,
     // while the repository's canonical rebase lock is held when necessary.
@@ -16101,10 +16459,14 @@ export async function issueSellerCommissionByAdmin(input: {
       category: "trade",
       priority: "high",
       title: "Commission payment required",
-      message: `An admin issued a ${commissionAmount.toFixed(2)} USDT commission. Pay exactly ${exactAmount.toFixed(6)} USDT on TRON (TRC20). Reason: ${reason}`,
+      message: onchainRoute || checkoutPolicy
+        ? `An admin issued a ${commissionAmount.toFixed(2)} USDT commission. Open your commission checkout for the receiving address and exact amount. Reason: ${reason}`
+        : legacyInstructionsRetired
+          ? `An admin recorded a ${commissionAmount.toFixed(2)} USDT commission for review. Keep your original receipt if already paid. Reason: ${reason}`
+          : `An admin issued a ${commissionAmount.toFixed(2)} USDT commission. Pay exactly ${exactAmount.toFixed(6)} USDT on TRON (TRC20). Reason: ${reason}`,
       relatedHref: commissionPaymentDestination(commission.id),
       actionHref: commissionPaymentDestination(commission.id),
-      actionLabel: "Pay Commission",
+      actionLabel: legacyInstructionsRetired ? "View commission" : "Pay Commission",
       reason: COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON,
       forceInApp: true,
       dedupeKey: commissionPaymentDestination(commission.id),
@@ -16595,6 +16957,7 @@ async function verifyTronUsdtPayment(input: {
   txHash: string;
   amountDueUsdt: number;
   earliestPaymentTimestampMs?: number;
+  beforeTimestamp?: number;
   allowLegacyOverpayment?: boolean;
 }): Promise<CommissionWalletVerificationResult> {
   const baseUrl = (process.env.ALPHA_EXCHANGE_TRON_RPC_URL ?? TRONGRID_MAINNET_URL).replace(/\/+$/, "");
@@ -16660,6 +17023,7 @@ async function verifyTronUsdtPayment(input: {
     };
   }
   const blockTimestampMs = Number(transactionInfo.blockTimeStamp);
+  if (input.beforeTimestamp !== undefined && blockTimestampMs >= input.beforeTimestamp) return { verified: false, reference: input.txHash, notes: "This historical transfer needs support review. Keep the original receipt." };
   if (!Number.isFinite(blockTimestampMs) || blockTimestampMs <= 0) {
     return {
       verified: false,
@@ -16888,6 +17252,8 @@ async function verifyCommissionWalletPayment(input: {
   const logCtx = { txHash, network: input.network, amountDue: input.amountDue, payerWallet: input.payerWalletAddress };
   logLocalMarketplaceDiagnostic("info", "[commission-verify] verification-started", logCtx);
 
+  const { commissionRecipientCutoverAt } = await import("./commission-tron-storage");
+  const retiredAt = await commissionRecipientCutoverAt();
   // Internal Binance references are verified from the receiving account, never from a seller assertion.
   if (txHash.startsWith("binance-deposit:")) {
     if (input.existingSignatures?.includes(transactionSignatureKey)) {
@@ -16896,7 +17262,7 @@ async function verifyCommissionWalletPayment(input: {
     return verifyBinanceInternalCommissionDeposit({
       signature: txHash, network: input.network, recipient: input.recipientWalletAddress,
       amount: input.amountDue, earliestTimestamp: input.earliestPaymentTimestampMs ?? Number.NaN,
-      depositTimestamp: input.observedDepositTimestamp,
+      depositTimestamp: input.observedDepositTimestamp, ...(retiredAt !== null ? { beforeTimestamp: retiredAt } : {}),
     });
   }
 
@@ -16938,11 +17304,11 @@ async function verifyCommissionWalletPayment(input: {
         recipientWalletAddress: input.recipientWalletAddress,
         txHash,
         amountDueUsdt: input.amountDue,
-        earliestPaymentTimestampMs: input.earliestPaymentTimestampMs,
+        earliestPaymentTimestampMs: input.earliestPaymentTimestampMs, ...(retiredAt !== null ? { beforeTimestamp: retiredAt } : {}),
         allowLegacyOverpayment: input.allowLegacyTronOverpayment,
       });
     } else if (input.network === "BEP20") {
-      result = await verifyBep20Commission({ txHash, recipientWalletAddress: input.recipientWalletAddress, amountDueUsdt: input.amountDue, earliestPaymentTimestampMs: input.earliestPaymentTimestampMs });
+      result = await verifyBep20Commission({ txHash, recipientWalletAddress: input.recipientWalletAddress, amountDueUsdt: input.amountDue, earliestPaymentTimestampMs: input.earliestPaymentTimestampMs, ...(retiredAt !== null ? { beforeTimestamp: retiredAt } : {}) });
     } else if (input.network === "ERC20" || input.network === "POLYGON") {
       result = await verifyEvmUsdtPayment({
         network: input.network,
@@ -17003,6 +17369,7 @@ export async function submitSellerCommissionWalletPayment(input: {
   if (normalizeCommissionPaymentStatus(current.paymentStatus, current.dueAt) === "paid") {
     throw new Error("This commission is already settled.");
   }
+  if ((current.onchainRoute !== undefined || current.checkoutPolicy !== undefined)) throw new Error("Use the original commission checkout for this payment.");
   const { resolveCommissionWalletForNetwork } = await import("@/lib/commission-config");
   const commissionWallet = resolveCommissionWalletForNetwork(input.network);
   if (!commissionWallet.available) {
@@ -17331,8 +17698,8 @@ export async function reverifyPendingCommissionPayments(input?: { limit?: number
   const db = await readDbForSelectedTables(["commissions"]);
   const candidates = db.commissionRecords
     .filter((record) => (
-      record.paymentVerificationStatus === "pending_verification"
-      && normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid"
+      (record.onchainRoute === undefined && record.checkoutPolicy === undefined) && record.paymentVerificationStatus === "pending_verification"
+      && !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) })
       && (record.paymentNetwork === "TRC20" || record.paymentNetwork === "BEP20")
       && Boolean(record.paymentSignature)
       && record.recipientWalletAddress === (() => { const rail = resolveCommissionWalletForNetwork(record.paymentNetwork); return rail.available ? rail.walletAddress : null; })()
@@ -17392,8 +17759,9 @@ export async function clearSellerQaCommissionDues(input: {
     const now = nowIso();
     const pending = snapshot.commissionRecords.filter(
       (record) => record.sellerId === input.sellerUserId
-        && normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid",
+        && !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) }),
     );
+    if (pending.some(record => (record.onchainRoute !== undefined || record.checkoutPolicy !== undefined))) throw new Error("Use the original commission checkout for this payment.");
     clearedCount = pending.length;
     for (const current of pending) {
       const index = snapshot.commissionRecords.findIndex((record) => record.id === current.id);
@@ -17456,8 +17824,9 @@ export async function clearSellerCommissionDuesByAdmin(input: {
     const now = nowIso();
     const pending = snapshot.commissionRecords.filter(
       (record) => sellerUserIdSet.has(record.sellerId)
-        && normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) !== "paid",
+        && !commissionIsResolved({ paymentStatus: normalizeCommissionPaymentStatus(record.paymentStatus, record.dueAt) }),
     );
+    if (pending.some(record => (record.onchainRoute !== undefined || record.checkoutPolicy !== undefined))) throw new Error("Use the original commission checkout for this payment.");
     clearedCount = pending.length;
     committedRequests = [];
     for (const current of pending) {
@@ -17516,10 +17885,72 @@ export async function clearSellerCommissionDuesByAdmin(input: {
   };
 }
 
+export async function getCommissionForAdmin(commissionId: string, actorUserId: string) {
+  const db = await readDbForSelectedTables(["users", "commissions", "audit_logs"]);
+  const actor = db.users.find(user => user.id === actorUserId);
+  if (!actor || actor.disabled || ![actor.role, ...(actor.roles ?? [])].some(role => role === "owner" || role === "admin")) {
+    throw new OwnerCommissionValidationError("Admin access is required.");
+  }
+  const commission = db.commissionRecords.find(record => record.id === commissionId);
+  if (!commission) throw new OwnerCommissionValidationError("Commission record not found.");
+  return commission;
+}
+
+async function resolveCommissionByOwner(input: {
+  commissionId: string; actorUserId: string; paymentStatus: "paid" | "waived"; reason?: string; clientOperationId?: string;
+}) {
+  const operationId = requireOwnerCommissionOperationId(input.clientOperationId);
+  await assertOwnerCommissionStorageReady();
+  const { db } = await readDbForCriticalTradeMutation(["users", "commissions", "audit_logs", "notifications", "purchase_requests"]);
+  const recordedAt = nowIso();
+  type OwnerResolutionCommit = { commission: CommissionRecord; publications: DeferredNotificationPublication[]; changed: boolean };
+  let committed: OwnerResolutionCommit | undefined;
+  const apply = (snapshot: AlphaExchangeDb) => {
+    const result = applyOwnerCommissionResolution(snapshot, { commissionId: input.commissionId, actorUserId: input.actorUserId,
+      outcome: input.paymentStatus, operationId, reason: input.reason ?? "" }, recordedAt);
+    const publications: DeferredNotificationPublication[] = [];
+    if (result.changed) {
+      const record = result.commission;
+      const remaining = getUnpaidSellerCommissionRecords(snapshot, record.sellerId);
+      const href = remaining.length ? commissionPaymentDestination(remaining[0].id) : "/dashboard/seller#my-listings-section";
+      const amount = formatCommissionAmount(record.commissionAmount);
+      const message = input.paymentStatus === "paid"
+        ? `The owner manually marked your ${amount} USDT commission as paid.`
+        : `The owner waived your ${amount} USDT commission. No payment is required for this commission.`;
+      const publication = pushNotification(snapshot, { userId: record.sellerId, category: "trade",
+        title: input.paymentStatus === "paid" ? "Commission marked paid by the owner" : "Commission waived by the owner",
+        titleAr: input.paymentStatus === "paid" ? "تم تسجيل العمولة كمدفوعة بواسطة المالك" : "أعفى المالك العمولة",
+        messageAr: (input.paymentStatus === "paid" ? `سجّل المالك عمولتك البالغة ${amount} USDT كمدفوعة يدوياً.` : `أعفى المالك عمولتك البالغة ${amount} USDT. لا يلزم دفع هذه العمولة.`)
+          + (remaining.length ? " راجع رصيد العمولات المتبقي." : " لا توجد عمولة مستحقة الآن. تظل أي قيود أخرى على الحساب سارية."),
+        message: message + (remaining.length ? " View your remaining commission balance." : " Your commission balance is clear. Any other account restrictions still apply."),
+        relatedTradeId: record.tradeId ?? record.purchaseRequestId, relatedRequestId: record.purchaseRequestId,
+        relatedListingId: record.listingId, relatedHref: href, actionHref: href,
+        actionLabel: remaining.length ? "View commissions" : "Continue selling",
+        reason: "commission_owner_resolution", dedupeKey: result.resolution.id, forceInApp: true, deferRealtime: true });
+      if (publication) publications.push(publication);
+      const request = snapshot.purchaseRequests.find(row => row.id === record.purchaseRequestId);
+      if (request && input.paymentStatus === "paid") appendTradeTimelineEntry(request, { type: "commission_paid", actorUserId: input.actorUserId,
+        actorRole: "owner", message, createdAt: recordedAt });
+    }
+    committed = { commission: result.commission, publications, changed: result.changed };
+    return snapshot;
+  };
+  apply(db);
+  if ((committed as OwnerResolutionCommit | undefined)?.changed) await writeDb(db, { selectedTables: COMMISSION_STATUS_TABLES,
+    rebaseTables: ["users", ...COMMISSION_STATUS_TABLES], rebaseOnLatest: apply });
+  const result = committed as OwnerResolutionCommit;
+  // The canonical transaction is the result; optional realtime cannot undo it.
+  for (const publication of result.publications) {
+    try { publishNotificationPublication(publication); } catch { /* Persisted notification remains available. */ }
+  }
+  return result.commission;
+}
+
 export async function updateCommissionPaymentStatus(input: {
   commissionId: string;
   actorUserId: string;
-  paymentStatus: "pending" | "paid" | "overdue";
+  paymentStatus: "pending" | "paid" | "overdue" | "waived";
+  clientOperationId?: string;
   paymentVerificationStatus?: "pending_verification" | "verified" | "failed";
   paymentVerificationNotes?: string;
   reason?: string;
@@ -17527,6 +17958,13 @@ export async function updateCommissionPaymentStatus(input: {
   const db = await readDb();
   const loadedRecord = db.commissionRecords.find((record) => record.id === input.commissionId);
   if (!loadedRecord) throw new Error("Commission record not found.");
+  const actor = db.users.find(user => user.id === input.actorUserId);
+  const owner = actor && !actor.disabled && (actor.role === "owner" || actor.roles?.includes("owner"));
+  if (loadedRecord.ownerResolution || loadedRecord.checkoutPolicy || loadedRecord.onchainRoute || input.paymentStatus === "waived"
+    || (owner && input.paymentStatus === "paid" && input.clientOperationId)) {
+    if (input.paymentStatus !== "paid" && input.paymentStatus !== "waived") throw new OwnerCommissionValidationError("This commission requires an owner paid or waived decision.");
+    return resolveCommissionByOwner({ ...input, paymentStatus: input.paymentStatus });
+  }
   type CommittedCommissionStatus = {
     commission: CommissionRecord;
     request?: PurchaseRequest;
@@ -17540,6 +17978,7 @@ export async function updateCommissionPaymentStatus(input: {
     const index = snapshot.commissionRecords.findIndex((record) => record.id === input.commissionId);
     if (index === -1) throw new Error("Commission record not found.");
     const current = snapshot.commissionRecords[index];
+    if ((current.onchainRoute !== undefined || current.checkoutPolicy !== undefined)) throw new Error("Use the original commission checkout for this payment.");
     const request = snapshot.purchaseRequests.find((item) => item.id === current.purchaseRequestId);
     const paymentVerificationStatus = normalizeCommissionVerificationStatus({
       ...current,
@@ -18639,6 +19078,7 @@ export async function getNotificationsForUser(input: {
 }) {
   const db = await readDbForNotificationUser(input.userId, input.includeActivity !== false);
   const recipientNotifications = db.notifications.filter((notification) => notification.userId === input.userId);
+  const ownerRepresentatives = ownerNotificationRepresentatives(recipientNotifications);
   const textFormatter = createNotificationTextFormatter(db);
 
   // Build the display-number lookup ONCE for the entire function so that every
@@ -18658,7 +19098,11 @@ export async function getNotificationsForUser(input: {
   const query = String(input.query ?? "").trim().toLowerCase();
   // Pre-filter by userId before enriching to avoid O(all_notifications × lookup_size) work.
   const notifications = db.notifications
-    .filter((notification) => notification.userId === input.userId && notification.whatsappChannelOnly !== true)
+    .filter((notification) => {
+      if (notification.userId !== input.userId || notification.whatsappChannelOnly === true || notification.deletedAt) return false;
+      const episode = ownerNotificationEpisode(notification);
+      return !episode || ownerRepresentatives.get(episode)?.id === notification.id;
+    })
     .map((notification) => enrichNotification(db, notification, sharedDisplayLookup, textFormatter))
     .filter((notification) => {
       if (category && notification.category !== category) return false;
@@ -18705,28 +19149,33 @@ export async function markNotificationReadState(input: { userId: string; notific
   const state: NotificationState = input.isRead ? "read" : "unread";
   const updatedAt = nowIso();
   let committedNotification: AlphaExchangeNotification | null = null;
+  let committedNotifications: AlphaExchangeNotification[] = [];
   const applyReadStateToCanonicalSnapshot = (snapshot: AlphaExchangeDb) => {
-    const index = snapshot.notifications.findIndex((item) => item.id === input.notificationId && item.userId === input.userId);
-    if (index === -1) throw new Error("Notification not found.");
-    committedNotification = enrichNotification(snapshot, {
-      ...snapshot.notifications[index],
-      isRead: input.isRead,
-      state,
-      archivedAt: undefined,
-      updatedAt,
+    const target = snapshot.notifications.find(item => item.id === input.notificationId && item.userId === input.userId && !item.deletedAt);
+    if (!target) throw new Error("Notification not found.");
+    const episode = ownerNotificationEpisode(target);
+    committedNotifications = [];
+    snapshot.notifications = snapshot.notifications.map(item => {
+      if (item.userId !== input.userId || item.deletedAt
+        || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return item;
+      const acknowledgedAt = nowIsoAfter(item.updatedAt ?? item.createdAt, updatedAt);
+      const updated = enrichNotification(snapshot, {
+        ...item, isRead: input.isRead, state, archivedAt: undefined,
+        acknowledgedAt: input.isRead ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+      });
+      committedNotifications.push(updated);
+      if (item.id === target.id) committedNotification = updated;
+      return updated;
     });
-    snapshot.notifications[index] = committedNotification;
     return snapshot;
   };
   applyReadStateToCanonicalSnapshot(db);
   await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES,
-    rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false,
-    rebaseOnLatest: applyReadStateToCanonicalSnapshot,
+    selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+    cacheResult: false, rebaseOnLatest: applyReadStateToCanonicalSnapshot,
   });
   if (!committedNotification) throw new Error("Notification update failed.");
-  publishRealtimeEvent({ type: "notification.updated", payload: { notification: committedNotification } });
+  for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
   return committedNotification;
 }
 
@@ -18734,64 +19183,83 @@ export async function updateNotificationState(input: { userId: string; notificat
   const { db } = await readDbForCriticalTradeMutation(NOTIFICATION_READ_TABLES);
   const now = nowIso();
   let committedNotification: AlphaExchangeNotification | null = null;
+  let committedNotifications: AlphaExchangeNotification[] = [];
   const applyStateToCanonicalSnapshot = (snapshot: AlphaExchangeDb) => {
-    const index = snapshot.notifications.findIndex((item) => item.id === input.notificationId && item.userId === input.userId);
-    if (index === -1) throw new Error("Notification not found.");
-    const state = normalizeNotificationState(input.state, snapshot.notifications[index].isRead);
-    committedNotification = enrichNotification(snapshot, {
-      ...snapshot.notifications[index],
-      state,
-      isRead: state !== "unread",
-      archivedAt: state === "archived" ? now : undefined,
-      updatedAt: now,
+    const target = snapshot.notifications.find(item => item.id === input.notificationId && item.userId === input.userId && !item.deletedAt);
+    if (!target) throw new Error("Notification not found.");
+    const episode = ownerNotificationEpisode(target);
+    const state = normalizeNotificationState(input.state, target.isRead);
+    committedNotifications = [];
+    snapshot.notifications = snapshot.notifications.map(item => {
+      if (item.userId !== input.userId || item.deletedAt
+        || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return item;
+      const acknowledgedAt = nowIsoAfter(item.updatedAt ?? item.createdAt, now);
+      const updated = enrichNotification(snapshot, {
+        ...item, state, isRead: state !== "unread", archivedAt: state === "archived" ? acknowledgedAt : undefined,
+        acknowledgedAt: state !== "unread" ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+      });
+      committedNotifications.push(updated);
+      if (item.id === target.id) committedNotification = updated;
+      return updated;
     });
-    snapshot.notifications[index] = committedNotification;
     return snapshot;
   };
   applyStateToCanonicalSnapshot(db);
   await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES,
-    rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false,
-    rebaseOnLatest: applyStateToCanonicalSnapshot,
+    selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+    cacheResult: false, rebaseOnLatest: applyStateToCanonicalSnapshot,
   });
   if (!committedNotification) throw new Error("Notification update failed.");
-  publishRealtimeEvent({ type: "notification.updated", payload: { notification: committedNotification } });
+  for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
   return committedNotification;
 }
 
 export async function markAllNotificationsRead(userId: string) {
   const { db } = await readDbForCriticalTradeMutation(NOTIFICATION_READ_TABLES);
-  const now = nowIso();
+  // Freeze the user's selected event generations. A notification arriving
+  // during commit, including a new chat message coalesced into an existing row,
+  // must retain its unread state.
+  const targets = db.notifications.filter(item => item.userId === userId
+    && normalizeNotificationState(item.state, item.isRead) === "unread" && !item.deletedAt);
+  const targetVersions = new Map(targets.map(item => [item.id, [item.eventKey ?? "", item.updatedAt ?? item.createdAt].join("\u0000")]));
+  const ownerRepresentatives = ownerNotificationRepresentatives(db.notifications.filter(item => item.userId === userId));
+  const visibleTargetIds = new Set(targets.filter(item => {
+    if (item.whatsappChannelOnly) return false;
+    const episode = ownerNotificationEpisode(item);
+    return !episode || ownerRepresentatives.get(episode)?.id === item.id;
+  }).map(item => item.id));
+  const now = nowIsoAfter(...targets.map(item => item.updatedAt ?? item.createdAt));
   let committedNotifications: AlphaExchangeNotification[] = [];
   const applyMarkAllToCanonicalSnapshot = (snapshot: AlphaExchangeDb) => {
     const sharedLookup = createExchangeDisplayLookup({
-      listings: snapshot.marketplaceListings,
-      requests: snapshot.purchaseRequests,
-      commissions: snapshot.commissionRecords,
-      disputes: snapshot.disputes,
-      applications: snapshot.sellerApplications,
+      listings: snapshot.marketplaceListings, requests: snapshot.purchaseRequests,
+      commissions: snapshot.commissionRecords, disputes: snapshot.disputes, applications: snapshot.sellerApplications,
     });
     committedNotifications = [];
-    snapshot.notifications = snapshot.notifications.map((item) => {
-      if (item.userId !== userId || item.state !== "unread") return item;
-      const updated = enrichNotification(snapshot, { ...item, isRead: true, state: "read", updatedAt: now }, sharedLookup);
+    snapshot.notifications = snapshot.notifications.map(item => {
+      if (item.userId !== userId || item.deletedAt
+        || normalizeNotificationState(item.state, item.isRead) !== "unread"
+        || targetVersions.get(item.id) !== [item.eventKey ?? "", item.updatedAt ?? item.createdAt].join("\u0000")) return item;
+      const updated = enrichNotification(snapshot, { ...item, isRead: true, state: "read", acknowledgedAt: now, updatedAt: now }, sharedLookup);
       committedNotifications.push(updated);
       return updated;
     });
     return snapshot;
   };
   applyMarkAllToCanonicalSnapshot(db);
-  if (!committedNotifications.length) return;
-  await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES,
-    rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false,
-    rebaseOnLatest: applyMarkAllToCanonicalSnapshot,
-  });
-  for (const notification of committedNotifications) {
-    publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
+  if (committedNotifications.length) {
+    await writeDb(db, {
+      selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+      cacheResult: false, rebaseOnLatest: applyMarkAllToCanonicalSnapshot,
+    });
+    for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
   }
+  return {
+    updatedAt: now,
+    notificationIds: committedNotifications.map(notification => notification.id),
+    visibleNotificationIds: committedNotifications.filter(notification => visibleTargetIds.has(notification.id)).map(notification => notification.id),
+    affectedUnreadCount: committedNotifications.filter(notification => visibleTargetIds.has(notification.id)).length,
+  };
 }
 
 export async function archiveReadNotifications(userId: string) {
@@ -18802,7 +19270,7 @@ export async function archiveReadNotifications(userId: string) {
     committedNotifications = [];
     snapshot.notifications = snapshot.notifications.map((item) => {
       if (item.userId !== userId || item.state !== "read") return item;
-      const updated = enrichNotification(snapshot, { ...item, state: "archived", isRead: true, archivedAt: now, updatedAt: now });
+      const updated = enrichNotification(snapshot, { ...item, state: "archived", isRead: true, archivedAt: now, acknowledgedAt: item.acknowledgedAt ?? now, updatedAt: now });
       committedNotifications.push(updated);
       return updated;
     });
@@ -18823,26 +19291,33 @@ export async function archiveReadNotifications(userId: string) {
 
 export async function deleteNotification(input: { userId: string; notificationId: string }) {
   const { db } = await readDbForCriticalTradeMutation(NOTIFICATION_READ_TABLES);
+  const now = nowIso();
+  let deletedIds: string[] = [];
   const applyDeleteToCanonicalSnapshot = (snapshot: AlphaExchangeDb) => {
-    const exists = snapshot.notifications.some((item) => item.id === input.notificationId && item.userId === input.userId);
-    if (!exists) throw new Error("Notification not found.");
-    snapshot.notifications = snapshot.notifications.filter((item) => !(item.id === input.notificationId && item.userId === input.userId));
+    const target = snapshot.notifications.find(item => item.id === input.notificationId && item.userId === input.userId);
+    if (!target) throw new Error("Notification not found.");
+    const episode = ownerNotificationEpisode(target);
+    deletedIds = [];
+    snapshot.notifications = snapshot.notifications.flatMap(item => {
+      if (item.userId !== input.userId || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return [item];
+      deletedIds.push(item.id);
+      // Keep the event acknowledgement, not a visible inbox/history entry.
+      return episode ? [{ ...item, state: "archived" as const, isRead: true, archivedAt: now, deletedAt: now, acknowledgedAt: now, updatedAt: now }] : [];
+    });
     return snapshot;
   };
   applyDeleteToCanonicalSnapshot(db);
   await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES,
-    rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false,
-    rebaseOnLatest: applyDeleteToCanonicalSnapshot,
+    selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+    cacheResult: false, rebaseOnLatest: applyDeleteToCanonicalSnapshot,
   });
-  publishRealtimeEvent({
-    type: "notification.deleted",
-    payload: { notificationId: input.notificationId, userId: input.userId },
+  for (const notificationId of deletedIds) publishRealtimeEvent({
+    type: "notification.deleted", payload: { notificationId, userId: input.userId },
   });
 }
 
 export async function recordAccountSecurityNotice(userId: string, event: "login" | "phone_changed", deviceLabel?: string) {
+  const eventKey = `account-security:${event}:${randomUUID()}`;
   const tables = ["users", "notifications"] as const;
   const db = await readDbForSelectedTables(tables);
   let publication: DeferredNotificationPublication | null = null;
@@ -18853,7 +19328,7 @@ export async function recordAccountSecurityNotice(userId: string, event: "login"
     const login = event === "login";
     const label = deviceLabel?.slice(0, 80) || "Unknown device";
     publication = pushNotification(snapshot, {
-      userId, category: "account", title: login ? "New sign-in" : "Account phone changed",
+      userId, eventKey, category: "account", title: login ? "New sign-in" : "Account phone changed",
       titleEn: login ? "New sign-in" : "Account phone changed", titleAr: login ? "تسجيل دخول جديد" : "تغيّر رقم هاتف الحساب",
       message: login ? `A new sign-in was recorded: ${label}. Review your session in Security settings.` : "Your account phone was updated. Review Security settings if this was unexpected.",
       messageEn: login ? `A new sign-in was recorded: ${label}. Review your session in Security settings.` : "Your account phone was updated. Review Security settings if this was unexpected.",
@@ -19489,7 +19964,7 @@ export function prepareHistoricalTradeSnapshotForOwner(db: AlphaExchangeDb, inpu
   if (plan.changed) {
     const oldSnapshot = snapshot.trustSnapshots.find(entry => entry.sellerId === seller.id)?.snapshot;
     const sellerRequests = snapshot.purchaseRequests.filter(request => request.sellerId === seller.id);
-    const reputation = calculateSellerTrustSnapshot({ seller, requests: sellerRequests,
+    const reputation = calculateSellerTrustSnapshot({ seller, requests: sellerRequests, offlineTradeRecognitions: validatedOfflineTradeRecognitions(snapshot),
       listings: snapshot.marketplaceListings.filter(listing => listing.sellerId === seller.id),
       commissions: snapshot.commissionRecords.filter(record => record.sellerId === seller.id),
       enforcementRecords: getMarketplaceEnforcementRecords(snapshot), marketplacePosition: oldSnapshot?.marketplacePosition,
@@ -19527,10 +20002,11 @@ export function prepareHistoricalTradeSnapshotForOwner(db: AlphaExchangeDb, inpu
     }
   }
   const reconciledSeller = snapshot.users[sellerIndex];
-  const buyerActivity = summarizeBuyerPurchases(snapshot.purchaseRequests, plan.summary.buyerId, snapshot.sellerReviews);
+  const buyerActivity = summarizeBuyerPurchases(snapshot.purchaseRequests, plan.summary.buyerId, snapshot.sellerReviews, validatedOfflineTradeRecognitions(snapshot));
   const buyerVolume = buyerActivity.lifetimeCompletedVolumeUsdt;
   const derived = { seller: { id: seller.id, completedTrades: snapshot.purchaseRequests.filter(request => request.sellerId === seller.id
-      && (["completed", "review_open", "locked"].includes(request.status) || Boolean(request.completedAt))).length,
+      && (["completed", "review_open", "locked"].includes(request.status) || Boolean(request.completedAt))).length
+      + validatedOfflineTradeRecognitions(snapshot).filter(record => record.sellerId === seller.id).length,
     lifetimeCompletedVolumeUsdt: reconciledSeller.lifetimeCompletedVolumeUsdt, rank: reconciledSeller.sellerPrestigeRank },
     buyer: { id: plan.summary.buyerId, completedTrades: buyerActivity.completedTrades, lifetimeCompletedVolumeUsdt: buyerVolume,
       rank: getBuyerPrestigeProgress(buyerVolume).rank } };
@@ -19917,6 +20393,7 @@ export async function setSellerVacationModeByAdmin(input: { userId: string; enab
     const index = db.users.findIndex(user => user.id === input.userId);
     if (index === -1) throw new Error("User not found.");
     const user = db.users[index];
+    if (hasRole(user, "owner") && user.id !== input.actorUserId) throw new Error("Owner account cannot be modified.");
     const nextStatus: SellerAvailabilityStatus = input.enabled ? "vacation" : "available";
     db.users[index] = { ...user, availabilityStatus: nextStatus, updatedAt: nowIsoAfter(user.updatedAt) };
     await appendAuditLog(db, {
@@ -19994,6 +20471,7 @@ export async function reverifyCommissionByAdmin(input: { commissionId: string; a
   const index = db.commissionRecords.findIndex((r) => r.id === input.commissionId);
   if (index === -1) throw new Error("Commission record not found.");
   const record = db.commissionRecords[index];
+  if ((record.onchainRoute !== undefined || record.checkoutPolicy !== undefined)) throw new Error("Use the original commission checkout for this payment.");
   if (!record.paymentSignature || !record.recipientWalletAddress || !record.paymentNetwork) {
     throw new Error("Commission has no payment details to reverify.");
   }
@@ -20252,7 +20730,7 @@ export async function getAdminPrepDashboardData(viewerUserId?: string) {
   ]);
   const dashboardViewer = db.users.find(user => user.id === viewerUserId);
   const dashboardText = isPublicOwnerIdentity(dashboardViewer) ? ownerIdentityText(db.users) : identityTextRedactor(db.users);
-  const notifications = [...db.notifications].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 250)
+  const notifications = db.notifications.filter(entry => !entry.deletedAt).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 250)
     .map(entry => ({ ...entry, title: dashboardText(entry.title), message: dashboardText(entry.message),
       ...(entry.titleEn ? { titleEn: dashboardText(entry.titleEn) } : {}), ...(entry.titleAr ? { titleAr: dashboardText(entry.titleAr) } : {}),
       ...(entry.messageEn ? { messageEn: dashboardText(entry.messageEn) } : {}), ...(entry.messageAr ? { messageAr: dashboardText(entry.messageAr) } : {}),
@@ -20270,7 +20748,7 @@ export async function getAdminPrepDashboardData(viewerUserId?: string) {
     applications,
     approvedSellers,
     listings,
-    purchaseRequests,
+    purchaseRequests: isPublicOwnerIdentity(dashboardViewer) ? ownerDashboardPurchaseRequests(purchaseRequests) : purchaseRequests,
     disputes: db.disputes,
     commissionRecords,
     auditLogs: auditLogs.map(entry => ({ ...entry, details: dashboardText(entry.details), reason: entry.reason ? dashboardText(entry.reason) : entry.reason })),

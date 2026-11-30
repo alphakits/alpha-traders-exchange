@@ -1,3 +1,4 @@
+import { commissionIsResolved } from "./commission-owner-resolution";
 import { SHORTFALL_POLICY, recordCommissionShortfall, materializeCommissionShortfalls, commissionPaymentNotice } from "./commission-shortfall-ledger";
 import { createHash, randomUUID } from "node:crypto";
 import { commissionPaymentDestination } from "./commission-payment-destination";
@@ -92,7 +93,7 @@ export function getPendingCommissionBatches(snapshot: AlphaExchangeDb) {
 function assertFrozenAmounts(snapshot: AlphaExchangeDb, batch: ApprovedCommissionBatch) {
   for (const expected of batch.expectedCommissions) {
     const record = snapshot.commissionRecords.find((item) => item.id === expected.id);
-    if (!record || record.sellerId !== batch.sellerId || record.createdAt !== expected.createdAt
+    if (!record || (record.onchainRoute !== undefined || record.checkoutPolicy !== undefined) || record.sellerId !== batch.sellerId || record.createdAt !== expected.createdAt
       || commissionAmountMicros(record.commissionAmount) !== expected.amountMicros) fail("batch_amount_changed");
   }
 }
@@ -127,6 +128,7 @@ export function createCommissionBatchWorkflow(ports: CommissionBatchPorts) {
         const expectedCommissions = ids.map((commissionId) => {
           const record = snapshot.commissionRecords.find((item) => item.id === commissionId);
           if (!record || record.sellerId !== input.sellerId) fail("wrong_seller");
+          if ((record.onchainRoute !== undefined || record.checkoutPolicy !== undefined)) fail("onchain_checkout_required");
           if (!["pending", "overdue"].includes(record.paymentStatus) || record.paymentVerificationStatus === "verified") fail("already_settled");
           if (record.paymentSignature || record.paymentVerificationStatus === "pending_verification") fail("payment_in_progress");
           const amountMicros = commissionAmountMicros(record.commissionAmount);
@@ -205,7 +207,7 @@ export function createCommissionBatchWorkflow(ports: CommissionBatchPorts) {
               }
               const appliedExcessMicros = recordCommissionShortfall(snapshot, { settlementId: canonical.id, sellerId: canonical.sellerId, shortfallMicros: plan.waivedMicros, excessMicros: plan.excessMicros, createdAt: paidAt });
               materializeCommissionShortfalls(snapshot, paidAt, canonical.sellerId);
-              const remaining = snapshot.commissionRecords.filter((record) => record.sellerId === canonical.sellerId && record.paymentStatus !== "paid");
+              const remaining = snapshot.commissionRecords.filter((record) => record.sellerId === canonical.sellerId && !commissionIsResolved(record));
               for (const allocation of plan.allocations) {
                 const record = snapshot.commissionRecords.find((item) => item.id === allocation.commissionId)!;
                 record.paymentConfirmationEmailPending = { id: `${canonical.id}:${record.id}:email`, requestedAt: paidAt,

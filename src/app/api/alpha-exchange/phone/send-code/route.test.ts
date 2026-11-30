@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
@@ -51,19 +52,43 @@ describe("profile phone verification code delivery", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each(["GET", "POST"])("rejects an expected-account mismatch for %s before creating or sending a challenge", async method => {
+    const request = new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
+      method, headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": "previous-account" },
+      ...(method === "POST" ? { body: JSON.stringify({ phone: "+972541234567" }) } : {}),
+    });
+    const response = method === "GET" ? await GET(request) : await POST(request);
+    expect(response!.status).toBe(409);
+    expect(response!.headers.get("cache-control")).toContain("private, no-store");
+    expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+    expect(mocks.phoneVerificationDeliveryPreflight).not.toHaveBeenCalled();
+    expect(mocks.beginProfilePhoneVerification).not.toHaveBeenCalled();
+    expect(mocks.sendPhoneVerificationCode).not.toHaveBeenCalled();
+  });
+
+  it("accepts a matching expected account without trusting a body-selected account", async () => {
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": "user-1" },
+      body: JSON.stringify({ phone: "+972541234567", userId: "other" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.beginProfilePhoneVerification).toHaveBeenCalledExactlyOnceWith({ userId: "user-1", phone: "+972541234567" });
+    expect(await response.json()).toMatchObject({ ok: true, channel: "whatsapp" });
+  });
+
   it.each(["sms", "whatsapp"])("passes an explicit %s choice to delivery", async channel => {
-    const response = await POST(new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: "+972541234567", channel }),
-    }) as never);
+    }));
     expect(response.status).toBe(200);
     expect(mocks.sendPhoneVerificationCode).toHaveBeenCalledWith(expect.objectContaining({ channel }));
   });
 
   it("rejects an invalid choice before creating an account challenge", async () => {
-    const response = await POST(new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST", body: JSON.stringify({ phone: "+972541234567", channel: "auto" }),
-    }) as never);
+    }));
     expect(response.status).toBe(400);
     expect(mocks.beginProfilePhoneVerification).not.toHaveBeenCalled();
     expect(mocks.sendPhoneVerificationCode).not.toHaveBeenCalled();
@@ -71,32 +96,32 @@ describe("profile phone verification code delivery", () => {
 
   it("does not replace a challenge or consume its send allowance when a channel is unavailable", async () => {
     mocks.phoneVerificationDeliveryPreflight.mockReturnValue({ ok: false, error: "Unavailable", supportCode: "OTP_PROVIDER_CONFIGURATION" });
-    const response = await POST(new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST", body: JSON.stringify({ phone: "+972541234567", channel: "whatsapp" }),
-    }) as never);
+    }));
     expect(response.status).toBe(503);
     expect(mocks.beginProfilePhoneVerification).not.toHaveBeenCalled();
     expect(mocks.sendPhoneVerificationCode).not.toHaveBeenCalled();
   });
 
   it("returns authenticated, uncached channel capabilities", async () => {
-    const response = await GET();
+    const response = await GET(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code"));
     expect(response!.headers.get("cache-control")).toBe("no-store");
     expect(await response!.json()).toEqual({ channels: { sms: true, whatsapp: true } });
     const denied = new Response("Unauthorized", { status: 401 });
     mocks.requireApiUser.mockResolvedValue({ user: null, unauthorized: denied });
-    expect(await GET()).toBe(denied);
+    expect(await GET(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code"))).toBe(denied);
   });
 
   it("returns email-only mode without rate limiting, persisting, or sending a code", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "false");
-    const request = new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const request = new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: "+972541234567" }),
     });
 
-    const response = await POST(request as never);
+    const response = await POST(request);
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
@@ -109,13 +134,13 @@ describe("profile phone verification code delivery", () => {
   });
 
   it("passes the persisted code to the selected provider without returning it", async () => {
-    const request = new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const request = new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Locale": "ar" },
       body: JSON.stringify({ phone: "+972541234567" }),
     });
 
-    const response = await POST(request as never);
+    const response = await POST(request);
     const payload = await response.json();
 
     expect(response.status).toBe(200);
@@ -136,13 +161,13 @@ describe("profile phone verification code delivery", () => {
       supportCode: "OTP_PROVIDER_CONFIGURATION",
       error: "Phone verification delivery is temporarily unavailable.",
     });
-    const request = new Request("https://example.test/api/alpha-exchange/phone/send-code", {
+    const request = new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: "+972541234567" }),
     });
 
-    const response = await POST(request as never);
+    const response = await POST(request);
     const payload = await response.json();
 
     expect(response.status).toBe(503);

@@ -1,0 +1,16 @@
+# Upload guard; source selection and hashes are recorded outside this directory.
+**/.env
+**/.env.*
+**/.git
+**/.git/**
+**/node_modules
+**/node_modules/**
+**/.next*
+**/.next*/**
+**/.restore-checks
+**/.restore-checks/**
+**/*.log
+**/*.pem
+**/*.key
+railway.json
+railway.web.json

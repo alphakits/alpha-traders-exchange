@@ -35,6 +35,8 @@ it("40 owed / 39 received requires payer confirmation, then queues verification,
 it("a shortfall greater than two dollars never enables approval", async () => {
   fetchMock.mockImplementation(async (url: string) => response(url.endsWith("commission-receipts") ? history(37_999_999) : state));
   render(<CommissionReceiptReviewPanel locale="en" />); await choose(); fireEvent.click(screen.getByLabelText(/I independently confirmed/));
+  expect(screen.getByText(/Discovered receipt, before final verification/).textContent).toContain("37.999999 USDT");
+  expect(screen.getByText(/Waiver:/).textContent).toContain("2.000001 USDT");
   expect((screen.getByRole("button", { name: "Link receipt for automatic verification" }) as HTMLButtonElement).disabled).toBe(true);
 });
 it("disabled release never enables an approval", async () => { fetchMock.mockResolvedValue(response({ ...state, enabled: false })); render(<CommissionReceiptReviewPanel locale="en" />); await screen.findByText("Grouped settlement is not enabled yet."); expect((screen.getByRole("button", { name: "Link receipt for automatic verification" }) as HTMLButtonElement).disabled).toBe(true); });

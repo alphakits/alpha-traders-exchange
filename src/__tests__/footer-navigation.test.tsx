@@ -7,6 +7,7 @@ import type { InterfaceSessionUser } from "@alpha-traders/contracts";
 const session = vi.hoisted(() => ({ user: null as InterfaceSessionUser | null }));
 vi.mock("@/components/auth/canonical-session-provider", () => ({ useOptionalCanonicalSession: () => session }));
 vi.mock("@/i18n/navigation", () => ({
+  usePathname: () => "/usdt-exchange",
   Link: ({ locale, href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { locale: string }) => (
     <a {...props} href={`/${locale}${href}`} data-client-navigation="true" />
   ),

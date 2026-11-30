@@ -57,7 +57,7 @@ header + [data-mentorship-announcement] {
 
 /* Keep anchors and keyboard focus below the additional sticky row. */
 html:has(.alpha-site-header [data-mentorship-announcement]) {
-  scroll-padding-top: calc(8.5rem + var(--safe-area-top));
+  scroll-padding-top: calc(8rem + var(--safe-area-top));
 }
 @media (min-width: 80rem) {
   html:has(.alpha-site-header [data-mentorship-announcement]) {
@@ -537,6 +537,139 @@ html[lang="ar"] :where(body, body *) {
   background-image: linear-gradient(135deg, #c9a227, #f0dd95 60%, #c9a227);
 }
 
+/* Exchange actions use a dark centre and a restrained blue edge.
+   Academy branding and semantic status controls keep their own colors. */
+/* Explicit size utilities on option tiles retain their existing dimensions. */
+@layer components {
+  :is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline) {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}
+
+:is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline) {
+  --exchange-action-fill: #070f18;
+  --exchange-action-ink: #e2e8ef;
+  --exchange-action-focus: #8abcec;
+  --usdt-ink: #76c4a3;
+  --brand-ink: #f0a4b2;
+  border: 1px solid #427ba3;
+  background-image: none;
+  font-weight: 500;
+  text-shadow: none;
+  text-decoration: none;
+  box-shadow: none;
+  /* Keep the existing touch targets still during hover and press. */
+  transform: none;
+  translate: none;
+  scale: none;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+/* Listing-card typography follows the shared action style. */
+.seller-marketplace-action:is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline) {
+  font-weight: 500;
+}
+.seller-marketplace-action.exchange-action-secondary {
+  color: #c3d2df;
+}
+.seller-marketplace-action:is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline):hover {
+  filter: none;
+}
+
+.exchange-action-primary {
+  background-color: var(--exchange-action-fill);
+  background-image: linear-gradient(180deg, #0c2135 0%, #08131f 28%, #070f18 76%, #091624 100%);
+  color: var(--exchange-action-ink);
+  box-shadow: inset 0 1px 0 rgb(139 201 244 / .22), inset 0 8px 10px -9px rgb(53 148 222 / .5), 0 0 3px rgb(44 121 173 / .1);
+}
+
+.exchange-action-secondary,
+.exchange-action-outline {
+  border-color: #496a80;
+  background-color: #0c161f;
+  color: #c3d2df;
+  box-shadow: inset 0 1px 0 rgb(139 201 244 / .07);
+}
+
+.exchange-action-outline {
+  background-color: #0a131c;
+}
+
+@media (hover: hover) {
+  .exchange-action-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: #0b1a29;
+    background-image: linear-gradient(180deg, #102b43 0%, #0b1a29 28%, #091522 76%, #0c2032 100%);
+    border-color: #5d91b6;
+    box-shadow: inset 0 1px 0 rgb(139 201 244 / .26), inset 0 8px 10px -9px rgb(53 148 222 / .55), 0 0 3px rgb(44 121 173 / .12);
+  }
+  :is(.exchange-action-secondary, .exchange-action-outline):hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: #132330;
+    border-color: #668399;
+    color: #e1e8ee;
+  }
+}
+
+.exchange-action-primary:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: none;
+  translate: none;
+  scale: none;
+  background-color: #07111b;
+  background-image: linear-gradient(180deg, #081522, #07111b 40%, #091624);
+  border-color: #3e7094;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / .25);
+}
+
+:is(.exchange-action-secondary, .exchange-action-outline):active:not(:disabled):not([aria-disabled="true"]) {
+  transform: none;
+  translate: none;
+  scale: none;
+  background-color: #09121b;
+  border-color: #496a80;
+  box-shadow: none;
+}
+
+:is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline):focus-visible:focus {
+  --tw-ring-color: var(--exchange-action-focus);
+  outline: 2px solid var(--exchange-action-focus);
+  outline-offset: 3px;
+  box-shadow: none;
+}
+
+:is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline):is(:disabled, [aria-disabled="true"]) {
+  --usdt-ink: #7d8c9d;
+  --brand-ink: #7d8c9d;
+  background-color: #101822;
+  background-image: none;
+  border-color: #293745;
+  color: #7d8c9d;
+  opacity: 1;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline) {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .seller-marketplace-action.exchange-action-secondary,
+  :is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline) {
+    --usdt-ink: ButtonText;
+    --brand-ink: ButtonText;
+    border-color: ButtonText;
+    background-color: ButtonFace;
+    background-image: none;
+    color: ButtonText;
+    box-shadow: none;
+  }
+  :is(.exchange-action-primary, .exchange-action-secondary, .exchange-action-outline):focus-visible:focus {
+    outline-color: Highlight;
+  }
+}
+
 .premium-card {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.01));
   border: 1px solid var(--border);
@@ -739,6 +872,13 @@ html[lang="ar"] :where(body, body *) {
 .currency-money {
   color: var(--usdt-ink, #34d399) !important;
   -webkit-text-fill-color: var(--usdt-ink, #34d399);
+}
+
+/* Preserve the existing typography inside marketplace listing cards. */
+.currency-usdt:not([data-preserve-number-format] *),
+.currency-money:not([data-preserve-number-format] *) {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
 }
 
 /* Numeric fields keep their raw values for validation and payment submission. */

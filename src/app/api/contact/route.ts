@@ -1,3 +1,4 @@
+import { resolveClientIp } from "@/lib/client-ip";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "crypto";
@@ -115,9 +116,7 @@ export async function POST(request: NextRequest) {
     && request.headers.get("sec-gpc") !== "1" && request.headers.get("dnt") !== "1"
     ? learningCampaignLink(parsed.data.campaignLinkId)?.id ?? null : null;
 
-  const forwarded = request.headers.get("x-forwarded-for");
-  const rawIp = forwarded ? forwarded.split(",")[0]?.trim() : request.headers.get("x-real-ip") ?? "unknown";
-  const ipHash = hashIp(rawIp ?? "unknown");
+  const ipHash = hashIp(resolveClientIp(request.headers));
 
   const pool = getRuntimePostgresPool();
 

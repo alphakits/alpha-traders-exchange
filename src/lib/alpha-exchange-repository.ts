@@ -1,3 +1,4 @@
+import { commissionIsResolved } from "./commission-owner-resolution";
 import { withLegacySellerReviews } from "@/lib/seller-activity-metrics";
 import { USDT_DEMAND_DECIMAL_UPGRADE_SQL, USDT_DEMAND_SCHEMA_SQL } from "@/lib/usdt-demand-schema";
 import { readUsdtDemandSchemaReadiness } from "@/lib/usdt-demand-schema-readiness";
@@ -493,7 +494,7 @@ const SCHEMA_SQL = [
   "create index if not exists idx_alpha_exchange_notifications_trust_reconciliation on alpha_exchange.notifications (user_id, category, created_at desc)",
   "create index if not exists idx_alpha_exchange_evidence_blobs_updated on alpha_exchange.evidence_blobs (updated_at desc)",
   "create index if not exists idx_alpha_exchange_commissions_seller_status on alpha_exchange.commissions (seller_id, payment_status, due_at)",
-  "create index if not exists idx_alpha_exchange_commissions_unpaid_seller on alpha_exchange.commissions (seller_id) where payment_status <> 'paid'",
+  "create index if not exists idx_alpha_exchange_commissions_unpaid_seller on alpha_exchange.commissions (seller_id) where payment_status not in ('paid','waived')",
   // Keep fresh databases aligned with the lifecycle read-index migration.
   "create index if not exists idx_alpha_exchange_notifications_sort on alpha_exchange.notifications (sort_index)",
   "create index if not exists idx_alpha_exchange_audit_logs_sort on alpha_exchange.audit_logs (sort_index)",
@@ -569,8 +570,35 @@ const TRADE_TRUST_WRITE_TABLES = new Set<SnapshotTableName>([
   "users", "seller_profiles", "seller_settings", "purchase_requests", "notifications", "audit_logs", "activity_logs", "trust_snapshots", "trust_score_history",
 ]);
 
+export type ExchangeDatabaseClient = Pick<PoolClient, "query">;
+
+function bindCanonicalDatabaseClient(client: PoolClient, canQuery: () => boolean): ExchangeDatabaseClient {
+  // Preserve pg's overloads while preventing a captured handle from using a
+  // released connection or turning a read-only retry into a new DB operation.
+  const query = ((...args: unknown[]) => {
+    if (!canQuery()) throw new Error("Transaction database client is closed or read-only.");
+    return Reflect.apply(client.query, client, args);
+  }) as PoolClient["query"];
+  return { query };
+}
+
+async function rebaseSnapshotUsingClient(
+  rebase: (snapshot: AlphaExchangeDb, databaseClient?: ExchangeDatabaseClient) => AlphaExchangeDb | Promise<AlphaExchangeDb>,
+  snapshot: AlphaExchangeDb,
+  client: PoolClient,
+) {
+  let active = true;
+  try {
+    return await rebase(snapshot, bindCanonicalDatabaseClient(client, () => active));
+  } finally {
+    active = false;
+  }
+}
+
 export type TradeLifecycleTransaction = {
   snapshot: AlphaExchangeDb;
+  /** Reuse the held connection for policy reads; unavailable after close/commit. */
+  databaseClient?: ExchangeDatabaseClient;
   commit: (snapshot: AlphaExchangeDb, options: {
     selectedTables: readonly SnapshotTableName[];
     validateBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
@@ -2030,6 +2058,9 @@ function mergeCommissionRecords(latest: CommissionRecord[], incoming: Commission
       // its precision from an older snapshot. Owner corrections use a current,
       // locked write rather than this conflict-recovery merge.
       commissionCalculationVersion: canonical.commissionCalculationVersion,
+      onchainRoute: canonical.onchainRoute,
+      checkoutPolicy: canonical.checkoutPolicy,
+      ownerCommissionException: canonical.ownerCommissionException,
       feePolicyVersion: canonical.feePolicyVersion,
       commissionAmount: canonical.commissionAmount,
       sellerFeeAmount: canonical.sellerFeeAmount,
@@ -2784,6 +2815,7 @@ export class AlphaExchangeRepository {
       return {
         snapshot,
         close,
+        databaseClient: bindCanonicalDatabaseClient(client, () => !closed && !row?.read_only_retry),
         commit: async (next, options) => {
           if (row?.read_only_retry) throw new Error("A read-only lifecycle retry cannot commit a mutation.");
           if (closed) throw new Error("Trade lifecycle transaction is closed.");
@@ -2869,6 +2901,7 @@ export class AlphaExchangeRepository {
           'marketplaceListings', (select coalesce(jsonb_agg(l.payload), '[]'::jsonb) from alpha_exchange.listings l where l.seller_id = r.seller_id),
           'commissionRecords', (select coalesce(jsonb_agg(c.payload), '[]'::jsonb) from alpha_exchange.commissions c where c.seller_id = r.seller_id),
           'trustSnapshots', (select coalesce(jsonb_agg(t.payload), '[]'::jsonb) from alpha_exchange.trust_snapshots t where t.seller_id = r.seller_id),
+          'marketplaceEnforcementRecords', (select coalesce(jsonb_agg(e.payload), '[]'::jsonb) from alpha_exchange.marketplace_enforcement_records e where e.seller_id = r.seller_id),
           'tradeEvidenceFiles', (select coalesce(jsonb_agg(e.payload), '[]'::jsonb) from alpha_exchange.evidence e where e.purchase_request_id = r.id),
           'disputes', (select coalesce(jsonb_agg(d.payload), '[]'::jsonb) from alpha_exchange.disputes d where d.purchase_request_id = r.id)
         ) as payload
@@ -3014,7 +3047,7 @@ export class AlphaExchangeRepository {
         }, getVersion(source)), source),
         unpaidCommissionSellerIds: Array.from(new Set(
           source.commissionRecords
-            .filter((record) => candidateSellerIds.has(record.sellerId) && record.paymentStatus !== "paid")
+            .filter((record) => candidateSellerIds.has(record.sellerId) && !commissionIsResolved(record))
             .map((record) => record.sellerId),
         )),
       };
@@ -3061,7 +3094,7 @@ export class AlphaExchangeRepository {
            from (
              select distinct commission.seller_id
              from alpha_exchange.commissions commission
-             where commission.payment_status <> 'paid'
+             where commission.payment_status not in ('paid','waived')
                and commission.seller_id in (select seller_id from candidate_seller_ids)
            ) blocked
          ), '[]'::jsonb) as unpaid_commission_seller_ids,
@@ -3156,33 +3189,72 @@ export class AlphaExchangeRepository {
       const source = getLatestAvailableFallbackSnapshot();
       const requests = source.purchaseRequests.filter((request) => request.buyerId === userId || request.sellerId === userId);
       const buyerTradeIds = new Set(requests.filter((request) => request.buyerId === userId).map((request) => request.tradeId ?? request.id));
-      return attachVersion({
+      const recognitionEvents = source.auditLogs.filter(entry => {
+        const value = entry.newValue && typeof entry.newValue === "object" && !Array.isArray(entry.newValue)
+          ? entry.newValue as Record<string, unknown> : null;
+        return entry.action === "admin_override" && value?.kind === "owner_offline_trade_recognition_v1"
+          && entry.targetUserId === value.sellerId;
+      });
+      const participantEvents = recognitionEvents.filter(entry => {
+        const value = entry.newValue as Record<string, unknown>;
+        return value.sellerId === userId || value.buyerId === userId;
+      });
+      const commissionIds = new Set(participantEvents.map(entry => (entry.newValue as Record<string, unknown>).commissionId)
+        .filter(value => typeof value === "string" && value.length > 0));
+      const operationIds = new Set(participantEvents.map(entry => (entry.newValue as Record<string, unknown>).operationId)
+        .filter(value => typeof value === "string" && value.length > 0));
+      // Include competing canonical proofs so a scoped buyer read cannot turn a
+      // globally conflicting commission into apparently unique recognition.
+      const offlineRecognition = recognitionEvents.filter(entry => {
+        const value = entry.newValue as Record<string, unknown>;
+        return value.sellerId === userId || value.buyerId === userId
+          || commissionIds.has(value.commissionId) || operationIds.has(value.operationId);
+      });
+      const recognizedCommissionIds = new Set(offlineRecognition.map(entry => (entry.newValue as { commissionId?: string }).commissionId));
+      return withFallbackIdentityDirectory(attachVersion({
         ...emptySnapshotCollections(),
         users: cloneSnapshot(source.users.filter((user) => user.id === userId)),
         sellerApplications: cloneSnapshot(source.sellerApplications.filter((application) => application.userId === userId)),
         authSessions: cloneSnapshot(source.authSessions.filter((session) => session.userId === userId)),
         purchaseRequests: cloneSnapshot(withLegacySellerReviews(requests, source.sellerReviews)),
         marketplaceListings: cloneSnapshot(source.marketplaceListings.filter((listing) => listing.sellerId === userId)),
-        commissionRecords: cloneSnapshot(source.commissionRecords.filter((record) => record.buyerId === userId || record.sellerId === userId)),
+        commissionRecords: cloneSnapshot(source.commissionRecords.filter((record) => record.buyerId === userId || record.sellerId === userId || recognizedCommissionIds.has(record.id))),
+        auditLogs: cloneSnapshot(offlineRecognition),
         trustSnapshots: cloneSnapshot(source.trustSnapshots.filter((snapshot) => snapshot.sellerId === userId)),
         marketplaceEnforcementRecords: cloneSnapshot((source.marketplaceEnforcementRecords ?? []).filter((record) => record.sellerId === userId)),
         // Legacy fallback reviews predate the durable request.buyerReview field.
         sellerReviews: cloneSnapshot((source.sellerReviews ?? []).filter((review) => review.buyerId === userId && buyerTradeIds.has(review.tradeId))),
-      }, getVersion(source));
+      }, getVersion(source)), source);
     }
 
     const result = await pool.query<AggregatedSnapshotRow>(
-      `select
+      `with recognition_events as materialized (
+         select payload, sort_index from alpha_exchange.audit_logs
+         where action = 'admin_override'
+           and payload->'newValue'->>'kind' = 'owner_offline_trade_recognition_v1'
+           and target_user_id = payload->'newValue'->>'sellerId'
+       ), participant_recognition as materialized (
+         select payload from recognition_events
+         where payload->'newValue'->>'sellerId' = $1 or payload->'newValue'->>'buyerId' = $1
+       ), offline_recognition as materialized (
+         select payload, sort_index from recognition_events
+         where payload->'newValue'->>'sellerId' = $1 or payload->'newValue'->>'buyerId' = $1
+           or payload->'newValue'->>'commissionId' in (select payload->'newValue'->>'commissionId' from participant_recognition)
+           or payload->'newValue'->>'operationId' in (select payload->'newValue'->>'operationId' from participant_recognition)
+       )
+       select
          (select version::text from alpha_exchange.runtime_meta where singleton = true) as version,
+         ${canonicalIdentityDirectorySql(2)} as identity_directory,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.users where id = $1), '[]'::jsonb) as users,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.seller_applications where user_id = $1), '[]'::jsonb) as seller_applications,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.sessions where user_id = $1), '[]'::jsonb) as sessions,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.purchase_requests where buyer_id = $1 or seller_id = $1), '[]'::jsonb) as purchase_requests,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.listings where seller_id = $1), '[]'::jsonb) as listings,
-         coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.commissions where buyer_id = $1 or seller_id = $1), '[]'::jsonb) as commissions,
+         coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.commissions where buyer_id = $1 or seller_id = $1 or id in (select payload->'newValue'->>'commissionId' from offline_recognition)), '[]'::jsonb) as commissions,
+         coalesce((select jsonb_agg(payload order by sort_index asc) from offline_recognition), '[]'::jsonb) as audit_logs,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.trust_snapshots where seller_id = $1), '[]'::jsonb) as trust_snapshots,
          coalesce((select jsonb_agg(payload order by sort_index asc) from alpha_exchange.marketplace_enforcement_records where seller_id = $1), '[]'::jsonb) as marketplace_enforcement_records`,
-      [userId],
+      [userId, ALPHA_EXCHANGE_OWNER_EMAIL],
     );
     const row = result.rows[0];
     const tableNames = [
@@ -3192,6 +3264,7 @@ export class AlphaExchangeRepository {
       "purchase_requests",
       "listings",
       "commissions",
+      "audit_logs",
       "trust_snapshots",
       "marketplace_enforcement_records",
     ] as const satisfies readonly SnapshotTableName[];
@@ -3364,7 +3437,8 @@ export class AlphaExchangeRepository {
            from alpha_exchange.listings listing
            where listing.id in (select listing_id from visible_requests)
          ), '[]'::jsonb) as listings,
-         coalesce((select jsonb_agg(payload order by sort_index asc) from visible_requests), '[]'::jsonb) as purchase_requests,
+         -- Avoid a second binary JSON document for the complete image-heavy history.
+         coalesce((select json_agg(payload order by sort_index asc) from visible_requests), '[]'::json) as purchase_requests,
          coalesce((
            select jsonb_agg(evidence.payload order by evidence.sort_index asc)
            from alpha_exchange.evidence evidence
@@ -4017,12 +4091,12 @@ export class AlphaExchangeRepository {
       const snapshot = getLatestAvailableFallbackSnapshot();
       return Array.from(new Set(
         snapshot.commissionRecords
-          .filter((record) => record.paymentStatus !== "paid")
+          .filter((record) => !commissionIsResolved(record))
           .map((record) => record.sellerId),
       ));
     }
     const result = await pool.query<{ seller_id: string }>(
-      "select distinct seller_id from alpha_exchange.commissions where payment_status <> 'paid'",
+      "select distinct seller_id from alpha_exchange.commissions where payment_status not in ('paid','waived')",
     );
     return result.rows.map((row) => row.seller_id);
   }
@@ -4054,7 +4128,7 @@ export class AlphaExchangeRepository {
        * is held. This avoids stale whole-table replacement when two instances
        * mutate different records concurrently.
        */
-      rebaseOnLatest?: (persistedSnapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>;
+      rebaseOnLatest?: (persistedSnapshot: AlphaExchangeDb, databaseClient?: ExchangeDatabaseClient) => AlphaExchangeDb | Promise<AlphaExchangeDb>;
       /** Complete read dependencies for a scoped rebase, including all written tables. */
       rebaseTables?: readonly SnapshotTableName[];
     },
@@ -4218,7 +4292,7 @@ export class AlphaExchangeRepository {
             );
             options?.validateLatestBeforeCommit?.(cloneSnapshot(latestSnapshot));
             const incomingSnapshot = options?.rebaseOnLatest
-              ? pruneOrphanAuthSessions(await options.rebaseOnLatest(cloneSnapshot(latestSnapshot)))
+              ? pruneOrphanAuthSessions(await rebaseSnapshotUsingClient(options.rebaseOnLatest, cloneSnapshot(latestSnapshot), client))
               : pruneOrphanAuthSessions(db);
             const mergedSnapshot = options?.rebaseOnLatest
               ? incomingSnapshot
@@ -4854,7 +4928,7 @@ export class AlphaExchangeRepository {
       const current = cloneSnapshot(globalThis.__alphaExchangeMemorySnapshot as SnapshotWithVersion);
       if (current.commissionRecords.some((record) => (
         record.sellerId === delta.newListing.sellerId
-        && record.paymentStatus !== "paid"
+        && !commissionIsResolved(record)
       ))) {
         throw new Error(listingCommissionRequiredMessage());
       }
@@ -4904,7 +4978,7 @@ export class AlphaExchangeRepository {
         `select id
            from alpha_exchange.commissions
           where seller_id = $1
-            and payment_status <> 'paid'
+            and payment_status not in ('paid','waived')
           limit 1`,
         [delta.newListing.sellerId],
       );

@@ -103,7 +103,26 @@ function jsonResponse(payload: unknown, status = 200) {
   });
 }
 
-describe("seller commission Pay Now", () => {
+function legacyWithin(panel: HTMLElement) {
+  const details = panel.querySelector<HTMLDetailsElement>('[data-testid="commission-previous-payment-instructions"]');
+  if (details && !details.open) fireEvent.click(details.querySelector("summary")!);
+  return within(panel);
+}
+
+async function selectPreviousCommission(commissionId: string, isAr = false) {
+  if (!document.querySelector('[data-testid="commission-previous-payment-instructions"]')) {
+    fireEvent.click(within(document.getElementById("commission-status")!).getByRole("button", { name: isAr ? "دفع العمولة" : "Pay commission", hidden: true }));
+  }
+  const panel = await waitFor(() => {
+    const element = document.getElementById("commission-payment");
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  const select = legacyWithin(panel).getByLabelText(isAr ? "سجل الدفعة السابقة" : "Earlier payment record");
+  fireEvent.change(select, { target: { value: commissionId } });
+}
+
+describe("seller commission Pay commission", () => {
   beforeEach(() => {
     routerPush.mockReset();
     navigationState.search = "";
@@ -243,7 +262,7 @@ describe("seller commission Pay Now", () => {
       return within(section);
     });
     expect((createSection.getByRole("button", { name: isAr ? "متابعة إلى الدفع" : "Continue to payment" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(createSection.getByRole("button", { name: /Pay Now|ادفع الآن/ }));
+    fireEvent.click(createSection.getByRole("button", { name: /Pay commission|دفع العمولة/ }));
     await waitFor(() => expect(document.getElementById("commission-payment")).not.toBeNull());
     const localized = await readApiErrorMessage(jsonResponse({ error: listingCommissionRequiredMessage() }, 400), isAr ? "تعذر تحديث العرض" : "Unable to update listing");
     expect(localized).toBe(listingCommissionRequiredMessage(isAr));
@@ -263,13 +282,13 @@ describe("seller commission Pay Now", () => {
     });
     expect(commissionStatus.textContent).toContain(isAr ? "لا يلزمك دفع أي عمولة حالياً" : "No commission payment is required now");
     expect(commissionStatus.textContent).not.toMatch(/مساحة عمل البائع مقيدة|Your seller account is temporarily restricted|You already have 2 open listings/);
-    expect(within(commissionStatus).queryByRole("button", { name: /Pay Now|ادفع الآن/ })).toBeNull();
+    expect(within(commissionStatus).queryByRole("button", { name: /Pay commission|دفع العمولة/ })).toBeNull();
 
     const createSection = within(document.getElementById("create-listing")!);
     expect(createSection.getByText(isAr ? "وصلت إلى الحد الأقصى للعروض المفتوحة" : "Open listing limit reached")).toBeTruthy();
     expect(createSection.getByText(isAr ? /عدد العروض المفتوحة: 2. الحد الأقصى: 2. يشمل ذلك العروض بانتظار المراجعة/ : workspaceBlockedReasonOverride)).toBeTruthy();
     expect(createSection.getByRole("button", { name: isAr ? "إدارة العروض" : "Manage Listings" })).toBeTruthy();
-    expect(createSection.queryByText(isAr ? "ادفع العمولة أولاً" : "Pay commission first")).toBeNull();
+    expect(createSection.queryByText(isAr ? "🔒 العرض جاهز بعد تسوية العمولة" : "🔒 Listing unlocks after payment")).toBeNull();
     expect((createSection.getByRole("button", { name: isAr ? "متابعة إلى الدفع" : "Continue to payment" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -281,8 +300,8 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain(locale === "ar" ? "العمولة متأخرة" : "Commission Overdue");
       return element!;
     });
-    fireEvent.click(within(status).getByRole("button", { name: locale === "ar" ? "ادفع الآن" : "Pay Now" }));
-    await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("7.000001 USDT"));
+    fireEvent.click(within(status).getByRole("button", { name: locale === "ar" ? "دفع العمولة" : "Pay commission" }));
+    await waitFor(() => expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT"));
     expect(routerPush).not.toHaveBeenCalled();
   });
 
@@ -296,38 +315,41 @@ describe("seller commission Pay Now", () => {
       return element!;
     });
 
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
 
     const firstPanel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
       expect(element?.textContent).toContain("Commission Payment");
-      expect(element?.textContent).toContain("7.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.textContent).toBe("≈ 7.00 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-detail"]')?.textContent).toBe("7.000001 USDT");
       return element!;
     });
     expect(routerPush).not.toHaveBeenCalled();
 
-    fireEvent.click(within(firstPanel).getByRole("button", { name: "Copy exact commission amount" }));
+    fireEvent.click(legacyWithin(firstPanel).getByRole("button", { name: "Copy exact commission amount" }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("7.000001"));
 
-    fireEvent.click(within(firstPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    fireEvent.click(legacyWithin(firstPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
     await waitFor(() => {
       expect(firstPanel.textContent).toContain("TRC20");
       expect(firstPanel.textContent).toContain("TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8");
-      expect(within(firstPanel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash")).not.toBeNull();
+      expect(legacyWithin(firstPanel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash")).not.toBeNull();
     });
 
-    fireEvent.click(within(firstPanel).getByRole("button", { name: "Close commission payment" }));
-    await waitFor(() => expect(document.getElementById("commission-payment")).toBeNull());
+    fireEvent.click(legacyWithin(firstPanel).getByRole("button", { name: "Close commission payment" }));
+    await waitFor(() => expect(document.querySelector('[data-testid="commission-previous-payment-instructions"]')).toBeNull());
+    expect(document.getElementById("commission-checkout")).not.toBeNull();
 
     const createListing = document.getElementById("create-listing");
     expect(createListing).not.toBeNull();
-    fireEvent.click(within(createListing!).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(createListing!).getByRole("button", { name: "Pay commission" }));
 
     await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
-      expect(element?.textContent).toContain("7.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT");
     });
     expect(routerPush).not.toHaveBeenCalled();
   });
@@ -335,8 +357,8 @@ describe("seller commission Pay Now", () => {
   it.each([
     { amountDue: 7.89, paymentAmountDue: 7.890001, balance: "7.89 USDT", exact: "7.890001" },
     { amountDue: 0.18, paymentAmountDue: 0.180001, balance: "0.18 USDT", exact: "0.180001" },
-    { amountDue: 0.002, paymentAmountDue: 0.002001, balance: "0.002 USDT", exact: "0.002001" },
-    { amountDue: 8.304056, paymentAmountDue: 8.304057, balance: "8.304056 USDT", exact: "8.304057" },
+    { amountDue: 0.002, paymentAmountDue: 0.002001, balance: "0.00 USDT", exact: "0.002001" },
+    { amountDue: 8.304056, paymentAmountDue: 8.304057, balance: "8.30 USDT", exact: "8.304057" },
   ])("preserves the fractional commission balance $balance and exact copy amount", async ({ amountDue, paymentAmountDue, balance, exact }) => {
     commissionRecordsOverride = [{
       commissionId: "fractional-commission",
@@ -351,14 +373,14 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain(balance);
       return element!;
     });
-    fireEvent.click(within(status).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(status).getByRole("button", { name: "Pay commission" }));
 
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
-      expect(element?.textContent).toContain(`${exact} USDT`);
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe(`${exact} USDT`);
       return element!;
     });
-    fireEvent.click(within(panel).getByRole("button", { name: "Copy exact commission amount" }));
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: "Copy exact commission amount" }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(exact));
   });
 
@@ -403,7 +425,7 @@ describe("seller commission Pay Now", () => {
     await waitFor(() => {
       expect(commissionStatus.textContent).toContain("Commission Due");
       expect(commissionStatus.textContent).toContain("12.50 USDT");
-      expect(within(commissionStatus).getByRole("button", { name: "Pay Now" })).not.toBeNull();
+      expect(within(commissionStatus).getByRole("button", { name: "Pay commission" })).not.toBeNull();
     });
   });
 
@@ -416,14 +438,14 @@ describe("seller commission Pay Now", () => {
     ];
     render(<UsdtExchangePage locale={locale} initialSessionUser={seller} workspaceMode="seller" />);
     const isAr = locale === "ar";
-    const manual = await screen.findByRole("button", { name: isAr ? /عمولة صادرة عن الإدارة/ : /Admin-issued commission/ });
-    expect(manual.textContent).toContain("9.000001");
-    const carried = screen.getByRole("button", { name: isAr ? /رصيد عمولة مرحّل/ : /Carried commission balance/ });
-    expect(carried.textContent).toContain("2.000001");
+    await waitFor(() => expect(document.getElementById("commission-status")?.textContent).toContain("11.00 USDT"));
     expect(document.getElementById("commission-status")?.textContent).toContain(isAr
       ? "رصيد غير مدفوع من دفعة عمولة سابقة تم التحقق منها. هذه ليست رسوم تداول إضافية."
       : "Unpaid balance from an earlier verified commission payment. This is not an additional trading fee.");
-    fireEvent.click(manual);
+    await selectPreviousCommission("manual-1", isAr);
+    const select = legacyWithin(document.getElementById("commission-payment")!).getByLabelText(isAr ? "سجل الدفعة السابقة" : "Earlier payment record");
+    expect(within(select).getByRole("option", { name: isAr ? /عمولة صادرة عن الإدارة/ : /Admin-issued commission/ }).textContent).toContain("9.000001 USDT");
+    expect(within(select).getByRole("option", { name: isAr ? /رصيد عمولة مرحّل/ : /Carried commission balance/ }).textContent).toContain("2.000001 USDT");
     await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("Documented seller adjustment"));
   });
 
@@ -445,15 +467,15 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).not.toContain("Trade reference");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
 
     const paymentPanel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element?.textContent).toContain("Admin-issued commission");
-      expect(element?.textContent).toContain("9.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("9.000001 USDT");
       return element!;
     });
-    fireEvent.click(within(paymentPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    fireEvent.click(legacyWithin(paymentPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
     expect(paymentPanel.textContent).toContain("TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8");
   });
 
@@ -468,10 +490,10 @@ describe("seller commission Pay Now", () => {
     const paymentPanel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
-      expect(element?.textContent).toContain("7.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT");
       return element!;
     });
-    fireEvent.click(within(paymentPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    fireEvent.click(legacyWithin(paymentPanel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
     expect(paymentPanel.textContent).toContain("TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8");
     expect(document.body.textContent).toContain("Seller account suspended");
     expect(fetch).toHaveBeenCalledWith(
@@ -499,7 +521,7 @@ describe("seller commission Pay Now", () => {
     await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
-      expect(element?.textContent).toContain("7.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT");
     });
     expect(document.getElementById("commission-payment")?.textContent).toContain("TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8");
   });
@@ -521,7 +543,7 @@ describe("seller commission Pay Now", () => {
     await act(async () => { finishPayment(); });
     await waitFor(() => {
       const panel = document.getElementById("commission-payment");
-      expect(panel?.textContent).toContain("7.000001 USDT");
+      expect(panel?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT");
       expect(panel?.textContent).toContain("TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8");
     });
   });
@@ -540,10 +562,10 @@ describe("seller commission Pay Now", () => {
       return original(input, init);
     });
     render(<UsdtExchangePage locale="en" initialSessionUser={seller} />);
-    await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("9.000002 USDT"));
+    await waitFor(() => expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("9.000002 USDT"));
     await act(async () => { finishGeneral(); });
     await waitFor(() => expect(document.getElementById("commission-status")).not.toBeNull());
-    expect(document.getElementById("commission-payment")?.textContent).toContain("9.000002 USDT");
+    expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("9.000002 USDT");
   });
 
   it("restores a pending verification banner and still accepts a replacement TxID", async () => {
@@ -562,7 +584,7 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain("7.00 USDT");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
 
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
@@ -574,12 +596,12 @@ describe("seller commission Pay Now", () => {
     expect(panel.textContent).toContain("aaaaaaaa…aaaaaaaa");
     expect(panel.textContent).toContain("paste a replacement transaction ID below");
 
-    fireEvent.click(within(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
-    const input = within(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash") as HTMLInputElement;
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    const input = legacyWithin(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash") as HTMLInputElement;
     const replacementTxId = "b".repeat(64);
     fireEvent.change(input, { target: { value: replacementTxId } });
     expect(input.value).toBe(replacementTxId);
-    expect((within(panel).getByRole("button", { name: "Verify Payment" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((legacyWithin(panel).getByRole("button", { name: "Verify Payment" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("keeps a grandfathered pending payment bound to its original TxID", async () => {
@@ -598,24 +620,24 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain("7.00 USDT");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
 
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
       return element!;
     });
-    const pending = within(panel).getByTestId("commission-payment-pending");
+    const pending = legacyWithin(panel).getByTestId("commission-payment-pending");
     expect(pending.textContent).toContain("original TxID is bound");
     expect(pending.textContent).toContain("Automatic verification will continue");
     expect(pending.textContent).toContain("do not pay again");
     expect(pending.textContent).toContain("contact Alpha Traders support");
     expect(panel.textContent).not.toContain("paste a replacement transaction ID below");
     expect(panel.textContent).not.toContain("Pay this commission");
-    expect(within(panel).queryByRole("button", { name: "Copy exact commission amount" })).toBeNull();
-    expect(within(panel).queryByRole("button", { name: /Crypto Exchange or Broker/i })).toBeNull();
-    expect(within(panel).queryByPlaceholderText("TRC20 TxID or BEP20 0x hash")).toBeNull();
-    expect(within(panel).queryByRole("button", { name: "Verify Payment" })).toBeNull();
+    expect(legacyWithin(panel).queryByRole("button", { name: "Copy exact commission amount" })).toBeNull();
+    expect(legacyWithin(panel).queryByRole("button", { name: /Crypto Exchange or Broker/i })).toBeNull();
+    expect(legacyWithin(panel).queryByPlaceholderText("TRC20 TxID or BEP20 0x hash")).toBeNull();
+    expect(legacyWithin(panel).queryByRole("button", { name: "Verify Payment" })).toBeNull();
   });
 
   it("restores a failed verification reason and prompts for the corrected TxID", async () => {
@@ -633,7 +655,7 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain("7.00 USDT");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
 
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
@@ -645,11 +667,11 @@ describe("seller commission Pay Now", () => {
     expect(panel.textContent).toContain("cccccccc…cccccccc");
     expect(panel.textContent).toContain("paste the correct transaction ID below");
 
-    fireEvent.click(within(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
-    const input = within(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash") as HTMLInputElement;
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    const input = legacyWithin(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "d".repeat(64) } });
     expect(input.value).toBe("d".repeat(64));
-    expect((within(panel).getByRole("button", { name: "Verify Payment" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((legacyWithin(panel).getByRole("button", { name: "Verify Payment" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("keeps a pending submission bound to the selected commission when several dues exist", async () => {
@@ -686,23 +708,23 @@ describe("seller commission Pay Now", () => {
     };
 
     render(<UsdtExchangePage locale="en" initialSessionUser={seller} />);
-    const commissionStatus = await waitFor(() => {
+    await waitFor(() => {
       const element = document.getElementById("commission-status");
       expect(element).not.toBeNull();
-      expect(element?.textContent).toContain("Choose one unpaid commission to pay.");
+      expect(element?.textContent).toContain("Choose your network and follow payment in one place.");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: /Trade #94/i }));
+    await selectPreviousCommission("commission-trade-94");
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
-      expect(element?.textContent).toContain("8.000001 USDT");
+      expect(element?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("8.000001 USDT");
       return element!;
     });
-    fireEvent.click(within(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
-    fireEvent.change(within(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash"), {
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    fireEvent.change(legacyWithin(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash"), {
       target: { value: "e".repeat(64) },
     });
-    fireEvent.click(within(panel).getByRole("button", { name: "Verify Payment" }));
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: "Verify Payment" }));
 
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(
@@ -710,14 +732,14 @@ describe("seller commission Pay Now", () => {
         expect.objectContaining({ cache: "no-store" }),
       );
       const refreshedPanel = document.getElementById("commission-payment");
-      expect(refreshedPanel?.textContent).toContain("8.000001 USDT");
-      expect(refreshedPanel?.textContent).not.toContain("7.000001 USDT");
-      expect(within(refreshedPanel!).getByTestId("commission-payment-pending")).not.toBeNull();
-      expect(within(refreshedPanel!).getByRole("button", { name: "Verify Payment" })).not.toBeNull();
+      expect(refreshedPanel?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("8.000001 USDT");
+      expect((legacyWithin(refreshedPanel!).getByLabelText("Earlier payment record") as HTMLSelectElement).value).toBe("commission-trade-94");
+      expect(legacyWithin(refreshedPanel!).getByTestId("commission-payment-pending")).not.toBeNull();
+      expect(legacyWithin(refreshedPanel!).getByRole("button", { name: "Verify Payment" })).not.toBeNull();
     });
   });
 
-  it("closes the obsolete payment panel after verification instead of retargeting its result", async () => {
+  it("retires the obsolete legacy form after verification while preserving automatic checkout", async () => {
     commissionRecordsOverride = [{
       commissionId: "commission-trade-93",
       amountDue: 7,
@@ -742,21 +764,22 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain("7.00 USDT");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
     const panel = await waitFor(() => {
       const element = document.getElementById("commission-payment");
       expect(element).not.toBeNull();
       return element!;
     });
-    fireEvent.click(within(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
-    fireEvent.change(within(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash"), {
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: /Crypto Exchange or Broker/i }));
+    fireEvent.change(legacyWithin(panel).getByPlaceholderText("TRC20 TxID or BEP20 0x hash"), {
       target: { value: "f".repeat(64) },
     });
     settleOnSubmit = true;
-    fireEvent.click(within(panel).getByRole("button", { name: "Verify Payment" }));
+    fireEvent.click(legacyWithin(panel).getByRole("button", { name: "Verify Payment" }));
 
     await waitFor(() => {
-      expect(document.getElementById("commission-payment")).toBeNull();
+      expect(document.getElementById("commission-checkout")).not.toBeNull();
+      expect(document.querySelector('[data-testid="commission-previous-payment-instructions"]')).toBeNull();
       expect(document.body.textContent).toContain("Payment verified. All commission dues are settled");
       expect(document.body.textContent).not.toContain("0.000000 USDT");
     });
@@ -771,8 +794,8 @@ describe("seller commission Pay Now", () => {
       expect(notificationStreamListener).not.toBeNull();
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
-    await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("7.000001 USDT"));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
+    await waitFor(() => expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT"));
 
     commissionRecordsOverride = [];
     if (refreshMethod === "interval") {
@@ -801,7 +824,8 @@ describe("seller commission Pay Now", () => {
     }
 
     await waitFor(() => {
-      expect(document.getElementById("commission-payment")).toBeNull();
+      expect(document.getElementById("commission-checkout")).not.toBeNull();
+      expect(document.querySelector('[data-testid="commission-previous-payment-instructions"]')).toBeNull();
       expect(document.body.textContent).toContain("Payment verified. All commission dues are settled.");
       expect(commissionStatus.textContent).toContain("No commission due");
       expect(document.body.textContent).not.toContain("0.000000 USDT");
@@ -809,7 +833,7 @@ describe("seller commission Pay Now", () => {
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/commissions/pay"))).toBe(false);
   });
 
-  it("closes an automatically settled selected panel on notification refresh without switching to the remaining commission", async () => {
+  it("retires settled legacy instructions on notification refresh without switching to the remaining commission", async () => {
     const remainingRecord: MockPayableCommission = {
       commissionId: "commission-trade-93",
       amountDue: 7,
@@ -827,12 +851,12 @@ describe("seller commission Pay Now", () => {
     render(<UsdtExchangePage locale="en" initialSessionUser={seller} />);
     const commissionStatus = await waitFor(() => {
       const element = document.getElementById("commission-status");
-      expect(element?.textContent).toContain("Choose one unpaid commission to pay.");
+      expect(element?.textContent).toContain("Choose your network and follow payment in one place.");
       expect(notificationStreamListener).not.toBeNull();
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: /Trade #94/i }));
-    await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("8.000001 USDT"));
+    await selectPreviousCommission("commission-trade-94");
+    await waitFor(() => expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("8.000001 USDT"));
 
     commissionRecordsOverride = [remainingRecord];
     act(() => {
@@ -855,18 +879,19 @@ describe("seller commission Pay Now", () => {
     });
 
     await waitFor(() => {
-      expect(document.getElementById("commission-payment")).toBeNull();
+      expect(document.getElementById("commission-checkout")).not.toBeNull();
+      expect(document.querySelector('[data-testid="commission-previous-payment-instructions"]')).toBeNull();
       expect(document.body.textContent).toContain("Select the next outstanding commission when you are ready.");
       expect(document.body.textContent).not.toContain("0.000000 USDT");
       expect(commissionStatus.textContent).toContain("7.00 USDT");
     });
     // Remaining debt is available only after an explicit new selection.
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
-    await waitFor(() => expect(document.getElementById("commission-payment")?.textContent).toContain("7.000001 USDT"));
+    fireEvent.click(within(document.getElementById("create-listing")!).getByRole("button", { name: "Pay commission" }));
+    await waitFor(() => expect(document.getElementById("commission-payment")?.querySelector('[data-testid="commission-exact-payment-amount"]')?.getAttribute("title")).toBe("7.000001 USDT"));
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/commissions/pay"))).toBe(false);
   });
 
-  it("closes a pending payment panel when background verification settles that commission", async () => {
+  it("retires pending legacy instructions while automatic checkout remains available after settlement", async () => {
     commissionRecordVerification = {
       paymentVerificationStatus: "pending_verification",
       paymentVerificationNotes: "Waiting for TRON final confirmation.",
@@ -880,7 +905,7 @@ describe("seller commission Pay Now", () => {
       expect(element?.textContent).toContain("7.00 USDT");
       return element!;
     });
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
     await waitFor(() => {
       expect(within(document.getElementById("commission-payment")!).getByTestId("commission-payment-pending")).not.toBeNull();
     });
@@ -889,7 +914,8 @@ describe("seller commission Pay Now", () => {
     fireEvent(window, new Event("focus"));
 
     await waitFor(() => {
-      expect(document.getElementById("commission-payment")).toBeNull();
+      expect(document.getElementById("commission-checkout")).not.toBeNull();
+      expect(document.querySelector('[data-testid="commission-previous-payment-instructions"]')).toBeNull();
       expect(document.body.textContent).toContain("Payment verified. All commission dues are settled.");
       expect(document.body.textContent).not.toContain("0.000000 USDT");
     });
@@ -923,7 +949,7 @@ describe("seller commission Pay Now", () => {
       expect(callsAfterFocus).toBeGreaterThan(callsBeforeFocus);
     });
     const commissionStatus = document.getElementById("commission-status")!;
-    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay Now" }));
+    fireEvent.click(within(commissionStatus).getByRole("button", { name: "Pay commission" }));
     await waitFor(() => {
       expect(within(document.getElementById("commission-payment")!).getByTestId("commission-payment-failed").textContent)
         .toContain("The submitted TxID was not found on TRON.");

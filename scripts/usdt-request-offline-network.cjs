@@ -7,7 +7,8 @@ const path = require("node:path");
 const { syncBuiltinESMExports } = require("node:module");
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-if (process.env.ALPHA_USDT_OFFLINE_PREVIEW !== "1" || process.env.VERCEL || process.env.VERCEL_ENV) {
+if (process.env.ALPHA_USDT_OFFLINE_PREVIEW !== "1" || process.env.VERCEL || process.env.VERCEL_ENV
+  || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_ID) {
   throw new Error("The offline network guard requires the isolated local preview launcher.");
 }
 

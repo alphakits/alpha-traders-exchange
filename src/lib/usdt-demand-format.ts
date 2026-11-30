@@ -1,3 +1,5 @@
+import { formatMoneyAmount } from "@alpha-traders/contracts";
+
 const unavailable = "—";
 
 function decimalParts(value: string | null | undefined) {
@@ -10,14 +12,11 @@ function groupInteger(value: string) {
   return value.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-/** Presentation only: show whole USDT with exact half-up rounding; mark rounded amounts. */
+/** Presentation only: fixed two decimals; raw demand quantities retain full precision. */
 export function formatUsdt(value: string | null | undefined): string {
   const parts = decimalParts(value);
   if (!parts || parts.fraction.length > 6) return unavailable;
-  const rounded = BigInt(parts.integer) + BigInt(parts.fraction[0] >= "5" ? 1 : 0);
-  const fractional = /[1-9]/.test(parts.fraction);
-  if (fractional && rounded === BigInt(0)) return "<1";
-  return (fractional ? "≈" : "") + groupInteger(rounded.toString());
+  return formatMoneyAmount(parts.integer + "." + (parts.fraction || "0"));
 }
 
 /** Exact quantity for explicit details; never use a rounded display value in trade math. */

@@ -18,6 +18,8 @@ vi.mock("@/lib/mobile-api-auth", () => ({ requireMobileApiUser: mocks.requireMob
 vi.mock("@/lib/rate-limit", () => ({ checkSharedRateLimit: mocks.checkSharedRateLimit }));
 vi.mock("@/lib/structured-logging", () => ({ logEvent: vi.fn() }));
 
+const cutover = vi.hoisted(() => vi.fn(async () => false));
+vi.mock("@/lib/commission-tron-storage", () => ({ isCommissionRecipientCutoverActive: cutover }));
 import { GET, POST } from "@/app/api/mobile/v1/seller/commissions/route";
 
 const CANONICAL_WALLET = "TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8";
@@ -174,4 +176,30 @@ describe("mobile seller commission route", () => {
       paymentSignature: TX_ID,
     });
   });
+});
+
+it("withholds shared legacy addresses when this seller has a new checkout-only fee", async () => {
+  const original = commissionStatus();
+  mocks.getSellerCommissionStatus.mockResolvedValueOnce({
+    ...original, pendingCount: 2,
+    payableRecords: [...original.payableRecords, { ...original.payableRecords[0], commissionId: "new-fee", onchainCheckoutRequired: true }],
+  });
+  const body = await (await GET(request("GET"))).json();
+  expect(body.payableRecords).toHaveLength(2);
+  expect(body.paymentNetworks).toHaveLength(2);
+  for (const network of body.paymentNetworks) {
+    expect(network.available).toBe(false);
+    expect(network.walletAddress).toBeUndefined();
+  }
+});
+
+it("disables original receiving addresses after cutover even for a seller with only historic fees", async () => {
+  cutover.mockResolvedValueOnce(true);
+  const body = await (await GET(request("GET"))).json();
+  expect(body.legacyPaymentInstructionsRetired).toBe(true);
+  expect(body.payableRecords).toHaveLength(1);
+  for (const network of body.paymentNetworks) {
+    expect(network.available).toBe(false);
+    expect(network.walletAddress).toBeUndefined();
+  }
 });

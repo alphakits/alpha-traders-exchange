@@ -8,9 +8,9 @@ export type MarketplaceDisplayLocale = "ar" | "en";
 const ARABIC_TEXT_PATTERN = /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/;
 
 const PAYMENT_METHOD_LABELS = {
-  "Bank Transfer": { ar: "تحويل بنكي", en: "Bank Transfer" },
-  "Face-to-Face (Meet in Person)": { ar: "لقاء مباشر وجهًا لوجه", en: "Face-to-Face (Meet in Person)" },
-  "Cardless ATM Withdrawal": { ar: "سحب من الصراف دون بطاقة", en: "Cardless ATM Withdrawal" },
+  "Bank Transfer": { ar: "تحويل بنكي", en: "Bank Transfer", he: "העברה בנקאית" },
+  "Face-to-Face (Meet in Person)": { ar: "لقاء مباشر وجهًا لوجه", en: "Face-to-Face (Meet in Person)", he: "מפגש פנים אל פנים" },
+  "Cardless ATM Withdrawal": { ar: "سحب من الصراف دون بطاقة", en: "Cardless ATM Withdrawal", he: "משיכה ללא כרטיס" },
 } as const;
 
 const PAYMENT_METHOD_ALIASES: Record<string, keyof typeof PAYMENT_METHOD_LABELS> = {
@@ -54,10 +54,11 @@ function normalizedToken(value: string) {
  * Localizes a system-defined marketplace payment rail without leaking an
  * unknown English legacy value into Arabic UI.
  */
-export function marketplacePaymentMethodLabelForLocale(value: string, locale: MarketplaceDisplayLocale) {
+export function marketplacePaymentMethodLabelForLocale(value: string, locale: MarketplaceDisplayLocale | "he") {
   const trimmed = value.trim();
   const normalized = normalizeMarketplacePaymentMethod(trimmed) ?? PAYMENT_METHOD_ALIASES[normalizedToken(trimmed)];
   if (normalized) return PAYMENT_METHOD_LABELS[normalized][locale];
+  if (locale === "he") return "אמצעי תשלום לא מוכר";
   if (locale === "ar") return ARABIC_TEXT_PATTERN.test(trimmed) ? trimmed : "طريقة دفع أخرى";
   return trimmed && !ARABIC_TEXT_PATTERN.test(trimmed) ? trimmed : "Other payment method";
 }

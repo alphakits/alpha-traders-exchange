@@ -149,7 +149,7 @@ async function readPulse(
            select 1
              from alpha_exchange.commissions commission
             where commission.seller_id = listings.seller_id
-              and commission.payment_status <> 'paid'
+              and commission.payment_status not in ('paid','waived')
          )
     ), measured_sellers as (
       select (trust.payload -> 'snapshot' ->> 'responseTimeMinutes')::numeric as minutes,

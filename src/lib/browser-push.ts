@@ -13,6 +13,8 @@ import type { AlphaExchangeNotification, NotificationPreferences } from "@/types
 
 export const pushHash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+let reportedRotationKey: string | undefined;
+
 export function browserPushConfiguration() {
   const publicKey = process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
@@ -27,7 +29,14 @@ export function browserPushConfiguration() {
     // Validate before advertising a working channel to a user.
     webpush.generateRequestDetails({ endpoint: "https://fcm.googleapis.com/fcm/send/config-check", keys: { p256dh: publicKey, auth: Buffer.alloc(16).toString("base64url") } }, undefined,
       { vapidDetails: { subject, publicKey, privateKey } });
-    return { subject, publicKey, privateKey };
+    const previousPublicKey = process.env.WEB_PUSH_VAPID_PREVIOUS_PUBLIC_KEY?.trim();
+    if (previousPublicKey && (previousPublicKey === publicKey || !/^[A-Za-z0-9_-]{87}$/.test(previousPublicKey)
+        || Buffer.from(previousPublicKey, "base64url")[0] !== 4)) return null;
+    if (previousPublicKey && reportedRotationKey !== publicKey) {
+      console.info("browser_push_signing_ready", { activeKeyId: pushHash(publicKey).slice(0, 16), previousKeyId: pushHash(previousPublicKey).slice(0, 16) });
+      reportedRotationKey = publicKey;
+    }
+    return { subject, publicKey, privateKey, ...(previousPublicKey ? { previousPublicKey } : {}) };
   } catch { return null; }
 }
 
@@ -52,24 +61,65 @@ export function parseBrowserPushSubscription(value: unknown): webpush.PushSubscr
   } catch { return null; }
 }
 
-export async function saveBrowserPush(input: { userId: string; sessionToken: string; subscription: webpush.PushSubscription; locale: "ar" | "en" }) {
+// A device can renew only an active subscription belonging to this account.
+function rotationEligibility(user: string, prior: string, endpointHash: string) {
+  return `exists (
+  select 1 from alpha_exchange.browser_push_subscriptions previous
+  join alpha_exchange.users owner on owner.id=previous.user_id
+  where previous.user_id=${user} and previous.active and previous.endpoint_hash=${endpointHash}
+    and (previous.subscription - 'applicationServerKey')=${prior}::jsonb
+    and owner.payload->>'disabled' is distinct from 'true'
+    and owner.payload->'notificationPreferences'->>'browserPush'='true'
+    and owner.payload->'notificationPreferences'->>'inApp' is distinct from 'false')`;
+}
+
+export async function mayRotateBrowserPush(userId: string, previous: webpush.PushSubscription) {
+  const pool = getRuntimePostgresPool();
+  if (!pool) throw new Error("Push storage unavailable");
+  await ensureNotificationEngagementSchema(pool);
+  const result = await pool.query<{ allowed: boolean }>(
+    `select ${rotationEligibility("$2", "$1", "$3")} as allowed`,
+    [JSON.stringify(previous), userId, pushHash(previous.endpoint)]);
+  return result.rows[0]?.allowed === true;
+}
+
+export async function saveBrowserPush(input: { userId: string; sessionToken: string; subscription: webpush.PushSubscription; locale: "ar" | "en"; applicationServerKey?: string; previous?: webpush.PushSubscription; requireExisting?: boolean }) {
   const subscription = parseBrowserPushSubscription(input.subscription);
   if (!subscription) throw new Error("Invalid subscription");
   const pool = getRuntimePostgresPool();
   if (!pool) throw new Error("Push storage unavailable");
   await ensureNotificationEngagementSchema(pool);
+  const stored = input.applicationServerKey ? { ...subscription, applicationServerKey: input.applicationServerKey } : subscription;
+  const previous = input.previous && parseBrowserPushSubscription(input.previous);
+  if (input.previous && (!previous || previous.endpoint === subscription.endpoint)) return false;
+  const conflictConditions: string[] = [];
+  if (input.applicationServerKey) {
+    // A subscription created with an older signing key must keep its original record.
+    conflictConditions.push("(alpha_exchange.browser_push_subscriptions.subscription->>'applicationServerKey')=(excluded.subscription->>'applicationServerKey')");
+  }
+  if (previous || input.requireExisting) conflictConditions.push("alpha_exchange.browser_push_subscriptions.user_id=excluded.user_id");
+  if (input.requireExisting) conflictConditions.push("alpha_exchange.browser_push_subscriptions.active and alpha_exchange.browser_push_subscriptions.subscription=excluded.subscription");
   const result = await pool.query<{ active: boolean }>(`insert into alpha_exchange.browser_push_subscriptions
     (endpoint_hash, user_id, session_token_hash, subscription, locale)
     select $1,$2,$3,$4::jsonb,$5 from alpha_exchange.sessions
     where token_hash=$3 and user_id=$2 and expires_at>now()
+      ${previous ? "and " + rotationEligibility("$2", "$6", "$7") : ""}
+      ${input.requireExisting ? "and exists (select 1 from alpha_exchange.browser_push_subscriptions own where own.endpoint_hash=$1 and own.user_id=$2 and own.active and own.subscription=$4::jsonb)" : ""}
     on conflict(endpoint_hash) do update set user_id=excluded.user_id,
       session_token_hash=excluded.session_token_hash, subscription=excluded.subscription,
       locale=excluded.locale,
       active=alpha_exchange.browser_push_subscriptions.active
         or alpha_exchange.browser_push_subscriptions.subscription is distinct from excluded.subscription,
-      created_at=case when alpha_exchange.browser_push_subscriptions.user_id<>excluded.user_id then now() else alpha_exchange.browser_push_subscriptions.created_at end,
+      created_at=case when alpha_exchange.browser_push_subscriptions.user_id<>excluded.user_id
+        or alpha_exchange.browser_push_subscriptions.session_token_hash is distinct from excluded.session_token_hash
+        or (not alpha_exchange.browser_push_subscriptions.active
+          and alpha_exchange.browser_push_subscriptions.subscription is distinct from excluded.subscription)
+        then now() else alpha_exchange.browser_push_subscriptions.created_at end,
       updated_at=now()
-    returning active`, [pushHash(subscription.endpoint), input.userId, pushHash(input.sessionToken), JSON.stringify(subscription), input.locale]);
+      ${conflictConditions.length ? "where " + conflictConditions.join(" and ") : ""}
+    returning active`, [pushHash(subscription.endpoint), input.userId, pushHash(input.sessionToken), JSON.stringify(stored), input.locale,
+      ...(previous ? [JSON.stringify(previous), pushHash(previous.endpoint)] : [])]);
+  if ((input.applicationServerKey || previous || input.requireExisting) && !result.rowCount) return false;
   if (!result.rowCount) throw new Error("Session ended");
   // Browser APIs may retain a locally cached subscription after the provider
   // retires it. A health refresh must not revive that rejected endpoint/key.
@@ -104,10 +154,11 @@ export function browserPushCategoryEnabled(notice: AlphaExchangeNotification, pr
 export function browserPushPayload(notice: AlphaExchangeNotification, locale: "en" | "ar") {
   const copy = privacySafeMobilePushCopy(notice, locale);
   const path = getTradeRoomConversationDestination(notice) ?? getSafeInternalNotificationDestination(notice) ?? "/notifications";
-  return { ...copy, url: `/${locale}${path.replace(/^\/(en|ar)(?=\/|$)/, "")}`, tag: notice.id.slice(0, 120) };
+  return { ...copy, url: `/${locale}${path.replace(/^\/(en|ar)(?=\/|$)/, "")}`, tag: notice.id.slice(0, 120),
+    notificationId: notice.id, userId: notice.userId, notificationRevision: notice.updatedAt?.trim() || notice.createdAt };
 }
 
-type Candidate = { payload: AlphaExchangeNotification; preferences: Partial<NotificationPreferences>; endpoint_hash: string; subscription: webpush.PushSubscription; locale: "ar" | "en" };
+type Candidate = { payload: AlphaExchangeNotification; preferences: Partial<NotificationPreferences>; endpoint_hash: string; session_token_hash: string; subscription: webpush.PushSubscription; locale: "ar" | "en" };
 type BrowserPushScope = { userId: string; notificationId: string };
 const BROWSER_PUSH_REVISION_SQL = "coalesce(nullif(btrim(n.payload->>'updatedAt'), ''), n.payload->>'createdAt')";
 export const browserDeliveryKey = (notice: AlphaExchangeNotification) => `${notice.id}:${notice.updatedAt?.trim() || notice.createdAt}`;
@@ -136,7 +187,7 @@ async function drain(scope?: BrowserPushScope) {
   if (!config || !pool) return { sent: 0 };
   await ensureNotificationEngagementSchema(pool);
   const candidates = await pool.query<Candidate>(`select n.payload, u.payload->'notificationPreferences' as preferences,
-      p.endpoint_hash, p.subscription, p.locale
+      p.endpoint_hash, p.session_token_hash, p.subscription, p.locale
     from alpha_exchange.browser_push_subscriptions p
     join alpha_exchange.users u on u.id=p.user_id
     join alpha_exchange.sessions s on s.token_hash=p.session_token_hash and s.user_id=p.user_id and s.expires_at>now()
@@ -148,11 +199,13 @@ async function drain(scope?: BrowserPushScope) {
       and u.payload->'notificationPreferences'->>'inApp' is distinct from 'false'
       and not n.is_read and n.payload->>'state' is distinct from 'archived'
       ${scope ? "and n.user_id=$2 and n.id=$3" : ""}
-      and ${BROWSER_PUSH_REVISION_SQL} >= greatest($1, to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+      ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 2) : ""}
+      and ${BROWSER_PUSH_REVISION_SQL} >= greatest($1, to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
       and (d.delivery_key is null or (d.status in ('failed','processing') and d.attempts<3 and d.updated_at<now()-interval '2 minutes'))
     order by case n.payload->>'priority' when 'critical' then 0 when 'high' then 1 else 2 end,
       ${BROWSER_PUSH_REVISION_SQL} asc, n.id, p.endpoint_hash limit 30`, [new Date(Date.now() - 24 * 60 * 60_000).toISOString(),
-        ...(scope ? [scope.userId, scope.notificationId] : [])]);
+        ...(scope ? [scope.userId, scope.notificationId] : []), ...(config.previousPublicKey ? [config.publicKey] : [])]);
   let sent = 0;
   const deadline = Date.now() + 40_000;
   for (const row of candidates.rows) {
@@ -172,21 +225,25 @@ async function drain(scope?: BrowserPushScope) {
     let sentSubscription: webpush.PushSubscription | null = null;
     try {
       // Recheck revocation/read state after waiting for earlier provider calls.
-      const current = await pool.query<Candidate>(`select n.payload, u.payload->'notificationPreferences' as preferences, p.subscription, p.locale
+      const current = await pool.query<Candidate>(`select n.payload, u.payload->'notificationPreferences' as preferences, p.session_token_hash, p.subscription, p.locale
         from alpha_exchange.browser_push_subscriptions p
         join alpha_exchange.sessions s on s.token_hash=p.session_token_hash and s.user_id=p.user_id and s.expires_at>now()
         join alpha_exchange.users u on u.id=p.user_id
         join alpha_exchange.notifications n on n.user_id=p.user_id
         where p.endpoint_hash=$1 and p.active and n.id=$2 and not n.is_read
           ${scope ? "and n.user_id=$3" : ""}
-          and n.payload->>'state' is distinct from 'archived' and u.payload->>'disabled' is distinct from 'true'`, [row.endpoint_hash, notice.id,
-            ...(scope ? [scope.userId] : [])]);
+          ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 3) : ""}
+          and n.payload->>'state' is distinct from 'archived' and u.payload->>'disabled' is distinct from 'true'
+          and ${BROWSER_PUSH_REVISION_SQL} >= greatest(
+            to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`, [row.endpoint_hash, notice.id,
+            ...(scope ? [scope.userId] : []), ...(config.previousPublicKey ? [config.publicKey] : [])]);
       const fresh = current.rows[0];
       const subscription = fresh && parseBrowserPushSubscription(fresh.subscription);
-      if (fresh && subscription && browserDeliveryKey(fresh.payload) === key
+      if (fresh && subscription && fresh.session_token_hash === row.session_token_hash && browserDeliveryKey(fresh.payload) === key
           && (!scope || (fresh.payload.id === scope.notificationId && fresh.payload.userId === scope.userId))
           && browserPushCategoryEnabled(fresh.payload, fresh.preferences ?? {})) {
-        sentSubscription = subscription;
+        sentSubscription = fresh.subscription;
         await webpush.sendNotification(subscription, JSON.stringify(browserPushPayload(fresh.payload, fresh.locale)), {
           vapidDetails: config, TTL: 3600, timeout: 5000,
           urgency: fresh.payload.priority === "high" || fresh.payload.priority === "critical" ? "high" : "normal",

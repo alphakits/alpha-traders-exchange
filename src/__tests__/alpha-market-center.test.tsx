@@ -22,7 +22,7 @@ const snapshot: MarketSnapshot = {
   pairs: {
     ethUsdt: { key: "ethUsdt", label: "ETH/USDT", price: 3200, changePercent: 1, source: "test" },
     btcUsdt: { key: "btcUsdt", label: "BTC/USDT", price: 100000, changePercent: 2, source: "test" },
-    usdtIls: { key: "usdtIls", label: "USDT/ILS", price: 3.6, changePercent: 0, source: "WISE:USDILS", quoteStatus: "live", quotedAt: new Date().toISOString(), validUntil: new Date(Date.now() + 60_000).toISOString() },
+    usdtIls: { key: "usdtIls", label: "USDT/ILS", price: 3.64123, changePercent: 0, source: "WISE:USDILS", quoteStatus: "live", quotedAt: new Date().toISOString(), validUntil: new Date(Date.now() + 60_000).toISOString() },
   },
 };
 
@@ -56,7 +56,7 @@ describe("AlphaMarketCenterView", () => {
     const live = locale === "ar" ? "مباشر" : "LIVE";
     expect(screen.queryByText(live, { exact: true })).toBeNull();
     expect(screen.getAllByText(delayed, { exact: true })).toHaveLength(2);
-    expect(screen.getByText("$100,000")).toBeTruthy();
+    expect(screen.getByText("$100,000.00")).toBeTruthy();
     rerender(<AlphaMarketCenterView {...props} error={null} snapshot={{ ...snapshot, stale: true }} />);
     expect(screen.queryByText(live, { exact: true })).toBeNull();
     expect(screen.getAllByText(delayed, { exact: true })).toHaveLength(2);
@@ -78,7 +78,9 @@ describe("AlphaMarketCenterView", () => {
     );
 
     expect(screen.getByText("Alpha Market Center")).toBeTruthy();
-    expect(screen.getByText("$100,000")).toBeTruthy();
+    expect(screen.getByText("$3,200.00")).toBeTruthy();
+    expect(screen.getByText("₪3.64123")).toBeTruthy();
+    expect(screen.getByText("$100,000.00")).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -93,7 +95,7 @@ describe("AlphaMarketCenterView", () => {
     );
 
     expect(screen.getByText("مركز ألفا للسوق")).toBeTruthy();
-    expect(screen.getByText("$100,000").closest("bdi")?.getAttribute("dir")).toBe("ltr");
+    expect(screen.getByText("$100,000.00").closest("bdi")?.getAttribute("dir")).toBe("ltr");
     expect(screen.getByText((_, element) => element?.tagName === "BDI" && element.textContent === "BTC/USDT").closest("bdi")?.getAttribute("dir")).toBe("ltr");
     expect(container.querySelectorAll('bdi[dir="ltr"]').length).toBeGreaterThan(5);
   });

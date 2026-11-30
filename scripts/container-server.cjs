@@ -3,7 +3,7 @@
 
 const { createServer } = require("node:http");
 const { join } = require("node:path");
-const { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect } = require("./container-origin.cjs");
+const { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect, isContainerHealthRequest } = require("./container-origin.cjs");
 
 async function startContainerServer() {
   assertContainerNodeRuntime();
@@ -13,7 +13,13 @@ async function startContainerServer() {
   const conf = require(join(dir, "next.config.js"));
   const next = require("next");
   let handle;
+  let stopping = false;
   const server = createServer((request, response) => {
+    if (isContainerHealthRequest(request, expected)) {
+      response.writeHead(stopping ? 503 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify({ status: stopping ? "stopping" : "ok" }));
+      return;
+    }
     const canonicalRedirect = containerCanonicalRedirect(request, expected);
     const denied = validateContainerRequest(request, expected);
     if (denied) {
@@ -43,7 +49,6 @@ async function startContainerServer() {
   });
   console.log("Container Next server ready.");
 
-  let stopping = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
@@ -63,7 +68,9 @@ async function startContainerServer() {
 }
 
 if (require.main === module) {
-  startContainerServer().catch(() => {
+  startContainerServer().then(() => {
+    require("./production-fee-operator/startup.cjs").runStartupDiagnostics();
+  }).catch(() => {
     console.error("Container Next server startup failed.");
     process.exitCode = 1;
   });

@@ -5,7 +5,7 @@ import { RankBadge } from "@/components/ui/rank-badge";
 import { RoleBadge } from "@/components/ui/role-badge";
 import { BUYER_PRESTIGE_TIERS, buyerRankLabel } from "@/lib/buyer-rank";
 import { normalizePublicAccountId } from "@/lib/format-id";
-import { formatUsdt } from "@/lib/usdt-demand-format";
+import { formatMoneyNumber } from "@/lib/accent-text";
 import { isSellerLevel } from "@/types/alpha-exchange";
 import type { DemandPublicIdentity } from "@/types/usdt-demand";
 
@@ -62,7 +62,7 @@ export function RequestCounterpartyIdentity({ identity, locale, audience }: {
         {buyerProgress ? <RankBadge rank={buyerProgress.rank} locale={locale} audience="buyer">{buyerRankLabel(buyerProgress.rank, ar)}</RankBadge> : null}
         <span className="inline-flex max-w-full items-center gap-1.5 text-xs font-medium leading-relaxed text-blue-200">
           <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 [overflow-wrap:anywhere]"><bdi dir="ltr" className="tabular-nums">{formatUsdt(String(completed))}</bdi> {ar ? "عملية شراء مكتملة" : completed === 1 ? "completed purchase" : "completed purchases"}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]"><bdi dir="ltr" className="tabular-nums">{formatMoneyNumber(String(completed))}</bdi> {ar ? "عملية شراء مكتملة" : completed === 1 ? "completed purchase" : "completed purchases"}</span>
         </span>
       </div>
       {buyerProgress ? <div className="min-w-0 space-y-1">

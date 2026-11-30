@@ -1,4 +1,4 @@
-import type { PurchaseRequest, SellerReviewRecord } from "@/types/alpha-exchange";
+import type { OwnerOfflineTradeRecognition, PurchaseRequest, SellerReviewRecord } from "@/types/alpha-exchange";
 import { canonicalizeTradeAmount } from "@/lib/trade-amount";
 import { isOwnerAttestedHistoricalCompletion } from "@/lib/historical-trade-reconciliation";
 
@@ -57,6 +57,7 @@ export function summarizeBuyerPurchases(
   requests: readonly PurchaseRequest[],
   buyerId: string,
   sellerReviews: readonly SellerReviewRecord[] = [],
+  offlineRecognitions: readonly OwnerOfflineTradeRecognition[] = [],
 ) {
   const reviewedTradeIds = new Set(sellerReviews.filter(review => review.buyerId === buyerId).map(review => review.tradeId));
   let volumeMicros = BigInt(0);
@@ -72,6 +73,13 @@ export function summarizeBuyerPurchases(
     } else if (!TERMINAL_PURCHASE_STATUSES.has(request.status)) {
       activeTrades += 1;
     }
+  }
+  for (const recognition of offlineRecognitions) {
+    if (recognition.buyerId !== buyerId) continue;
+    const amount = canonicalAmountMicros(recognition.usdtAmount);
+    if (!amount) continue;
+    volumeMicros += amount.micros;
+    completedTrades += 1;
   }
   return { lifetimeCompletedVolumeUsdt: Number(volumeMicros) / Number(USDT_MICROS), completedTrades, activeTrades, reviewsGiven };
 }

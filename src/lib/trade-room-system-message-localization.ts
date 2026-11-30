@@ -1,4 +1,6 @@
-export type TradeRoomSystemMessageLocale = "ar" | "en";
+import { translateKnownHebrewTradeMessage } from "@/lib/trade-room-copy";
+
+export type TradeRoomSystemMessageLocale = "ar" | "en" | "he";
 
 export type TradeRoomSystemMessageSegment = {
   value: string;
@@ -12,9 +14,13 @@ export type LocalizedTradeRoomSystemMessage = {
   matched: boolean;
 };
 
-type LocalizedExactTemplate = Record<TradeRoomSystemMessageLocale, string>;
+type LocalizedExactTemplate = Record<"ar" | "en", string>;
 
 const EXACT_SYSTEM_MESSAGES: Record<string, LocalizedExactTemplate> = {
+  "Admin confirmed this trade as completed. The trade has moved to history and review, and the seller commission is due.": {
+    en: "Admin confirmed this trade as completed. The trade has moved to history and review, and the seller commission is due.",
+    ar: "أكدت الإدارة اكتمال الصفقة. انتقلت إلى السجل والتقييم وأصبحت عمولة البائع مستحقة.",
+  },
   "Buyer confirmed the seller received the cash. The buyer wallet is now revealed. The seller must send the full USDT amount and complete the trade.": {
     en: "Buyer confirmed the seller received the cash. The buyer wallet is now revealed. The seller must send the full USDT amount and complete the trade.",
     ar: "أكد المشتري استلام البائع للنقد. ظهرت محفظة المشتري الآن. يجب على البائع إرسال كامل USDT وإكمال الصفقة.",
@@ -294,7 +300,7 @@ function result(
   segments: TradeRoomSystemMessageSegment[],
   matched = true,
 ): LocalizedTradeRoomSystemMessage {
-  const displaySegments = locale === "ar"
+  const displaySegments = locale !== "en"
     ? segments.flatMap((segment) => {
         if (segment.isolate) return segment;
         return segment.value
@@ -306,7 +312,7 @@ function result(
   return {
     text: displaySegments.map((segment) => segment.value).join(""),
     segments: displaySegments,
-    dir: matched ? (locale === "ar" ? "rtl" : "ltr") : "auto",
+    dir: matched ? (locale === "en" ? "ltr" : "rtl") : "auto",
     matched,
   };
 }
@@ -319,11 +325,58 @@ type DynamicTemplate = {
   ) => TradeRoomSystemMessageSegment[];
 };
 
+function phrase(locale: TradeRoomSystemMessageLocale, en: string, ar: string, he: string) {
+  return locale === "he" ? he : locale === "ar" ? ar : en;
+}
+
 const DYNAMIC_SYSTEM_MESSAGES: DynamicTemplate[] = [
+  {
+    pattern: /^Seller proposed (.+?) USDT for ([A-Z]{3}) (.+?) at (.+?) per USDT\. Buyer confirmation required\.$/,
+    render: (locale, [amount, currency, total, price]) => [
+      plain(phrase(locale, "Seller proposed ", "اقترح البائع ", "המוכר הציע ")), isolated(amount),
+      plain(phrase(locale, " USDT for ", " USDT مقابل ", " USDT תמורת ")), isolated(currency), plain(" "), isolated(total),
+      plain(phrase(locale, " at ", " بسعر ", " במחיר ")), isolated(price),
+      plain(phrase(locale, " per USDT. Buyer confirmation required.", " لكل USDT. موافقة المشتري مطلوبة.", " לכל USDT. נדרש אישור הקונה.")),
+    ],
+  },
+  {
+    pattern: /^Trade terms (accepted|declined|withdrawn): (.+?) USDT for ([A-Z]{3}) (.+?)\.( Buyer must send a withdrawal code matching the confirmed cash total before collection\.)?$/,
+    render: (locale, [status, amount, currency, total, cashNotice]) => [
+      plain(phrase(locale, `Trade terms ${status}: `, `شروط الصفقة ${status === "accepted" ? "مقبولة" : status === "declined" ? "مرفوضة" : "مسحوبة"}: `,
+        `תנאי העסקה ${status === "accepted" ? "אושרו" : status === "declined" ? "נדחו" : "נמשכו"}: `)),
+      isolated(amount), plain(phrase(locale, " USDT for ", " USDT مقابل ", " USDT תמורת ")), isolated(currency), plain(" "), isolated(total), plain("."),
+      ...(cashNotice ? [plain(phrase(locale, cashNotice, " يجب إرسال رمز سحب يطابق إجمالي النقد المؤكد قبل التحصيل.", " צריך לשלוח קוד משיכה התואם לסכום המזומן המאושר לפני האיסוף."))] : []),
+    ],
+  },
+  {
+    pattern: /^Total due to Alpha is (.+?) USDT\. Your own seller fee is (.+?) USDT \(1%\); (.+?) USDT \(1%\) is the buyer share included in the agreed payment\. You owe the full 2% even if you failed to collect the buyer share; any shortfall is your responsibility\.$/,
+    render: (locale, [total, seller, buyer]) => [
+      plain(phrase(locale, "Total due to Alpha is ", "إجمالي المستحق لألفا ", "סך התשלום ל־Alpha הוא ")), isolated(total),
+      plain(phrase(locale, " USDT. Your own seller fee is ", " USDT. عمولتك كبائع ", " USDT. עמלת המוכר שלך היא ")), isolated(seller),
+      plain(phrase(locale, " USDT (1%); ", " USDT (1%)؛ ", " USDT (1%); ")), isolated(buyer),
+      plain(phrase(locale,
+        " USDT (1%) is the buyer share included in the agreed payment. You owe the full 2% even if you failed to collect the buyer share; any shortfall is your responsibility.",
+        " USDT (1%) حصة المشتري المشمولة بالدفع المتفق عليه. أنت مسؤول عن كامل 2% حتى إن لم تحصل حصة المشتري؛ أي نقص على مسؤوليتك.",
+        " USDT (1%) הם חלק הקונה הכלול בתשלום המוסכם. מלוא 2% באחריותך גם אם חלק הקונה לא נגבה; כל חוסר באחריותך.")),
+    ],
+  },
+  {
+    pattern: /^Your seller fee \(1%\) is (.+?) USDT\.$/,
+    render: (locale, [amount]) => [plain(phrase(locale, "Your seller fee (1%) is ", "عمولتك كبائع (1%) هي ", "עמלת המוכר שלך (1%) היא ")), isolated(amount), plain(" USDT.")],
+  },
+  {
+    pattern: /^Alpha fees created: seller 1% \((.+?) USDT\) \+ buyer 1% collected by seller \((.+?) USDT\); total due (.+?) USDT\.$/,
+    render: (locale, [seller, buyer, total]) => [
+      plain(phrase(locale, "Alpha fees created: seller 1% (", "تم تسجيل رسوم ألفا: البائع 1% (", "נרשמו עמלות Alpha: מוכר 1% (")), isolated(seller),
+      plain(phrase(locale, " USDT) + buyer 1% collected by seller (", " USDT) + حصة المشتري 1% المحصلة عبر البائع (", " USDT) + חלק הקונה 1% שנגבה על ידי המוכר (")), isolated(buyer),
+      plain(phrase(locale, " USDT); total due ", " USDT)؛ الإجمالي المستحق ", " USDT); סך הכול לתשלום ")), isolated(total), plain(" USDT."),
+    ],
+  },
   {
     pattern: /^(Buyer|Seller) marked the (Face-to-Face|Cardless ATM) trade complete\.$/,
     render: (locale, [actor, method]) => {
       if (locale === "en") return [plain(`${actor} marked the ${method} trade complete.`)];
+      if (locale === "he") return [plain(`${actor === "Seller" ? "המוכר" : "הקונה"} סימן את עסקת ${method === "Cardless ATM" ? "המשיכה ללא כרטיס" : "המפגש"} כהושלמה.`)];
       const actorLabel = actor === "Seller" ? "البائع" : "المشتري";
       const methodLabel = method === "Cardless ATM" ? "السحب دون بطاقة" : "اللقاء الشخصي";
       return [plain(`سجّل ${actorLabel} صفقة ${methodLabel} كمكتملة.`)];
@@ -333,6 +386,7 @@ const DYNAMIC_SYSTEM_MESSAGES: DynamicTemplate[] = [
     pattern: /^(Buyer|Seller) marked the (Face-to-Face|Cardless ATM) trade complete\. The trade has moved to history and review, and the seller commission is due\.$/,
     render: (locale, [actor, method]) => {
       if (locale === "en") return [plain(`${actor} marked the ${method} trade complete. The trade has moved to history and review, and the seller commission is due.`)];
+      if (locale === "he") return [plain(`${actor === "Seller" ? "המוכר" : "הקונה"} סימן את עסקת ${method === "Cardless ATM" ? "המשיכה ללא כרטיס" : "המפגש"} כהושלמה. העסקה עברה להיסטוריה ולמשוב, ועמלת המוכר לתשלום.`)];
       const actorLabel = actor === "Seller" ? "البائع" : "المشتري";
       const methodLabel = method === "Cardless ATM" ? "السحب دون بطاقة" : "اللقاء الشخصي";
       return [plain(`سجّل ${actorLabel} صفقة ${methodLabel} كمكتملة. انتقلت الصفقة إلى السجل والمراجعة وأصبحت عمولة البائع مستحقة.`)];
@@ -340,109 +394,113 @@ const DYNAMIC_SYSTEM_MESSAGES: DynamicTemplate[] = [
   },
   {
     pattern: /^Seller accepted the price offer of ₪(.+?) per USDT\. Buyer can now upload the payment receipt\.$/,
-    render: (locale, [price]) => locale === "ar"
+    render: (locale, [price]) => locale === "he"
+      ? [plain("המוכר אישר את הצעת המחיר של "), isolated(price), plain(" ש״ח לכל USDT. לאחר התשלום, הקונה יכול להעלות אסמכתה.")]
+      : locale === "ar"
       ? [plain("وافق البائع على عرض السعر بقيمة ₪"), isolated(price), plain(" لكل USDT. يمكن للمشتري الآن رفع إيصال الدفع.")]
       : [plain("Seller accepted the price offer of ₪"), isolated(price), plain(" per USDT. Buyer can now upload the payment receipt.")],
   },
   {
     pattern: /^Trade closed manually: ([\s\S]+)$/,
-    render: (locale, [reason]) => locale === "ar"
+    render: (locale, [reason]) => locale === "he" ? [plain("העסקה נסגרה ידנית: "), isolated(reason)] : locale === "ar"
       ? [plain("تم إغلاق الصفقة يدويًا: "), isolated(reason)]
       : [plain("Trade closed manually: "), isolated(reason)],
   },
   {
     pattern: /^Trade was closed manually\. Reason: ([\s\S]+)$/,
-    render: (locale, [reasonAndExplanation]) => locale === "ar"
+    render: (locale, [reasonAndExplanation]) => locale === "he" ? [plain("העסקה נסגרה ידנית. סיבה: "), isolated(reasonAndExplanation)] : locale === "ar"
       ? [plain("تم إغلاق الصفقة يدويًا. السبب: "), isolated(reasonAndExplanation)]
       : [plain("Trade was closed manually. Reason: "), isolated(reasonAndExplanation)],
   },
   {
     pattern: /^Inactivity warning sent after (.+) minutes without buyer progress\.$/,
-    render: (locale, [minutes]) => locale === "ar"
+    render: (locale, [minutes]) => locale === "he" ? [plain("נשלחה התראת חוסר פעילות לאחר "), isolated(minutes), plain(" דקות ללא התקדמות של הקונה.")] : locale === "ar"
       ? [plain("تم إرسال تحذير بسبب عدم إحراز المشتري أي تقدّم لمدة "), isolated(minutes), plain(" دقيقة.")]
       : [plain("Inactivity warning sent after "), isolated(minutes), plain(" minutes without buyer progress.")],
   },
   {
     pattern: /^Seller started the (.+)-minute USDT release window\.$/,
-    render: (locale, [minutes]) => locale === "ar"
+    render: (locale, [minutes]) => locale === "he" ? [plain("המוכר התחיל חלון של "), isolated(minutes), plain(" דקות לשליחת USDT.")] : locale === "ar"
       ? [plain("بدأ البائع مهلة إرسال USDT ومدتها "), isolated(minutes), plain(" دقيقة.")]
       : [plain("Seller started the "), isolated(minutes), plain("-minute USDT release window.")],
   },
   {
     pattern: /^Commission due was created for the seller \((.+) USDT\)\.$/,
-    render: (locale, [amount]) => locale === "ar"
+    render: (locale, [amount]) => locale === "he" ? [plain("נרשמה עמלה לתשלום על ידי המוכר בסך "), isolated(amount), plain(" USDT.")] : locale === "ar"
       ? [plain("تم إنشاء عمولة مستحقة على البائع بقيمة "), isolated(amount), plain(" USDT.")]
       : [plain("Commission due was created for the seller ("), isolated(amount), plain(" USDT).")],
   },
   {
     pattern: /^Commission created \((.+) USDT\)\.$/,
-    render: (locale, [amount]) => locale === "ar"
+    render: (locale, [amount]) => locale === "he" ? [plain("נרשמה עמלה בסך "), isolated(amount), plain(" USDT.")] : locale === "ar"
       ? [plain("تم إنشاء عمولة بقيمة "), isolated(amount), plain(" USDT.")]
       : [plain("Commission created ("), isolated(amount), plain(" USDT).")],
   },
   {
     pattern: /^Commission paid on-chain \((.+) USDT\)\.$/,
-    render: (locale, [amount]) => locale === "ar"
+    render: (locale, [amount]) => locale === "he" ? [plain("העמלה שולמה ברשת בסך "), isolated(amount), plain(" USDT.")] : locale === "ar"
       ? [plain("تم دفع العمولة على الشبكة بقيمة "), isolated(amount), plain(" USDT.")]
       : [plain("Commission paid on-chain ("), isolated(amount), plain(" USDT).")],
   },
   {
     pattern: /^Commission marked paid \((.+) USDT\)\.$/,
-    render: (locale, [amount]) => locale === "ar"
+    render: (locale, [amount]) => locale === "he" ? [plain("העמלה סומנה כשולמה בסך "), isolated(amount), plain(" USDT.")] : locale === "ar"
       ? [plain("تم تأكيد دفع العمولة بقيمة "), isolated(amount), plain(" USDT.")]
       : [plain("Commission marked paid ("), isolated(amount), plain(" USDT).")],
   },
   {
     pattern: /^Commission for trade (.+) has been marked paid\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("עמלת העסקה "), isolated(tradeId), plain(" סומנה כשולמה.")] : locale === "ar"
       ? [plain("تم تأكيد دفع عمولة الصفقة "), isolated(tradeId), plain(".")]
       : [plain("Commission for trade "), isolated(tradeId), plain(" has been marked paid.")],
   },
   {
     pattern: /^Your commission payment for trade (.+) was verified\. Your account is now fully unlocked\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("תשלום העמלה לעסקה "), isolated(tradeId), plain(" אומת. החשבון שלך פתוח כעת באופן מלא.")] : locale === "ar"
       ? [plain("تم التحقق من دفع عمولة الصفقة "), isolated(tradeId), plain(". أصبح حسابك متاحًا بالكامل الآن.")]
       : [plain("Your commission payment for trade "), isolated(tradeId), plain(" was verified. Your account is now fully unlocked.")],
   },
   {
     pattern: /^Request (.+) was declined because the listing matched another buyer\.$/,
-    render: (locale, [requestId]) => locale === "ar"
+    render: (locale, [requestId]) => locale === "he" ? [plain("הבקשה "), isolated(requestId), plain(" נדחתה כי המודעה הותאמה לקונה אחר.")] : locale === "ar"
       ? [plain("تم رفض الطلب "), isolated(requestId), plain(" لأن الإعلان ارتبط بمشترٍ آخر.")]
       : [plain("Request "), isolated(requestId), plain(" was declined because the listing matched another buyer.")],
   },
   {
     pattern: /^Trade (.+) was cancelled by an admin listing action\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("העסקה "), isolated(tradeId), plain(" בוטלה בפעולת מנהל על המודעה.")] : locale === "ar"
       ? [plain("أُلغيت الصفقة "), isolated(tradeId), plain(" بسبب إجراء إداري على الإعلان.")]
       : [plain("Trade "), isolated(tradeId), plain(" was cancelled by an admin listing action.")],
   },
   {
     pattern: /^Trade (.+) completed\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("העסקה "), isolated(tradeId), plain(" הושלמה.")] : locale === "ar"
       ? [plain("اكتملت الصفقة "), isolated(tradeId), plain(".")]
       : [plain("Trade "), isolated(tradeId), plain(" completed.")],
   },
   {
     pattern: /^Review submitted for trade (.+)\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("נשלח משוב לעסקה "), isolated(tradeId), plain(".")] : locale === "ar"
       ? [plain("تم إرسال مراجعة للصفقة "), isolated(tradeId), plain(".")]
       : [plain("Review submitted for trade "), isolated(tradeId), plain(".")],
   },
   {
     pattern: /^(A dispute was opened|Dispute opened) for trade (.+)\.$/,
-    render: (locale, [prefix, tradeId]) => locale === "ar"
+    render: (locale, [prefix, tradeId]) => locale === "he" ? [plain("נפתחה מחלוקת לעסקה "), isolated(tradeId), plain(".")] : locale === "ar"
       ? [plain("تم فتح نزاع للصفقة "), isolated(tradeId), plain(".")]
       : [plain(prefix), plain(" for trade "), isolated(tradeId), plain(".")],
   },
   {
     pattern: /^Bank details for trade (.+) were viewed\.$/,
-    render: (locale, [tradeId]) => locale === "ar"
+    render: (locale, [tradeId]) => locale === "he" ? [plain("פרטי הבנק לעסקה "), isolated(tradeId), plain(" נצפו.")] : locale === "ar"
       ? [plain("تم عرض تفاصيل الحساب البنكي للصفقة "), isolated(tradeId), plain(".")]
       : [plain("Bank details for trade "), isolated(tradeId), plain(" were viewed.")],
   },
   {
     pattern: /^Seller accepted (.+)'s (.+) USDT request\. The trade is now active\.$/,
-    render: (locale, [buyerName, amount]) => locale === "ar"
+    render: (locale, [buyerName, amount]) => locale === "he"
+      ? [plain("המוכר אישר את בקשת "), isolated(buyerName), plain(" לרכישת "), isolated(amount), plain(" USDT. העסקה פעילה כעת.")]
+      : locale === "ar"
       ? [plain("وافق البائع على طلب "), isolated(buyerName), plain(" لشراء "), isolated(amount), plain(" USDT. الصفقة نشطة الآن.")]
       : [plain("Seller accepted "), isolated(buyerName), plain("'s "), isolated(amount), plain(" USDT request. The trade is now active.")],
   },
@@ -459,6 +517,10 @@ export function localizeTradeRoomSystemMessage(
 ): LocalizedTradeRoomSystemMessage {
   const exact = EXACT_SYSTEM_MESSAGES[message];
   if (exact) {
+    if (locale === "he") {
+      const localized = translateKnownHebrewTradeMessage(exact.en);
+      return result(locale, [localized === null ? isolated(message) : plain(localized)], localized !== null);
+    }
     const localized = locale === "ar" || STALE_CASH_POLICY_MESSAGES.has(message)
       ? exact[locale]
       : message;

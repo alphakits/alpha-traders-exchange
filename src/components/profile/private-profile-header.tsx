@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { SellerRankIdentity } from "@/components/profile/seller-rank-identity";
 import { RankRadiance } from "@/components/ui/rank-badge";
 import { PublicAccountId } from "@/components/ui/public-account-id";
+import { resolveRankSurface, type RankSurfaceAuthority } from "@/lib/account-rank";
 
 /** The account holder's private header. Member public profiles use AT identity; the owner is public. */
 export function PrivateProfileHeader({
@@ -13,6 +14,8 @@ export function PrivateProfileHeader({
   fullName,
   publicOwner = false,
   sellerRank,
+  buyerRank,
+  authority,
   publicId,
   avatarUrl,
   coverUrl,
@@ -28,6 +31,8 @@ export function PrivateProfileHeader({
   fullName: string;
   publicOwner?: boolean;
   sellerRank?: string;
+  buyerRank?: string;
+  authority?: RankSurfaceAuthority;
   publicId: string;
   avatarUrl?: string;
   coverUrl?: string;
@@ -41,12 +46,13 @@ export function PrivateProfileHeader({
 }) {
   const isAr = locale === "ar";
   const name = fullName.trim() || publicId;
+  const surface = resolveRankSurface({ rank: sellerRank ?? buyerRank, authority: publicOwner ? "owner" : authority });
 
   return (
-    <div data-private-profile-header className={compact ? "profile-compact-header" : undefined}>
-      <div className={cn("profile-cover relative h-36 border-b border-white/10 bg-gradient-to-r md:h-44", coverClassName, sellerRank && "seller-prestige-cover")}>
+    <div data-private-profile-header data-account-rank={surface.tone} style={surface.style} className={cn("account-rank-profile", compact && "profile-compact-header")}>
+      <div className={cn("profile-cover account-rank-profile__cover relative h-36 border-b border-white/10 bg-gradient-to-r md:h-44", coverClassName, sellerRank && "seller-prestige-cover")}>
         {coverUrl ? <Image src={coverUrl} alt={isAr ? "صورة الغلاف" : "Cover"} fill unoptimized className="object-cover opacity-90" /> : null}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/75" />
+        <div className="account-rank-profile__shade absolute inset-0" />
         <RankRadiance rank={publicOwner ? "owner" : sellerRank} />
         {sellerRank && !compact ? <SellerRankIdentity rank={sellerRank} locale={locale} owner={publicOwner} /> : null}
         <div className="absolute end-3 top-3 flex flex-wrap gap-2">{coverActions}</div>
@@ -58,7 +64,7 @@ export function PrivateProfileHeader({
             {avatarUrl ? (
               <Image src={avatarUrl} alt={isAr ? "الصورة الشخصية" : "Profile"} width={112} height={112} unoptimized className="h-full w-full object-cover" />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-3xl font-semibold text-[#F4D87A]">{currencyText(name.charAt(0).toUpperCase())}</div>
+              <div className="account-rank-profile__avatar-fallback flex h-full w-full items-center justify-center text-3xl font-semibold">{currencyText(name.charAt(0).toUpperCase())}</div>
             )}
           </div>
           {photoActions ? <div className="flex min-w-0 flex-1 flex-wrap justify-end gap-2 pt-3">{photoActions}</div> : null}

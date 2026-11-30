@@ -10,6 +10,8 @@ it.each(["en", "ar"] as const)("shows exact receipt figures and authenticated do
   const receipt = buildTradeReceipt(receiptRequest(), receiptCommission)!;
   render(<TradeReceiptPanel receipt={receipt} requestId="receipt-trade" locale={locale} />);
   expect(screen.getByText("123.456789 USDT")).toBeTruthy();
+  expect(screen.getAllByText("1.234568 USDT")).toHaveLength(2);
+  expect(screen.getByText("2.469136 USDT")).toBeTruthy();
   const payment = screen.getByText("405.25 ILS").closest("dd");
   expect(payment?.classList.contains("currency-money")).toBe(true);
   expect(payment?.previousElementSibling?.classList.contains("currency-money")).toBe(true);

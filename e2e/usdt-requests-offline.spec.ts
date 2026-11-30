@@ -504,11 +504,10 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     expect(beforeReload.requests[0]).toMatchObject({ id: demandId, revision: 1, isMine: true });
     expect(beforeReload.requests[0].offers).toHaveLength(1);
     const expectedOfferId = beforeReload.requests[0].offers[0].id;
-    // WebKit can report a native fetch refusal before a hard reload commits,
-    // despite the workspace catching the cancelled fetch. Accept only that
-    // exact old demand endpoint, retain the diagnostic, and prove the new
-    // document fetched the same actor/revision and newly submitted offer.
-    await browserErrorAudit.navigate(buyerPage, () => buyerPage.reload(), {
+    // The old document polls both the demand and market feeds. A WebKit
+    // cancellation during reload is valid only if the new document fetches
+    // and validates both the market snapshot and the updated demand.
+    await browserErrorAudit.navigate(buyerPage, () => buyerPage.reload(), [marketDestinationFeed(baseURL!), {
       url: new URL(`${root}/${demandId}`, baseURL).href,
       label: "same-demand workspace",
       validateBody: (body) => {
@@ -518,7 +517,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
           && request?.id === demandId && request.revision === 1 && request.isMine
           && request.offers.some(offer => offer.id === expectedOfferId && offer.price === "3.35" && offer.state === "open");
       },
-    });
+    }]);
     const sellerIdentity = buyerPage.getByTestId("offer-card").getByTestId("request-counterparty-identity");
     await expect(sellerIdentity).toContainText("Approved Seller");
     await expect(sellerIdentity.getByText("Bronze Seller", { exact: true })).toBeVisible();

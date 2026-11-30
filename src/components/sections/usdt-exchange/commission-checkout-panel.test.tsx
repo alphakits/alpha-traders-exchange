@@ -19,7 +19,7 @@ it.each([false, true])("discloses the carried balance after a verified payment (
   fetchMock.mockResolvedValue(response({ ...ready, status: "paid", pendingCount: 0, totalDueUsdt: 0, carriedShortfallUsdt: 2 }));
   render(<CommissionCheckoutPanel isAr={isAr} />);
   const carried = await screen.findByText(isAr ? /المتبقي للعمولة التالية/ : /Remaining for your next commission/);
-  expect(carried.textContent).toContain("2 USDT");
+  expect(carried.textContent).toContain("2.00 USDT");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByText(/Paid\. No commission due\./)).toBeNull();
 });
@@ -29,7 +29,7 @@ it.each([false, true])("explains why the next commission includes the previous m
     lastPayment: { dueUsdt: 100, receivedUsdt: 98, carriedUsdt: 2 } }));
   render(<CommissionCheckoutPanel isAr={isAr} />);
   await screen.findByText(isAr ? "المتبقي من دفعات سابقة" : "Remaining from previous payments");
-  expect(screen.getAllByText("102 USDT").some(node => node.tagName === "STRONG")).toBe(true);
+  expect(screen.getAllByText("102.00 USDT").some(node => node.tagName === "STRONG")).toBe(true);
   expect(screen.getByText(isAr ? /نسبة عمولتك لم تتغيّر/ : /Your commission rate has not changed/)).toBeTruthy();
   expect((screen.getByLabelText(isAr ? "مبلغ الاستلام (USDT)" : "Amount to receive (USDT)") as HTMLInputElement).value).toBe("102");
 });
@@ -60,10 +60,16 @@ it.each([false, true])("copies the exact net receipt target without adding the e
   const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
-    fetchMock.mockResolvedValue(response({ ...waiting, checkout: { ...waiting.checkout, expectedMicros: 40_000_001 } }));
+    fetchMock.mockResolvedValue(response({ ...waiting, checkout: { ...waiting.checkout, expectedMicros: 40_006_001 } }));
     render(<CommissionCheckoutPanel isAr={isAr} />);
-    fireEvent.click(await screen.findByRole("button", { name: isAr ? "نسخ مبلغ الاستلام" : "Copy receive amount" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("40.000001"));
+    const copyAmount = await screen.findByRole("button", { name: isAr ? "نسخ مبلغ الاستلام" : "Copy receive amount" });
+    expect(copyAmount.getAttribute("title")).toBe("40.006001 USDT");
+    const displayedAmount = screen.getByText("40.01").closest("p");
+    expect(displayedAmount?.textContent).toBe("≈ 40.01 USDT");
+    expect(displayedAmount?.getAttribute("title")).toBe("40.006001 USDT");
+    expect(screen.getByTestId("commission-exact-receive-amount").textContent).toBe("40.006001 USDT");
+    fireEvent.click(copyAmount);
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("40.006001"));
     expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(0);
   } finally {
     if (original) Object.defineProperty(navigator, "clipboard", original);
@@ -148,7 +154,7 @@ it("39 for 40 is requested by seller and waits for independent verification, not
   fireEvent.click(screen.getByRole("checkbox"));
   fetchMock.mockResolvedValueOnce(response({ status: "waiting" }, 201)).mockResolvedValue(response(waiting));
   fireEvent.click(screen.getByRole("button", { name: "Get payment instructions" }));
-  await screen.findByText("39.000000 USDT");
+  await screen.findByText("39.00");
   const post = fetchMock.mock.calls.find((call) => call[1]?.method === "POST");
   expect(JSON.parse(post?.[1].body)).toEqual({ network: "BEP20", desiredAmount: "39", hasNotPaidYet: true });
   expect(screen.queryByText(/Paid\. No commission/)).toBeNull();
@@ -157,7 +163,7 @@ it("39 for 40 is requested by seller and waits for independent verification, not
 it("hides recipient instructions when a backend amount/address response is invalid", async () => {
   fetchMock.mockResolvedValue(response({ ...waiting, walletAddress: "0x1111111111111111111111111111111111111111" }));
   render(<CommissionCheckoutPanel isAr={false} />);
-  await screen.findByRole("alert"); expect(screen.queryByText("39.000000 USDT")).toBeNull();
+  await screen.findByRole("alert"); expect(screen.queryByText("39.00")).toBeNull();
 });
 it("401 clears private values and never becomes successful zero dues", async () => {
   fetchMock.mockResolvedValue(response(waiting)); render(<CommissionCheckoutPanel isAr={false} />);
@@ -174,7 +180,8 @@ it("provider/backend outage hides payment controls rather than requesting duplic
 });
 it("paid result is displayed only after a successful status read", async () => {
   fetchMock.mockResolvedValue(response({ ...ready, status: "paid", pendingCount: 0, totalDueUsdt: 0 }));
-  render(<CommissionCheckoutPanel isAr={false} />); await screen.findByText(/Payment verified\. No commission payment is due now/);
+  render(<CommissionCheckoutPanel isAr={false} />); await screen.findByText("All clear");
+  expect(screen.queryByText(/Payment verified|Payment confirmed|Payment received and confirmed/)).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
 it("Arabic uses the same owner-free workflow and localized entry", async () => {
@@ -225,7 +232,7 @@ it.each(["fetch", "body"])("reconciles a stalled checkout %s using a read withou
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "Get payment instructions" })); await flush();
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); await flush();
-  expect(screen.getByText("39.000000 USDT")).toBeTruthy();
+  expect(screen.getByText("39.00")).toBeTruthy();
   expect(screen.queryByText("Preparing…")).toBeNull();
   expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
 });
@@ -281,9 +288,10 @@ it("keeps the reserved rounded alternative available with a single-payment instr
   fetchMock.mockResolvedValue(response({ ...waiting, totalDueUsdt: 29.2,
     checkout: { ...waiting.checkout, dueMicros: 29_200_000, expectedMicros: 29_200_000, roundedMicros: 30_000_000 } }));
   render(<CommissionCheckoutPanel isAr={false} />);
-  await screen.findByText("29.200000 USDT");
-  expect(screen.getByText("30 USDT")).toBeTruthy();
+  await screen.findByText("29.20");
+  expect(screen.getByText("30.00 USDT")).toBeTruthy();
   expect(screen.getByText(/Send only one payment/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Payment details"));
   expect(screen.getByRole("button", { name: "Copy rounded amount" })).toBeTruthy();
 });
 it("hides instructions if a returned rounded option exceeds the allowed commission difference", async () => {
@@ -296,6 +304,272 @@ it("hides instructions if a returned rounded option exceeds the allowed commissi
 it.each([38_000_000, 42_000_000])("renders valid two-dollar-boundary instructions for %s micros", async (expectedMicros) => {
   fetchMock.mockResolvedValue(response({ ...waiting, checkout: { ...waiting.checkout, expectedMicros } }));
   render(<CommissionCheckoutPanel isAr={false} />);
-  expect(await screen.findByText(`${(expectedMicros / 1e6).toFixed(6)} USDT`)).toBeTruthy();
+  expect(await screen.findByText((expectedMicros / 1e6).toFixed(2))).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("offers only the invoice's supported network", async () => {
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["TRC20"] }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  const select = await screen.findByLabelText("Network") as HTMLSelectElement;
+  expect(Array.from(select.options).map(option => option.value)).toEqual(["TRC20"]);
+});
+
+it.each([false, true])("withholds payment controls when different destinations require review (Arabic=%s)", async isAr => {
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: [] }));
+  render(<CommissionCheckoutPanel isAr={isAr} />);
+  await screen.findByText(isAr ? /احتفظ بالإيصال الأصلي/ : /Keep your original receipt/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("selects the only available network and submits that network", async () => {
+  fetchMock.mockResolvedValue(response({ ...ready, legacyPaymentInstructionsRetired: true, allowedNewNetworks: ["ERC20"] }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  const select = await screen.findByRole("combobox") as HTMLSelectElement;
+  await waitFor(() => expect(select.value).toBe("ERC20"));
+  expect(Array.from(select.options, item => item.value)).toEqual(["ERC20"]);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Get payment instructions" }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(call =>
+    call[1]?.method === "POST" && JSON.parse(call[1].body).network === "ERC20")).toBe(true));
+});
+it("withholds the address when the invoice and token network disagree", async () => {
+  const owner = "0x0392a8E26894FA0cF6fAC4E74b8009E3860cf4FF";
+  const onchainRoute = { version:3, network:"ERC20", chainId:56, decimals:6, recipient:owner,
+    tokenContract:"0xdac17f958d2ee523a2206206994597c13d831ec7", fromBlock:2, fromBlockHash:"0x"+"0".repeat(64) };
+  fetchMock.mockResolvedValue(response({ ...waiting, legacyPaymentInstructionsRetired:true, walletAddress:owner,
+    checkout:{ ...waiting.checkout,network:"ERC20",onchainRoute } }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(owner)).toBeNull();
+  expect(screen.queryByRole("button", {name:"Copy receiving address"})).toBeNull();
+});
+
+const automaticallyPaid = {
+  ...ready, status: "paid", pendingCount: 0, totalDueUsdt: 0, carriedShortfallUsdt: 0.005748,
+  lastPayment: { dueUsdt: 42.005748, receivedUsdt: 42, carriedUsdt: 0.005748,
+    confirmation: { source: "automatic_blockchain", network: "BEP20", confirmedAt: "2026-11-27T17:38:05.000Z" } },
+};
+it.each([false, true])("shows actual blockchain-confirmed receipt and a return to selling without another payment (Arabic=%s)", async isAr => {
+  fetchMock.mockResolvedValue(response(automaticallyPaid));
+  render(<CommissionCheckoutPanel isAr={isAr} />);
+  const success = await screen.findByTestId("commission-payment-success");
+  expect(success.textContent).toContain(isAr ? "تم استلام الدفعة وتأكيدها تلقائيًا عبر البلوكشين." : "Payment received and confirmed automatically by the blockchain.");
+  expect(screen.getByTestId("commission-confirmed-received").textContent).toBe("42.00 USDT");
+  expect(screen.getByTestId("commission-confirmed-received").getAttribute("dir")).toBe("ltr");
+  expect(success.textContent).toContain("BEP20");
+  expect(success.textContent).not.toContain("42.01 USDT");
+  const resume = screen.getByRole("link", { name: isAr ? "متابعة البيع" : "Continue selling" });
+  expect(resume.getAttribute("href")).toBe(`/${isAr ? "ar" : "en"}/usdt-exchange#create-listing`);
+  expect(screen.getByText(isAr ? /المتبقي للعمولة التالية/ : /Remaining for your next commission/).textContent).toContain("0.01 USDT");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: isAr ? "عرض تعليمات الدفع" : "Get payment instructions" })).toBeNull();
+  expect(screen.queryByTestId("commission-payment-progress")).toBeNull();
+});
+it("keeps manually confirmed or legacy-paid states free of automatic blockchain claims", async () => {
+  fetchMock.mockResolvedValue(response({ ...automaticallyPaid, lastPayment: { dueUsdt: 42.005748, receivedUsdt: 42, carriedUsdt: 0.005748 } }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  const success = await screen.findByTestId("commission-payment-success");
+  expect(success.textContent).toContain("Payment verified. No commission payment is due now.");
+  expect(success.textContent).not.toContain("blockchain");
+});
+it.each(["receipt_pending", "verification_unavailable"])("keeps %s separate from a successful receipt", async verificationCode => {
+  fetchMock.mockResolvedValue(response({ ...waiting, verificationCode }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  const progress = await screen.findByTestId("commission-payment-progress");
+  expect(progress.textContent).toContain(verificationCode === "receipt_pending" ? "Payment found" : "Verification is taking longer");
+  expect(progress.textContent).toContain("Do not send again");
+  expect(screen.queryByTestId("commission-payment-success")).toBeNull();
+  expect(screen.queryByRole("link", { name: "Continue selling" })).toBeNull();
+});
+it("does not show an old successful payment as an unlock when a new commission is outstanding", async () => {
+  fetchMock.mockResolvedValue(response({ ...ready, lastPayment: automaticallyPaid.lastPayment }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  await screen.findByRole("checkbox");
+  expect(screen.queryByTestId("commission-payment-success")).toBeNull();
+  expect(screen.queryByRole("link", { name: "Continue selling" })).toBeNull();
+});
+it.each([
+  { source: "manual", network: "BEP20", confirmedAt: "2026-11-27T17:38:05.000Z" },
+  { source: "automatic_blockchain", network: "unknown", confirmedAt: "2026-11-27T17:38:05.000Z" },
+  { source: "automatic_blockchain", network: "BEP20", confirmedAt: "invalid" },
+])("rejects malformed automatic confirmation metadata: %j", async confirmation => {
+  fetchMock.mockResolvedValue(response({ ...automaticallyPaid, lastPayment: { ...automaticallyPaid.lastPayment, confirmation } }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  await screen.findByRole("alert");
+  expect(screen.queryByTestId("commission-payment-success")).toBeNull();
+});
+it("replaces waiting instructions with one confirmed receipt after a canonical refresh", async () => {
+  const onSettled = vi.fn();
+  fetchMock.mockResolvedValue(response(waiting));
+  render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+  await screen.findByTestId("commission-payment-progress");
+  expect(onSettled).not.toHaveBeenCalled();
+  fetchMock.mockResolvedValue(response(automaticallyPaid));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+  await screen.findByTestId("commission-payment-success");
+  expect(screen.queryByText(wallet)).toBeNull();
+  expect(screen.queryByTestId("commission-payment-progress")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy receiving address" })).toBeNull();
+  await waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  expect(onSettled).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("keeps one compact payment panel and distinguishes ready from a detected payment (Arabic=%s)", async isAr => {
+  fetchMock.mockResolvedValue(response({ ...waiting, canChangeNetwork: true, allowedNewNetworks: ["TRC20", "BEP20", "ERC20"] }));
+  const view = render(<CommissionCheckoutPanel isAr={isAr} embedded />);
+  const progress = await screen.findByTestId("commission-payment-progress");
+  expect(view.container.querySelectorAll("#commission-checkout")).toHaveLength(1);
+  expect(progress.textContent).toContain(isAr ? "جاهز لاستلام الدفعة" : "Ready for payment");
+  expect(progress.textContent).not.toContain(isAr ? "تم العثور على الدفعة" : "Payment found");
+  const details = view.container.querySelector("details");
+  expect(details?.open).toBe(false);
+  expect(screen.getAllByRole("button", { name: isAr ? "نسخ عنوان الاستلام" : "Copy receiving address" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: isAr ? "نسخ مبلغ الاستلام" : "Copy receive amount" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: isAr ? "عرض تعليمات الدفع" : "Get payment instructions" })).toBeNull();
+});
+
+it.each([false, true])("switches configured owner-wallet networks only after acknowledgement and keeps the canonical address paired (Arabic=%s)", async isAr => {
+  const owner = "0x0392a8E26894FA0cF6fAC4E74b8009E3860cf4FF";
+  const route = (network: "ERC20" | "BEP20") => ({
+    version: 3, network, chainId: network === "ERC20" ? 1 : 56, decimals: network === "ERC20" ? 6 : 18,
+    recipient: owner, tokenContract: network === "ERC20" ? "0xdac17f958d2ee523a2206206994597c13d831ec7" : "0x55d398326f99059ff775485246999027b3197955",
+    fromBlock: 2, fromBlockHash: "0x" + "0".repeat(64),
+  });
+  const payload = (network: "ERC20" | "BEP20") => ({
+    ...waiting, allowedNewNetworks: ["TRC20", "BEP20", "ERC20"], canChangeNetwork: true,
+    legacyPaymentInstructionsRetired: true, walletAddress: owner,
+    checkout: { ...waiting.checkout, id: "owner-" + network, network, onchainRoute: route(network) },
+  });
+  fetchMock.mockResolvedValue(response(payload("ERC20")));
+  render(<CommissionCheckoutPanel isAr={isAr} />);
+  fireEvent.click(await screen.findByRole("button", { name: isAr ? "تغيير الشبكة" : "Change network" }));
+  expect(screen.queryByText(owner)).toBeNull();
+  expect(screen.queryByRole("button", { name: isAr ? "نسخ عنوان الاستلام" : "Copy receiving address" })).toBeNull();
+  const select = screen.getByLabelText(isAr ? "الشبكة" : "Network") as HTMLSelectElement;
+  expect(Array.from(select.options, option => option.value)).toEqual(["TRC20", "BEP20", "ERC20"]);
+  const submit = screen.getByRole("button", { name: isAr ? "تحديث شبكة الدفع" : "Update payment network" }) as HTMLButtonElement;
+  fireEvent.change(select, { target: { value: "BEP20" } });
+  expect(submit.disabled).toBe(true);
+  expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fetchMock.mockResolvedValueOnce(response({ status: "waiting" }, 201)).mockResolvedValue(response(payload("BEP20")));
+  fireEvent.click(submit);
+  await screen.findByText(owner);
+  const posts = fetchMock.mock.calls.filter(call => call[1]?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(posts[0]?.[1].body)).toEqual({ network: "BEP20", currentCheckoutId: "owner-ERC20", hasNotPaidYet: true });
+  expect(screen.getByText("BNB Smart Chain · BEP20")).toBeTruthy();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+it.each([false, true])("focuses and scrolls to the confirmed receipt once after payment without stealing later focus (Arabic=%s)", async isAr => {
+  const scroll = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  const onSettled = vi.fn();
+  try {
+    fetchMock.mockResolvedValue(response(waiting));
+    render(<CommissionCheckoutPanel isAr={isAr} embedded onSettled={onSettled} />);
+    await screen.findByTestId("commission-payment-progress");
+    fetchMock.mockResolvedValue(response(automaticallyPaid));
+    const refresh = screen.getByRole("button", { name: isAr ? "تحديث حالة الدفع" : "Refresh payment status" });
+    fireEvent.click(refresh);
+    const success = await screen.findByTestId("commission-payment-success");
+    await waitFor(() => expect(document.activeElement).toBe(success));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ block: "start" }));
+    expect(onSettled).toHaveBeenCalledOnce();
+    refresh.focus();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(document.activeElement).toBe(refresh);
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(onSettled).toHaveBeenCalledOnce();
+  } finally {
+    if (descriptor) Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
+
+it.each([false, true])("offers the sole operational alternative when the current network is unavailable (Arabic=%s)", async isAr => {
+  fetchMock.mockResolvedValue(response({ ...waiting, canChangeNetwork: true, allowedNewNetworks: ["TRC20"] }));
+  render(<CommissionCheckoutPanel isAr={isAr} />);
+  fireEvent.click(await screen.findByRole("button", { name: isAr ? "تغيير الشبكة" : "Change network" }));
+  const select = screen.getByLabelText(isAr ? "الشبكة" : "Network") as HTMLSelectElement;
+  expect(Array.from(select.options, option => option.value)).toEqual(["TRC20"]);
+  expect(select.value).toBe("TRC20");
+  expect(screen.queryByText(wallet)).toBeNull();
+  expect(screen.queryByRole("button", { name: isAr ? "نسخ عنوان الاستلام" : "Copy receiving address" })).toBeNull();
+  const submit = screen.getByRole("button", { name: isAr ? "تحديث شبكة الدفع" : "Update payment network" }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fetchMock.mockResolvedValueOnce(response({ status: "waiting" }, 201)).mockResolvedValue(response({
+    ...waiting, canChangeNetwork: true, allowedNewNetworks: ["TRC20"], walletAddress: tronWallet,
+    checkout: { ...waiting.checkout, id: "sole-alternative-tron", network: "TRC20" },
+  }));
+  fireEvent.click(submit);
+  await screen.findByText(tronWallet);
+  const posts = fetchMock.mock.calls.filter(call => call[1]?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(posts[0]?.[1].body)).toEqual({ network: "TRC20", currentCheckoutId: "checkout", hasNotPaidYet: true });
+  expect(screen.getByText("TRON · TRC20")).toBeTruthy();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.queryByRole("button", { name: isAr ? "تغيير الشبكة" : "Change network" })).toBeNull();
+});
+
+it("reveals the receipt only after the seller workspace refresh has settled", async () => {
+  let finishRefresh!: () => void;
+  const onSettled = vi.fn(() => new Promise<void>(resolve => { finishRefresh = resolve; }));
+  const scroll = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  try {
+    fetchMock.mockResolvedValue(response(waiting));
+    render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+    await screen.findByTestId("commission-payment-progress");
+    fetchMock.mockResolvedValue(response(automaticallyPaid));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+    const success = await screen.findByTestId("commission-payment-success");
+    await waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    expect(document.activeElement).not.toBe(success);
+    expect(scroll).not.toHaveBeenCalled();
+    await act(async () => { finishRefresh(); });
+    await waitFor(() => expect(document.activeElement).toBe(success));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ block: "start" }));
+  } finally {
+    if (descriptor) Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
+
+it("does not steal keyboard focus if the seller interacts while the workspace is refreshing", async () => {
+  let finishRefresh!: () => void;
+  const onSettled = vi.fn(() => new Promise<void>(resolve => { finishRefresh = resolve; }));
+  const scroll = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  try {
+    fetchMock.mockResolvedValue(response(waiting));
+    render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+    await screen.findByTestId("commission-payment-progress");
+    fetchMock.mockResolvedValue(response(automaticallyPaid));
+    const refresh = screen.getByRole("button", { name: "Refresh payment status" });
+    fireEvent.click(refresh);
+    const success = await screen.findByTestId("commission-payment-success");
+    await waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    refresh.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    await act(async () => { finishRefresh(); });
+    await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
+    expect(document.activeElement).toBe(refresh);
+    expect(document.activeElement).not.toBe(success);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
 });

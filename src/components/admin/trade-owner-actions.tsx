@@ -1,6 +1,8 @@
 "use client";
 
 import { formatMoneyNumber } from "@/lib/accent-text";
+import { roomText, type TradeRoomCopyKey } from "@/lib/trade-room-copy";
+import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-locale";
 import { currencyText } from "@/components/ui/currency-text";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -19,7 +21,8 @@ type Props = {
 };
 
 export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpdated }: Props) {
-  const t = (en: string, ar: string) => locale === "ar" ? ar : en;
+  const roomLocale = useTradeRoomLocale(locale);
+  const t = (en: TradeRoomCopyKey, ar: string) => roomText(roomLocale, roomLocale === "ar" ? ar : en, en);
   const formId = useId();
   const busyRef = useRef(false);
   const [action, setAction] = useState<Action | null>(null);
@@ -30,7 +33,8 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
   const mounted = useRef(true);
   const [pending, setPending] = useState<PendingTradeAction | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
-  const [auditChecked, setAuditChecked] = useState(false);
+  const [lastSavedAction, setLastSavedAction] = useState<Action | null>(null);
+  const recoveryRef = useRef<() => Promise<void>>(async () => {});
   const [accessLost, setAccessLost] = useState(false);
   const [fresh, setFresh] = useState<{ request: PurchaseRequest; hasOpenDispute: boolean; ownerHistory?: { disputes: TradeDisputeCase[] } } | null>(null);
   const current = fresh?.request.id === request.id ? fresh : null;
@@ -39,10 +43,20 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
     : current?.hasOpenDispute === false ? null : openDispute;
   const controls = adminTradeActions(currentRequest, current?.hasOpenDispute ?? Boolean(currentDispute), isOwner);
   const locked = busy || Boolean(pending) || storageFailed || accessLost;
+  const refreshCurrentRef = useRef(refreshCurrent);
+  refreshCurrentRef.current = refreshCurrent;
   useEffect(() => {
     mounted.current = true;
     const sync = () => {
-      try { setPending(readPendingTradeAction(request.id)); setStorageFailed(false); }
+      try {
+        const operation = readPendingTradeAction(request.id);
+        if (operation?.outcome === "saved" && !isTradeActionInFlight(request.id)) {
+          clearPendingTradeAction(request.id, operation.id);
+          setPending(null);
+          void refreshCurrentRef.current().catch(() => {});
+        } else setPending(operation);
+        setStorageFailed(false);
+      }
       catch { setStorageFailed(true); }
     };
     sync();
@@ -60,10 +74,11 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
     const snapshot = result.payload as typeof fresh;
     if (!result.ok || snapshot?.request?.id !== request.id || typeof snapshot.request.status !== "string" || typeof snapshot.hasOpenDispute !== "boolean") throw new Error("Readback unavailable");
     const operation = readPendingTradeAction(request.id);
-    if (operation?.outcome === "saved") {
+    if (operation) {
       if (operation.action === "force-complete" && !isFinishedTrade(snapshot.request)) throw new Error("Completion not confirmed");
       if (operation.action === "force-close" && !snapshot.request.closedAt && !["cancelled", "declined"].includes(snapshot.request.status)) throw new Error("Closure not confirmed");
-      if (operation.action === "resolve-dispute" && snapshot.hasOpenDispute) throw new Error("Resolution not confirmed");
+      if (operation.action === "resolve-dispute" && (snapshot.hasOpenDispute || (operation.disputeId && !snapshot.ownerHistory?.disputes.some(row => row.id === operation.disputeId && row.status === "resolved")))) throw new Error("Resolution not confirmed");
+      if (operation.action === "unlock-review" && (!snapshot.request.reviewUnlockedAt || snapshot.request.status !== "review_open" || (operation.startedAt && Date.parse(snapshot.request.reviewUnlockedAt) < Date.parse(operation.startedAt) - 1000))) throw new Error("Review unlock not confirmed");
     }
     if (mounted.current) setFresh(snapshot);
     return snapshot;
@@ -71,26 +86,44 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
   function refreshParent() {
     try {
       void Promise.resolve(onUpdated()).catch(() => {
-        if (mounted.current) setError(t("Current state was read, but the surrounding page could not refresh. Check the history before another action.", "تمت قراءة الحالة الحالية لكن تعذر تحديث الصفحة. تحقق من السجل قبل أي إجراء آخر."));
+        if (mounted.current) setError(t("Action saved. The surrounding page will refresh when the connection is available.", "تم حفظ الإجراء. ستتحدث الصفحة عند توفر الاتصال."));
       });
     } catch {
-      if (mounted.current) setError(t("Current state was read, but the surrounding page could not refresh. Check the history before another action.", "تمت قراءة الحالة الحالية لكن تعذر تحديث الصفحة. تحقق من السجل قبل أي إجراء آخر."));
+      if (mounted.current) setError(t("Action saved. The surrounding page will refresh when the connection is available.", "تم حفظ الإجراء. ستتحدث الصفحة عند توفر الاتصال."));
     }
   }
   async function recover() {
-    if (busyRef.current || isTradeActionInFlight(request.id) || !pending || (pending.outcome !== "saved" && !auditChecked)) return;
+    if (busyRef.current || isTradeActionInFlight(request.id) || !pending) return;
     busyRef.current = true; setBusy(true); setError("");
     try {
       await refreshCurrent();
       if (!mounted.current) return;
       clearPendingTradeAction(request.id, pending.id);
-      setAction(null); setReason(""); setAuditChecked(false);
-      setSuccess(t("Current trade state refreshed. No action was repeated.", "تم تحديث حالة الصفقة دون تكرار أي إجراء."));
+      setAction(null); setReason("");
+      setSuccess(t("✅ Trade updated automatically. No action was repeated.", "تم تحديث حالة الصفقة دون تكرار أي إجراء."));
       refreshParent();
     } catch {
-      if (mounted.current) setError(t("Current state could not be verified. The action remains protected; do not repeat it.", "تعذر التحقق من الحالة الحالية. يبقى الإجراء محميًا؛ لا تكرره."));
+      if (mounted.current) setError("");
     } finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
+  recoveryRef.current = recover;
+  useEffect(() => {
+    if (!pending || accessLost) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempt = 0;
+    const check = async () => {
+      if (stopped) return;
+      await recoveryRef.current();
+      if (!stopped) timer = setTimeout(() => void check(), Math.min(30_000, 1500 * 2 ** Math.min(attempt++, 4)));
+    };
+    timer = setTimeout(() => void check(), 0);
+    const wake = () => { clearTimeout(timer); void check(); };
+    window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
+    return () => { stopped = true; clearTimeout(timer); window.removeEventListener("online", wake); window.removeEventListener("focus", wake); };
+  }, [pending, accessLost]);
+
   const labels: Record<Action, string> = {
     "force-complete": t("Mark as completed", "تحديد الصفقة كمكتملة"),
     "force-close": isOwner && !controls.completed ? t("Cancel trade", "إلغاء الصفقة") : t("Force close trade", "إغلاق الصفقة إجباريًا"),
@@ -106,28 +139,34 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!action || !reason.trim() || busyRef.current || locked) return;
-    busyRef.current = true; setBusy(true); setError(""); setSuccess(""); setAuditChecked(false);
+    busyRef.current = true; setBusy(true); setError(""); setSuccess("");
     try {
       const result = await executeTradeOwnerAction({ tradeId: request.id, action, isOwner, disputeId: currentDispute?.id, reason });
       if (!mounted.current) return;
       if (result.outcome !== "saved") {
-        setError(result.outcome === "rejected"
-          ? t("Access or request limit prevented this action. Check your session before trying again.", "منعت الصلاحيات أو حدود الطلبات هذا الإجراء. تحقق من جلستك قبل المحاولة.")
-          : t("The result is unconfirmed. Check the trade and audit history before unlocking actions. No action will be repeated automatically.", "نتيجة الإجراء غير مؤكدة. تحقق من الصفقة وسجل الإجراءات قبل فتح التحكم. لن يتم تكرار أي إجراء تلقائيًا."));
+        if (result.outcome === "unknown") {
+          setAction(null); setReason(""); setError("");
+        } else {
+          setError(result.outcome === "rejected"
+            ? t("Access or request limit prevented this action. Check your session before trying again.", "منعت الصلاحيات أو حدود الطلبات هذا الإجراء. تحقق من جلستك قبل المحاولة.")
+            : t("Action recovery is unavailable. Check the audit history before trying again.", "تعذر استعادة حالة الإجراء. تحقق من سجل الإجراءات قبل المحاولة مجددًا."));
+        }
         return;
       }
       setAction(null); setReason("");
-      setSuccess(t("Action saved. Verifying the current trade state…", "تم حفظ الإجراء. جارٍ التحقق من حالة الصفقة…"));
-      const operation = readPendingTradeAction(request.id);
-      try {
-        await refreshCurrent();
-        if (!mounted.current) return;
-        if (operation) clearPendingTradeAction(request.id, operation.id);
-        setSuccess(t("Action saved. Current trade state verified.", "تم حفظ الإجراء والتحقق من حالة الصفقة الحالية."));
-        refreshParent();
-      } catch {
-        if (mounted.current) { setSuccess(t("Action saved.", "تم حفظ الإجراء.")); setError(t("Action saved, but current state could not be refreshed. Do not submit it again; use Verify current state.", "تم حفظ الإجراء لكن تعذر تحديث الحالة. لا ترسله مجددًا؛ استخدم التحقق من الحالة الحالية.")); }
-      }
+      setPending(null);
+      setLastSavedAction(action);
+      setSuccess(t("✅ Action saved.", "✅ تم حفظ الإجراء."));
+      refreshParent();
+      void refreshCurrent().then(snapshot => {
+        const matches = action === "force-complete" ? isFinishedTrade(snapshot.request)
+          : action === "force-close" ? Boolean(snapshot.request.closedAt) || ["cancelled", "declined"].includes(snapshot.request.status)
+          : action === "unlock-review" ? Boolean(snapshot.request.reviewUnlockedAt) && snapshot.request.status === "review_open"
+          : !snapshot.hasOpenDispute;
+        if (mounted.current && matches) setLastSavedAction(null);
+      }).catch(() => {
+        // The canonical write already succeeded; a failed read cannot undo it or lock other controls.
+      });
     } catch {
       if (mounted.current) setError(t("Action recovery is unavailable. Check the audit history before trying again.", "تعذر استعادة حالة الإجراء. تحقق من سجل الإجراءات قبل المحاولة مجددًا."));
     } finally { busyRef.current = false; if (mounted.current) setBusy(false); }
@@ -145,9 +184,9 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
       <Button type="button" variant="secondary" disabled={locked} className="mt-3" onClick={() => select("resolve-dispute")}>{labels["resolve-dispute"]}</Button>
     </div> : null}
     <div className="mt-3 grid gap-2 sm:grid-cols-2">
-      <Button type="button" disabled={locked || !controls.canComplete} onClick={() => select("force-complete")} className="min-h-11 whitespace-normal">{labels["force-complete"]}</Button>
-      <Button type="button" variant="secondary" disabled={locked || !controls.canClose} onClick={() => select("force-close")} className="min-h-11 whitespace-normal border-red-400/35 text-red-200">{labels["force-close"]}</Button>
-      <Button type="button" variant="secondary" disabled={locked || !controls.canUnlockReview} onClick={() => select("unlock-review")} className="min-h-11 whitespace-normal">{labels["unlock-review"]}</Button>
+      <Button type="button" disabled={locked || lastSavedAction === "force-complete" || !controls.canComplete} onClick={() => select("force-complete")} className="min-h-11 whitespace-normal">{labels["force-complete"]}</Button>
+      <Button type="button" variant="secondary" disabled={locked || lastSavedAction === "force-close" || !controls.canClose} onClick={() => select("force-close")} className="min-h-11 whitespace-normal border-red-400/35 text-red-200">{labels["force-close"]}</Button>
+      <Button type="button" variant="secondary" disabled={locked || lastSavedAction === "unlock-review" || !controls.canUnlockReview} onClick={() => select("unlock-review")} className="min-h-11 whitespace-normal">{labels["unlock-review"]}</Button>
     </div>
     <p className="mt-3 text-xs text-[#D1D5DB]">{currencyText(controls.completed
       ? t("Already completed. Closing preserves the chat, reviews, commission and completed amounts.", "الصفقة مكتملة بالفعل. الإغلاق يحفظ المحادثة والتقييمات والعمولة والمبالغ المكتملة.")
@@ -178,11 +217,9 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
       </div>
     </form> : null}
     {storageFailed ? <p role="alert" className="mt-3 text-sm text-red-200">{t("Action recovery storage is unavailable. No new action can be sent.", "تعذر حفظ حالة الاستعادة. لا يمكن إرسال إجراء جديد.")}</p> : null}
-    {pending ? <div className="mt-3 space-y-3 rounded-xl border border-amber-300/40 p-3 text-sm">
-      <p>{pending.outcome === "saved" ? t("The previous action was saved. Verify current state before further actions.", "تم حفظ الإجراء السابق. تحقق من الحالة الحالية قبل أي إجراء آخر.") : t("A previous action has no confirmed result. Check the trade and audit history before unlocking controls.", "نتيجة الإجراء السابق غير مؤكدة. تحقق من الصفقة وسجل الإجراءات قبل فتح التحكم.")}</p>
-      {pending.outcome !== "saved" ? <label className="flex items-start gap-2"><input type="checkbox" checked={auditChecked} disabled={busy || isTradeActionInFlight(request.id)} onChange={event => setAuditChecked(event.target.checked)} />{t("I checked the trade and audit history for the previous action.", "راجعت الصفقة وسجل الإجراءات للتحقق من الإجراء السابق.")}</label> : null}
-      <Button type="button" variant="secondary" disabled={busy || accessLost || isTradeActionInFlight(request.id) || (pending.outcome !== "saved" && !auditChecked)} onClick={() => void recover()}>{t("Verify current state", "تحقق من الحالة الحالية")}</Button>
-    </div> : null}
+    {pending ? <p role="status" className="mt-3 rounded-xl border border-amber-300/30 p-3 text-sm">
+      {t("Checking the result automatically… You can continue using the dashboard.", "جارٍ التحقق من النتيجة تلقائيًا… يمكنك متابعة استخدام لوحة التحكم.")}
+    </p> : null}
     {error ? <p role="alert" className="mt-3 text-sm text-red-200">{currencyText(error)}</p> : null}
     {success ? <p role="status" className="mt-3 text-sm text-emerald-200">{currencyText(success)}</p> : null}
   </section>;

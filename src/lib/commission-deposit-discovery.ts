@@ -10,6 +10,8 @@ export interface CommissionDeposit {
   network: CommissionNetworkId;
   signature: string;
   payer: string;
+  /** Only present for recipient-bound on-chain checkout observations. */
+  recipient?: string;
   amountMicros: number;
   timestamp: number;
 }
@@ -84,9 +86,10 @@ function validTimestamp(value: number, min: number) {
   return Number.isSafeInteger(value) && value >= min && value <= Date.now() + 5 * 60_000;
 }
 
-export async function scanTronCommissionDeposits(minTimestamp: number, progress?: DepositScanProgress): Promise<DepositScan> {
+export async function scanTronCommissionDeposits(minTimestamp: number, progress?: DepositScanProgress, trustedRecipient?: string): Promise<DepositScan> {
+  const recipient = trustedRecipient ?? CANONICAL_TRC20_COMMISSION_WALLET;
   const base = (process.env.ALPHA_EXCHANGE_TRONGRID_API_URL?.trim() || "https://api.trongrid.io").replace(/\/+$/, "");
-  const url = new URL(`${base}/v1/accounts/${CANONICAL_TRC20_COMMISSION_WALLET}/transactions/trc20`);
+  const url = new URL(`${base}/v1/accounts/${encodeURIComponent(recipient)}/transactions/trc20`);
   url.search = new URLSearchParams({ only_confirmed: "true", only_to: "true", limit: String(PAGE_SIZE),
     order_by: "block_timestamp,desc", contract_address: OFFICIAL_TRON_USDT_CONTRACT,
     min_timestamp: String(Math.max(0, Math.floor(minTimestamp))), max_timestamp: String(progress?.until ?? Date.now()),
@@ -109,10 +112,11 @@ export async function scanTronCommissionDeposits(minTimestamp: number, progress?
       if (!row || typeof row !== "object") continue;
       const amountMicros = row.token_info?.decimals === 6 ? integerMicros(row.value, 6) : null;
       const timestamp = Number(row.block_timestamp);
-      if (row.to !== CANONICAL_TRC20_COMMISSION_WALLET || row.type !== "Transfer"
+      if (row.to !== recipient || row.type !== "Transfer"
         || row.token_info?.address !== OFFICIAL_TRON_USDT_CONTRACT || amountMicros === null
         || !/^[a-f0-9]{64}$/i.test(row.transaction_id ?? "") || !validTimestamp(timestamp, minTimestamp)) continue;
-      scan.deposits.push({ network: "TRC20", signature: row.transaction_id, payer: String(row.from ?? ""), amountMicros, timestamp });
+      scan.deposits.push({ network: "TRC20", signature: row.transaction_id, payer: String(row.from ?? ""), amountMicros, timestamp,
+        ...(trustedRecipient ? { recipient } : {}) });
     }
     const fingerprint = payload.meta?.fingerprint;
     if (typeof fingerprint !== "string" || !fingerprint) { scan.complete = true; break; }
@@ -309,6 +313,7 @@ export async function scanBinanceCommissionDeposits(minTimestamp: number, progre
 export async function verifyBinanceInternalCommissionDeposit(input: {
   signature: string; network: string; recipient: string; amount: number; earliestTimestamp: number;
   depositTimestamp?: number;
+  beforeTimestamp?: number;
 }) {
   const result = (verified: boolean, notes: string, pending = false) => ({ verified, notes, pending, reference: input.signature });
   if (!/^binance-deposit:\d{1,64}$/.test(input.signature) || !Number.isFinite(input.earliestTimestamp)
@@ -326,6 +331,7 @@ export async function verifyBinanceInternalCommissionDeposit(input: {
     const matches = scan.deposits.filter((deposit) => deposit.signature === input.signature);
     if (matches.length !== 1) return result(false, "The credited Binance deposit could not be verified. Retrying automatically.", true);
     const deposit = matches[0];
+    if (input.beforeTimestamp !== undefined && deposit.timestamp >= input.beforeTimestamp) return result(false, "Historical receipt needs support review.");
     if (deposit.network !== input.network || deposit.amountMicros !== Math.round(input.amount * 1_000_000)) {
       return result(false, "The Binance deposit does not match this commission's exact amount and network.");
     }

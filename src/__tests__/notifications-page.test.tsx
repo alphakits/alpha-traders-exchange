@@ -118,6 +118,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(notificationsResponse(items)));
 
     const { container } = render(<NotificationsPage locale="en" userId="user-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
 
     await screen.findByRole("heading", { name: "Needs your action" });
     expect(screen.getByRole("heading", { name: "Today" })).toBeTruthy();
@@ -279,7 +280,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     const actionsSummary = screen.getByRole("button", { name: "Show notifications that need action: 0" });
     const unreadSummary = screen.getByRole("button", { name: "Show unread notifications: 0" });
     expect(actionsSummary.getAttribute("aria-pressed")).toBe("false");
-    expect(unreadSummary.getAttribute("aria-pressed")).toBe("false");
+    expect(unreadSummary.getAttribute("aria-pressed")).toBe("true");
 
     await act(async () => {
       fireEvent.click(actionsSummary);
@@ -344,6 +345,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(notificationsResponse(items)));
 
     const { container } = render(<NotificationsPage locale="ar" userId="user-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "الكل" }));
 
     await screen.findByRole("heading", { name: "تحتاج إلى إجراء الآن" });
     expect(container.querySelector("section[dir='rtl']")).toBeTruthy();
@@ -553,6 +555,190 @@ describe("NotificationsPage mobile hierarchy", () => {
     fireEvent.click(await screen.findByRole("button", { name: label }));
     await waitFor(() => expect(routerPush).toHaveBeenCalledWith(`/trade-room/purchase-stage?action=${action}#${hash}`));
     expect(screen.queryByRole("button", { name: "Confirm USDT received" })).toBeNull();
+  });
+
+  it.each(["Mark as read", "Mark all as read", "Later"])("keeps a saved %s ahead of a delayed unread stream", async (label) => {
+    const item = notification({
+      id: "saved-stream", createdAt: "2026-08-27T10:00:00.000Z", updatedAt: "2026-08-27T10:00:00.000Z",
+      title: "Saved owner alert", category: "application", priority: "high",
+      actionHref: "/dashboard/admin?sellerApplication=application-1",
+    });
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH"
+      ? Promise.resolve({ ok: true, json: async () => label === "Mark all as read"
+        ? { updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [item.id] }
+        : { notification: { ...item, isRead: true, state: label === "Later" ? "archived" : "read", updatedAt: "2026-08-27T12:00:00.000Z" } } })
+      : Promise.resolve(notificationsResponse([item]))));
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByText("Saved owner alert");
+    fireEvent.click(await screen.findByRole("button", { name: label }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show unread notifications: 0" })).toBeTruthy());
+    await act(async () => {
+      eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [], unreadCount: 0 }));
+      eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [item], unreadCount: 1 }));
+    });
+    expect(screen.getByRole("button", { name: "Show unread notifications: 0" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
+    if (label === "Later") expect(screen.queryByText("Saved owner alert")).toBeNull();
+  });
+
+  it("keeps a saved read ahead of a GET started while its PATCH was pending", async () => {
+    const item = notification({ id: "write-get-race", createdAt: "2026-08-27T10:00:00.000Z" });
+    let finishWrite!: (value: unknown) => void;
+    let finishRead!: (value: unknown) => void;
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") return new Promise((resolve) => { finishWrite = resolve; });
+      if (++reads === 1) return Promise.resolve(notificationsResponse([item]));
+      return new Promise((resolve) => { finishRead = resolve; });
+    }));
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(reads).toBe(2);
+    await act(async () => { finishWrite({ ok: true, json: async () => ({ notification: { ...item, updatedAt: "2026-08-27T12:00:00.000Z" } }) }); });
+    await act(async () => { finishRead(notificationsResponse([item])); });
+    expect(screen.getByRole("button", { name: "Show unread notifications: 0" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
+  });
+
+  it("uses a bulk receipt without clearing a new notification arriving during save", async () => {
+    const old = notification({ id: "receipt-old", createdAt: "2026-08-27T10:00:00.000Z" });
+    const fresh = notification({ id: "receipt-new", title: "New event during save", createdAt: "2026-08-27T11:00:00.000Z" });
+    let finish!: (value: unknown) => void;
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH"
+      ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(notificationsResponse([old]))));
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByRole("button", { name: "Mark as read" });
+    fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+    await act(async () => { eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [old, fresh], unreadCount: 2 })); });
+    await act(async () => { finish({ ok: true, json: async () => ({ updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [old.id] }) }); });
+    expect(screen.getByText("New event during save")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show unread notifications: 1" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Mark as read" })).toHaveLength(1);
+  });
+
+  it("does not start a conflicting bulk save while a single read is pending", async () => {
+    const item = notification({ id: "single-pending", createdAt: "2026-08-27T10:00:00.000Z" });
+    let finish!: (value: unknown) => void;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH"
+      ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(notificationsResponse([item])));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
+    const markAll = screen.getByRole("button", { name: "Mark all as read" });
+    expect((markAll as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(markAll);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    await act(async () => { finish({ ok: true }); });
+  });
+
+  it("defaults to a server-filtered unread inbox while keeping All available", async () => {
+    const unread = notification({ id: "default-unread", title: "Unread commission alert", createdAt: "2026-08-20T10:00:00.000Z" });
+    const read = notification({ id: "recent-read", title: "Recent read history", createdAt: "2026-08-27T11:00:00.000Z", isRead: true, state: "read" });
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const query = new URL(String(input), "https://example.test").searchParams;
+      return Promise.resolve(notificationsResponse(query.get("unreadOnly") === "1" ? [unread] : [read, unread]));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByText("Unread commission alert");
+    expect(new URL(String(fetchMock.mock.calls[0][0]), "https://example.test").searchParams.get("unreadOnly")).toBe("1");
+    expect(screen.getByRole("button", { name: "Unread: 1" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Recent read history")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    await screen.findByText("Recent read history");
+    expect(new URL(String(fetchMock.mock.calls.at(-1)?.[0]), "https://example.test").searchParams.has("unreadOnly")).toBe(false);
+    expect(screen.getByText("Unread commission alert")).toBeTruthy();
+  });
+
+  it("removes a saved read from the default inbox and shows it only when All is selected", async () => {
+    const original = notification({
+      id: "read-once", title: "Old commission follow-up", createdAt: "2026-08-20T10:00:00.000Z",
+      reason: "owner_follow_up_v1:commission:commission-1:submission:", priority: "high",
+      actionHref: "/admin/alpha-exchange?section=commissions",
+    });
+    const saved = { ...original, isRead: true, state: "read" as const, updatedAt: "2026-08-27T12:00:00.000Z" };
+    let persisted = false;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        persisted = true;
+        return Promise.resolve({ ok: true, json: async () => ({ notification: saved }) });
+      }
+      const unreadOnly = new URL(String(input), "https://example.test").searchParams.get("unreadOnly") === "1";
+      return Promise.resolve(notificationsResponse(persisted ? unreadOnly ? [] : [saved] : [original]));
+    }));
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
+    await screen.findByText("Nothing here right now");
+    expect(screen.queryByText("Old commission follow-up")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    await screen.findByText("Old commission follow-up");
+    expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Show notifications that need action: 0" })).toBeTruthy();
+  });
+
+  it("keeps unread pagination offsets correct after a loaded item is read", async () => {
+    const first = notification({ id: "offset-first", title: "Read this first", createdAt: "2026-08-27T11:00:00.000Z" });
+    const second = notification({ id: "offset-second", title: "Still unread", createdAt: "2026-08-27T10:00:00.000Z" });
+    const third = notification({ id: "offset-third", title: "Previously unloaded unread", createdAt: "2026-08-27T09:00:00.000Z" });
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") return Promise.resolve({ ok: true, json: async () => ({
+        notification: { ...first, isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" },
+      }) });
+      const params = new URL(String(input), "https://example.test").searchParams;
+      const offset = Number(params.get("offset"));
+      return Promise.resolve({ ok: true, json: async () => offset === 0
+        ? { notifications: [first, second], total: 3, unreadCount: 3 }
+        : { notifications: [third], total: 2, unreadCount: 2 } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByText("Read this first");
+    fireEvent.click(screen.getAllByRole("button", { name: "Mark as read" })[0]);
+    await waitFor(() => expect(screen.queryByText("Read this first")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Load older notifications" }));
+    await screen.findByText("Previously unloaded unread");
+    const lastRead = fetchMock.mock.calls.filter(([, init]) => init?.method !== "PATCH").at(-1);
+    const params = new URL(String(lastRead?.[0]), "https://example.test").searchParams;
+    expect(params.get("offset")).toBe("1");
+    expect(params.get("unreadOnly")).toBe("1");
+    expect(screen.getByText("Still unread")).toBeTruthy();
+  });
+
+  it("does not let a limited stream of read history bury an older unread alert", async () => {
+    const unread = notification({ id: "old-unread", title: "Older unread alert", createdAt: "2026-08-20T10:00:00.000Z" });
+    const recentRead = notification({ id: "new-read", title: "New read history", createdAt: "2026-08-27T11:00:00.000Z", isRead: true, state: "read" });
+    const fetchMock = vi.fn().mockResolvedValue(notificationsResponse([unread]));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByText("Older unread alert");
+    await act(async () => {
+      eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [recentRead], unreadCount: 1 }));
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await screen.findByText("Older unread alert");
+    expect(screen.queryByText("New read history")).toBeNull();
+    expect(new URL(String(fetchMock.mock.calls[1][0]), "https://example.test").searchParams.get("unreadOnly")).toBe("1");
+  });
+
+  it("clears unread pagination when a bulk receipt acknowledges unloaded rows too", async () => {
+    const allIds = Array.from({ length: 100 }, (_, index) => "bulk-total-" + index);
+    const loaded = allIds.slice(0, 40).map((id, index) => notification({
+      id, title: "Bulk unread " + index, createdAt: "2026-08-27T10:00:00.000Z",
+    }));
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => init?.method === "PATCH"
+      ? Promise.resolve({ ok: true, json: async () => ({
+        updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: allIds,
+        visibleNotificationIds: allIds, affectedUnreadCount: 100,
+      }) })
+      : Promise.resolve({ ok: true, json: async () => ({ notifications: loaded, total: 100, unreadCount: 100 }) })));
+    render(<NotificationsPage locale="en" userId="user-1" />);
+    await screen.findByRole("button", { name: "Show unread notifications: 100" });
+    expect(screen.getByRole("button", { name: "Load older notifications" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+    await screen.findByText("Nothing here right now");
+    expect(screen.getByRole("button", { name: "Show unread notifications: 0" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load older notifications" })).toBeNull();
   });
 
 });

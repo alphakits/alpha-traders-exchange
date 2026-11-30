@@ -1,3 +1,4 @@
+import { getDeploymentEnvironment } from "@/lib/deployment-environment";
 import "server-only";
 import { createHash } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
@@ -108,7 +109,7 @@ async function dispatchClaim(claim: ClaimedMarketingEmail, api: ReturnType<typeo
 /** A bounded production-only sweep; no registration list can enter this queue. */
 export async function deliverMentorshipEmailQueue(options: Dependencies = {}) {
   const summary = { attempted: 0, sent: 0, held: 0, retrying: 0, reconciled: 0, reconciliationUnavailable: 0, configurationError: false, disabled: false };
-  if (process.env.VERCEL_ENV !== "production" || !isMentorshipEmailRequestEnabled()) return { ...summary, disabled: true };
+  if (getDeploymentEnvironment() !== "production" || !isMentorshipEmailRequestEnabled()) return { ...summary, disabled: true };
   const key = process.env.RESEND_API_KEY?.trim();
   if (!key) return { ...summary, configurationError: true };
   const deadline = Date.now() + 50_000;

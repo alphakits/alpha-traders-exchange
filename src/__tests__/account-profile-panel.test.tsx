@@ -1,5 +1,5 @@
 import { publicAccountId } from "@/lib/public-account-identity";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanonicalSessionProvider } from "@/components/auth/canonical-session-provider";
 import { AccountProfilePanel } from "@/components/profile/account-profile-panel";
@@ -192,6 +192,68 @@ describe("AccountProfilePanel", () => {
         close() {}
       },
     });
+  });
+
+  it.each(["en", "ar"] as const)("shows account-wide seller totals with an empty visible trade list in %s", async locale => {
+    const profile = makeSellerPayload("silver", 42);
+    profile.stats.lifetimeCompletedVolumeUsdt = 17_500.123456;
+    const user = { ...profile.profile, role: "approved_seller" as const, roles: ["approved_seller" as const], sellerStatus: "approved_seller" as const, sellerApprovalVerified: true,
+      preferredNetworks: [], languages: ["English"], city: "", createdAt: profile.profile.memberSince };
+    stubProfileFetch(vi.fn(async input => Response.json(String(input).includes("/api/auth/profile") ? profile : {
+      user, listings: [], requests: [], notifications: [], activity: [], applications: [],
+      summary: { canCreateListing: true, openListingCount: 0, pendingCommissionCount: 0 },
+      commissionStatus: { status: "clear", pendingCount: 0, amountDue: 0 },
+    })));
+    render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    const label = await screen.findByText(locale === "ar" ? "حجم التداول الكلي" : "Lifetime Volume");
+    await waitFor(() => expect(label.parentElement?.textContent).toContain("17,500.12 USDT"));
+    const overview = screen.getByRole("region", { name: locale === "ar" ? "نظرة عامة للبائع" : "Seller overview" });
+    expect(within(overview).getByText(locale === "ar" ? "42 إجمالي الصفقات" : "42 Completed trades")).toBeTruthy();
+    expect(screen.queryByText(locale === "ar" ? "إجماليات الحساب غير متاحة حالياً." : "Account totals are currently unavailable.")).toBeNull();
+  });
+
+  it("keeps seller totals unavailable through loading and a failed account read", async () => {
+    const profile = makeSellerPayload("silver", 42);
+    const user = { ...profile.profile, role: "approved_seller" as const, roles: ["approved_seller" as const], sellerStatus: "approved_seller" as const, sellerApprovalVerified: true,
+      preferredNetworks: [], languages: ["English"], city: "", createdAt: profile.profile.memberSince };
+    let finishProfile!: (response: Response) => void;
+    const pendingProfile = new Promise<Response>(resolve => { finishProfile = resolve; });
+    stubProfileFetch(vi.fn(async input => String(input).includes("/api/auth/profile") ? pendingProfile : Response.json({
+      user, listings: [], requests: [], notifications: [], activity: [], applications: [],
+      summary: { canCreateListing: true, openListingCount: 0, pendingCommissionCount: 0 },
+      commissionStatus: { status: "clear", pendingCount: 0, amountDue: 0 },
+    })));
+    render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
+    await screen.findAllByText("Loading account totals…");
+    const label = await screen.findByText("Lifetime Volume");
+    expect(label.parentElement?.textContent).toContain("—");
+    expect(label.parentElement?.textContent).not.toContain("0.00 USDT");
+    await act(async () => { finishProfile(Response.json({ error: "unavailable" }, { status: 503 })); });
+    await screen.findAllByText("Account totals are currently unavailable.");
+    expect(label.parentElement?.textContent).toContain("—");
+    expect(label.parentElement?.textContent).not.toContain("0.00 USDT");
+  });
+
+  it.each([true, false])("reports owner public-identity copy according to clipboard success=%s", async succeeds => {
+    const profile = makePayload("owner");
+    const user = { ...profile.profile, role: "owner" as const, roles: ["owner" as const], sellerStatus: "buyer" as const,
+      preferredNetworks: [], languages: ["English"], city: "", createdAt: profile.profile.memberSince };
+    const writeText = succeeds ? vi.fn().mockResolvedValue(undefined) : vi.fn().mockRejectedValue(new Error("clipboard unavailable"));
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      stubProfileFetch(vi.fn(async input => Response.json(String(input).includes("/api/auth/profile") ? profile : {
+        user, listings: [], requests: [], notifications: [], activity: [], applications: [],
+      })));
+      render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Copy public identity" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("Test User"));
+      await screen.findByText(succeeds ? "Public identity copied" : "Could not copy. You can select and copy your public identity.");
+      if (!succeeds) expect(screen.queryByText("Public identity copied")).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   afterEach(() => {
@@ -403,6 +465,27 @@ describe("AccountProfilePanel", () => {
     } finally {
       Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
     }
+  });
+
+  it("keeps suspended seller history available without exposing Add listing", async () => {
+    const payload = makeSellerPayload("diamond", 8);
+    const suspended = { ...payload, profile: { ...payload.profile, sellerStatus: "suspended" }, accountStatuses: ["Suspended"] };
+    stubProfileFetch(vi.fn().mockResolvedValue({ ok: true, json: async () => suspended }));
+    const { container } = render(<AccountProfilePanel locale="en" />);
+    await waitFor(() => expect(screen.getByText("My profile")).toBeTruthy());
+    expect(container.querySelector('[data-private-profile-header][data-account-rank="diamond"]')).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Add listing" })).toBeNull();
+    expect(container.querySelector('a[href="/usdt-exchange#my-listings-section"]')).toBeTruthy();
+  });
+
+  it("colors the private buyer header from completed purchase progress", async () => {
+    const payload = makePayload("buyer");
+    payload.stats.lifetimeCompletedVolumeUsdt = 50_000;
+    stubProfileFetch(vi.fn().mockResolvedValue({ ok: true, json: async () => payload }));
+    const { container } = render(<AccountProfilePanel locale="en" />);
+    await waitFor(() => expect(container.querySelector('[data-private-profile-header][data-account-rank="gold"]')).toBeTruthy());
+    expect(screen.getByText("Your name stays private.")).toBeTruthy();
+    expect(container.querySelector('a[href="/usdt-exchange#create-listing"]')).toBeNull();
   });
 
   it("puts seller tools near the top and keeps the unreleased journal non-navigable", async () => {

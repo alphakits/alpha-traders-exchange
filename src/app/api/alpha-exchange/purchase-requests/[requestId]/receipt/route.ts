@@ -24,7 +24,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ req
     const receipt = room.request.completionReceipt;
     if (!receipt) return NextResponse.json({ error: "Receipt not found." }, { status: 404, headers });
     if (request.nextUrl.searchParams.get("format") !== "html") return NextResponse.json({ receipt }, { headers });
-    const locale = request.nextUrl.searchParams.get("locale") === "ar" ? "ar" : "en";
+    const requestedLocale = request.nextUrl.searchParams.get("locale");
+    const locale = requestedLocale === "ar" || requestedLocale === "he" ? requestedLocale : "en";
     const download = request.nextUrl.searchParams.get("download") === "1";
     return new NextResponse(tradeReceiptDocument(receipt, locale), { headers: {
       ...headers,

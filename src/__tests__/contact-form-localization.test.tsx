@@ -66,7 +66,7 @@ describe("ContactForm localization", () => {
   });
 
   it("sends learning interest explicitly and preserves its category for another enquiry", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true }) });
     vi.stubGlobal("fetch", fetchMock);
     window.sessionStorage.setItem(LEARNING_CAMPAIGN_STORAGE_KEY, JSON.stringify({ id: "wa_m01", at: Date.now() }));
     render(<ContactForm locale="en" topic="learning-with-mark" initialValues={{ name: "Test Learner", email: "learner@example.test", message: "I want to learn the fundamentals." }} />);

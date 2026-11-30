@@ -110,7 +110,7 @@ export function SellerApplicationSection({
         </CardHeader>
         <CardContent className="space-y-4">
           {shouldCondense && !isExpanded ? (compact ? (
-            <Button type="button" className="w-full sm:w-auto" onClick={() => onExpandedChange(true)}>{isAr ? "فتح طلب البائع" : "Open Seller Application"}</Button>
+            <Button variant="exchange" type="button" className="w-full sm:w-auto" onClick={() => onExpandedChange(true)}>{isAr ? "فتح طلب البائع" : "Open Seller Application"}</Button>
           ) : (
             <div className="rounded-2xl border border-white/10 bg-black/20 p-4 text-sm text-[#D1D5DB]">
               <p className="text-xs uppercase tracking-[0.14em] text-[#D4AF37]">{currencyText(prominent ? (isAr ? "بع USDT على Alpha Exchange" : "Sell on Alpha Exchange") : (isAr ? "خيار إضافي" : "Optional Next Step"))}</p>
@@ -119,8 +119,8 @@ export function SellerApplicationSection({
                 ? (isAr ? "قدّم طلب اعتماد البائع ليتمكن حسابك من نشر العروض وبناء مستوى البائع إلى جانب رتبة المشتري." : "Apply for seller approval to publish offers and build your seller level alongside your buyer rank.")
                 : (isAr ? "أبقينا هذه الصفحة مركزة على المشتري. افتح طلب البائع فقط إذا كنت تريد التقديم لبدء البيع أيضًا." : "This page stays focused on the buyer workflow. Open the seller application only if you want to start selling too.")}</p>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button type="button" onClick={() => onExpandedChange(true)}>{isAr ? "فتح طلب البائع" : "Open Seller Application"}</Button>
-                <Button type="button" variant="secondary" onClick={() => document.getElementById("marketplace")?.scrollIntoView({ behavior: "smooth", block: "start" })}>{isAr ? "العودة إلى السوق" : "Back to Marketplace"}</Button>
+                <Button variant="exchange" type="button" onClick={() => onExpandedChange(true)}>{isAr ? "فتح طلب البائع" : "Open Seller Application"}</Button>
+                <Button type="button" variant="exchange-secondary" onClick={() => document.getElementById("marketplace")?.scrollIntoView({ behavior: "smooth", block: "start" })}>{isAr ? "العودة إلى السوق" : "Back to Marketplace"}</Button>
               </div>
             </div>
           )) : isLoading && isApprovedSellerSession ? (
@@ -128,7 +128,7 @@ export function SellerApplicationSection({
           ) : eligibility === "loading" ? (
             <div className="space-y-3" aria-label={isAr ? "جارٍ تحميل حالة الحساب" : "Loading account status"}><div className="h-4 w-44 animate-pulse rounded bg-white/10" /><div className="h-20 w-full animate-pulse rounded-2xl bg-white/10" /></div>
           ) : eligibility === "retry" ? (
-            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-5"><p className="font-semibold text-white">{isAr ? "تعذر تحديث حالة الحساب" : "Unable to refresh account status"}</p><Button type="button" className="mt-4" onClick={() => window.location.reload()}>{isAr ? "إعادة المحاولة" : "Retry"}</Button></div>
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-5"><p className="font-semibold text-white">{isAr ? "تعذر تحديث حالة الحساب" : "Unable to refresh account status"}</p><Button variant="exchange" type="button" className="mt-4" onClick={() => window.location.reload()}>{isAr ? "إعادة المحاولة" : "Retry"}</Button></div>
           ) : eligibility === "approved_seller" ? (
             <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-5">
               <p className="font-semibold text-white">{isAr ? "صلاحية البائع المعتمد مفعّلة" : "Approved Seller Access Is Active"}</p>
@@ -140,7 +140,7 @@ export function SellerApplicationSection({
             </div>
           ) : eligibility === "buyer_setup_required" ? (
             <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-5">
-              <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" /><div><p className="font-semibold text-white">{isAr ? "أكمل إعداد حساب المشتري أولاً" : "Complete Buyer Setup First"}</p><p className="mt-2 text-sm text-[#E5E7EB]">{isAr ? "يجب أن يكون لديك حساب مشترٍ قبل التقديم كبائع. ستتم مراجعة طلبات البائعين يدويًا وقد تُطلب معلومات إضافية للطلب." : "You need a buyer account before applying as a seller. Seller applications are reviewed manually and may require additional application information."}</p><Button type="button" className="mt-4 w-full" onClick={onSetUpBuyer}>{isAr ? "إعداد حساب مشترٍ" : "Set Up Buyer Account"}</Button></div></div>
+              <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" /><div><p className="font-semibold text-white">{isAr ? "أكمل إعداد حساب المشتري أولاً" : "Complete Buyer Setup First"}</p><p className="mt-2 text-sm text-[#E5E7EB]">{isAr ? "يجب أن يكون لديك حساب مشترٍ قبل التقديم كبائع. ستتم مراجعة طلبات البائعين يدويًا وقد تُطلب معلومات إضافية للطلب." : "You need a buyer account before applying as a seller. Seller applications are reviewed manually and may require additional application information."}</p><Button variant="exchange" type="button" className="mt-4 w-full" onClick={onSetUpBuyer}>{isAr ? "إعداد حساب مشترٍ" : "Set Up Buyer Account"}</Button></div></div>
             </div>
           ) : eligibility === "application_pending" ? (
             <div className="space-y-4">
@@ -169,15 +169,15 @@ export function SellerApplicationSection({
                 <p className="pt-1 text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "طرق البيع المدعومة" : "Supported Selling Methods"}</p>
                 <div className="rounded-2xl border border-white/10 bg-black/20 p-3">
                   <p className="mb-3 text-xs text-[#9CA3AF]">{isAr ? "اختر طريقة أو أكثر." : "Select one or more methods."}</p>
-                  <div className="grid gap-4 sm:grid-cols-2">{(["Crypto", "Fiat"] as const).map((group) => <div key={group} className="space-y-2"><p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? (group === "Crypto" ? "عملات رقمية" : "عملات تقليدية") : group}</p><div className="grid gap-2">{SELLER_APPLICATION_METHOD_OPTIONS.filter((method) => method.group === group).map((method) => { const selected = methods.includes(method.id); return <button key={method.id} type="button" onClick={() => onMethodToggle(method.id)} className={`rounded-xl border px-3 py-2.5 text-start text-sm transition ${selected ? "border-[#C9A227]/60 bg-[#C9A227]/10 text-white ring-1 ring-[#C9A227]/30" : "border-white/10 bg-black/25 text-[#D1D5DB] hover:border-[#C9A227]/30 hover:text-white"}`}><div className="flex items-center justify-between gap-2"><span>{currencyText(sellerApplicationMethodLabel(method.id, isAr))}</span><span className="flex items-center gap-1.5">{method.recommended ? <span className="rounded-full border border-[#C9A227]/30 bg-[#C9A227]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF37]">⭐ {isAr ? "موصى به" : "Recommended"}</span> : null}{selected ? <CheckCircle2 className="h-4 w-4 text-[#C9A227]" /> : <span className="h-4 w-4 rounded-full border border-white/20" />}</span></div></button>; })}</div></div>)}</div>
+                  <div className="grid gap-4 sm:grid-cols-2">{(["Crypto", "Fiat"] as const).map((group) => <div key={group} className="space-y-2"><p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? (group === "Crypto" ? "عملات رقمية" : "عملات تقليدية") : group}</p><div className="grid gap-2">{SELLER_APPLICATION_METHOD_OPTIONS.filter((method) => method.group === group).map((method) => { const selected = methods.includes(method.id); return <button key={method.id} type="button" onClick={() => onMethodToggle(method.id)} className={`rounded-xl border px-3 py-2.5 text-start text-sm transition ${selected ? "border-[#A9D8F3]/60 bg-[#A9D8F3]/10 text-white ring-1 ring-[#A9D8F3]/30" : "border-white/10 bg-black/25 text-[#D1D5DB] hover:border-[#A9D8F3]/30 hover:text-white"}`}><div className="flex items-center justify-between gap-2"><span>{currencyText(sellerApplicationMethodLabel(method.id, isAr))}</span><span className="flex items-center gap-1.5">{method.recommended ? <span className="rounded-full border border-[#C9A227]/30 bg-[#C9A227]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF37]">⭐ {isAr ? "موصى به" : "Recommended"}</span> : null}{selected ? <CheckCircle2 className="h-4 w-4 text-[#C9A227]" /> : <span className="h-4 w-4 rounded-full border border-white/20" />}</span></div></button>; })}</div></div>)}</div>
                 </div>
                 <p className="pt-1 text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "التداول الشهري المتوقع" : "Expected Monthly Trading Volume"}</p>
                 <Input className="currency-money" placeholder={isAr ? "مثال: 5,000 USDT شهريًا" : "e.g. 5,000 USDT per month"} value={displayedVolume} onFocus={() => setEditingVolume(true)} onBlur={() => setEditingVolume(false)} onChange={(event) => onFormChange("expectedMonthlyTradingVolume", event.target.value)} />
                 <Textarea placeholder={isAr ? "ملاحظات إضافية (اختياري)" : "Additional notes (optional)"} value={form.additionalNotes} onChange={(event) => onFormChange("additionalNotes", event.target.value)} />
-                <Button type="submit" className="w-full" disabled={!form.firstName || !form.lastName || !form.whatsappNumber || methods.length === 0}>{isAr ? "قدّم طلب الاعتماد" : "Apply for Approval"}</Button>
+                <Button variant="exchange" type="submit" className="w-full" disabled={!form.firstName || !form.lastName || !form.whatsappNumber || methods.length === 0}>{isAr ? "قدّم طلب الاعتماد" : "Apply for Approval"}</Button>
               </form>
               <p className="rounded-xl border border-white/10 bg-black/20 px-4 py-3 text-xs text-[#9CA3AF]">{isAr ? "نراجع كل طلب وقد نطلب معلومات إضافية." : "We review each application and may ask for more information."}</p>
-              {shouldCondense ? <Button type="button" variant="secondary" onClick={() => onExpandedChange(false)}>{isAr ? "إخفاء طلب البائع" : "Hide Seller Application"}</Button> : null}
+              {shouldCondense ? <Button type="button" variant="exchange-secondary" onClick={() => onExpandedChange(false)}>{isAr ? "إخفاء طلب البائع" : "Hide Seller Application"}</Button> : null}
             </>
           )}
         </CardContent>

@@ -38,7 +38,7 @@ describe("seller response form", () => {
   });
   it("shows grouped available stock and the exact inclusive payment preview", () => {
     const input = props(); render(<SellerResponseForm {...input} />);
-    expect(screen.getByRole("option", { name: "10,000 USDT · ₪3.20 per USDT" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "10,000.00 USDT · ₪3.20 per USDT" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Buyer payment preview" }).textContent).toContain("₪16,160.00");
     expect(submitButton().disabled).toBe(false);
     fireEvent.submit(screen.getByRole("form", { name: "Seller response" }));
@@ -93,7 +93,7 @@ describe("seller response form", () => {
     input.listings[0].price = "3.35";
     const view = render(<SellerResponseForm {...input} offerPrice="3.25" />);
     expect(submitButton().disabled).toBe(true);
-    expect(view.container.querySelector('p[id$="-reason"]')?.textContent).toContain("At this price, the total including the buyer fee must be ₪100–₪10,000");
+    expect(view.container.querySelector('p[id$="-reason"]')?.textContent).toContain("At this price, the total including the buyer fee must be ₪100.00–₪10,000.00");
     fireEvent.click(screen.getByRole("button", { name: /Match requested price/ }));
     expect(input.onPriceChange).toHaveBeenCalledWith("3.20");
     view.rerender(<SellerResponseForm {...input} offerPrice="3.20" />);

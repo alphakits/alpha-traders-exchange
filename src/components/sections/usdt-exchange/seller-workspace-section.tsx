@@ -1,6 +1,7 @@
 "use client";
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { sellerFeeResponsibilityNotice, type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
+import { type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { UserPresence } from "@/components/ui/user-presence";
 
@@ -17,7 +18,7 @@ import { brandText, currencyText, moneyText } from "@/components/ui/currency-tex
 import { ActionFeedback } from "@/components/ui/action-feedback";
 import { SellerTradeRequestCard } from "./seller-trade-request-card";
 import { useState, type Dispatch, type FormEvent, type ReactNode, type RefCallback, type SetStateAction } from "react";
-import { AlertTriangle, Building2, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Loader2, LockKeyhole, MessageCircle, PartyPopper, ShieldCheck, Star, TrendingUp, Trophy, Users, Wallet, WalletCards, X } from "lucide-react";
+import { AlertTriangle, Building2, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Loader2, MessageCircle, PartyPopper, ShieldCheck, Star, TrendingUp, Trophy, Users, Wallet, WalletCards, X } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -98,8 +99,8 @@ export type ListingCreateForm = {
 type SellerOverviewStats = {
   activeListings: number;
   pendingRequests: number;
-  completedTrades: number;
-  totalUsdtSold: number;
+  completedTrades: number | null;
+  totalUsdtSold: number | null;
   estimatedEarnings: number;
   averageResponseTime: string;
   rating: ReturnType<typeof sellerRatingDisplay>;
@@ -125,6 +126,7 @@ export type SellerWorkspaceSectionProps = {
   commissionPayMessage: string | null;
   commissionPayMessageFeedbackKey?: number;
   commissionPayOpen: boolean;
+  commissionCheckoutOpen?: boolean;
   commissionPayableAmountDue: number;
   commissionPayerType: "personal" | "exchange" | null;
   commissionQrDataUrl: string | null;
@@ -135,7 +137,7 @@ export type SellerWorkspaceSectionProps = {
   deferredSellerPanelsReady: boolean;
   evidenceUploading: Record<string, boolean>;
   groupedActivityHistory: Array<{ dayKey: string; label: string; items: AlphaExchangeActivityLogEntry[] }>;
-  onCommissionSettled?: () => void;
+  onCommissionSettled?: () => void | Promise<void>;
   handleCommissionPayNow: () => Promise<void>;
   handleOpenTradeRoom: (requestId: string) => void;
   handlePrefetchTradeRoom: (requestId: string) => void;
@@ -147,6 +149,7 @@ export type SellerWorkspaceSectionProps = {
   isMobileViewport: boolean;
   isWorkspaceWidgetsLoading: boolean;
   desktopNavigation?: boolean;
+  showWelcomeHero?: boolean;
   purchaseRequestsState?: "loading" | "ready" | "error";
   onRetryPurchaseRequests?: () => void;
   listingActionKey: string | null;
@@ -297,6 +300,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
     commissionPayMessage,
     commissionPayMessageFeedbackKey,
     commissionPayOpen,
+    commissionCheckoutOpen = false,
     commissionPayableAmountDue,
     commissionPayerType,
     commissionQrDataUrl,
@@ -348,7 +352,6 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
     openCommissionPayment,
     openMarketplaceCompliancePayment,
     renderNotificationCenterCard,
-    reviewPayableCommissions,
     scrollToMyListingsSection,
     selectedCommissionWallet,
     selectedCommissionWalletAvailable,
@@ -404,6 +407,10 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
     || (commissionWorkspaceAction.kind === "pay-one" ? commissionWorkspaceAction.commissionId.trim() : "");
   const selectedCommissionPayment = (sellerCommissionStatus?.payableRecords as PayableCommissionWithVerification[] | undefined)
     ?.find((record) => record.commissionId.trim() === selectedCommissionId);
+  const showPreviousPaymentInstructions = !sellerCommissionStatus?.legacyPaymentInstructionsRetired && (selectedCommissionPayment
+    ? !selectedCommissionPayment.onchainCheckoutRequired
+    : Boolean(sellerCommissionStatus?.commissionId && sellerCommissionStatus.commissionId === selectedCommissionId
+      && !sellerCommissionStatus.onchainCheckoutRequired));
   const selectedCommissionIsCarried = (selectedCommissionPayment?.source ?? sellerCommissionStatus?.source) === "tolerance_carry_forward";
   const selectedCommissionIsAdminIssued = (selectedCommissionPayment?.source ?? sellerCommissionStatus?.source) === "admin_manual";
   const selectedCommissionIssueReason = selectedCommissionIsCarried
@@ -421,6 +428,22 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
   const welcomeRole = sessionUser ? accountRoleIdentity(sessionUser) : "guest";
   const privateAccountName = sessionUser?.fullName?.trim() || (isAr ? "المتداول" : "Trader");
   const isSuspendedSeller = sessionUser?.sellerStatus === "suspended";
+  const completedTradesText = sellerOverviewStats.completedTrades?.toLocaleString("en-IL") ?? "—";
+  const lifetimeVolumeText = sellerOverviewStats.totalUsdtSold == null
+    ? "—"
+    : `${sellerOverviewStats.totalUsdtSold.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`;
+  const accountTotalsStatusText = props.sellerRankError
+    ? (props.sellerRankSummary
+      ? (isAr ? "هذه آخر إجماليات معروفة. تعذر تحديثها الآن." : "Showing last known account totals. The update is unavailable.")
+      : (isAr ? "إجماليات الحساب غير متاحة حالياً." : "Account totals are currently unavailable."))
+    : !props.sellerRankSummary
+      ? (sessionUser?.sellerStatus === "approved_seller"
+        ? (isAr ? "جارٍ تحميل إجماليات الحساب..." : "Loading account totals…")
+        : (isAr ? "إجماليات الحساب غير متاحة حالياً." : "Account totals are currently unavailable."))
+      : null;
+  const accountTotalsNotice = accountTotalsStatusText
+    ? <p className="text-xs leading-5 text-[#9CA3AF]">{accountTotalsStatusText}</p>
+    : null;
   const [commissionAmountCopied, setCommissionAmountCopied] = useState(false);
 
   const amountStepReady = listingCreateAmount > 0 && listingCreatePrice > 0
@@ -448,6 +471,22 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
   return (
 <div className="mt-6 flex flex-col gap-5 xl:gap-6">
           {/* Seller Dashboard Hero */}
+          {props.showWelcomeHero === false ? (
+            <section aria-label={isAr ? "نظرة عامة للبائع" : "Seller overview"}>
+              <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 text-xs text-sky-200"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />{sellerOverviewStats.score.label} {sellerOverviewStats.score.value}</span>
+              </div>
+            <div className="mt-4 rounded-2xl border border-white/10 bg-black/25 p-4 text-xs text-[#D1D5DB]">
+              <p className="text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "سوق اليوم" : "Today’s Market"}</p>
+              <p className="mt-1 text-base font-semibold text-white">{currencyText("USDT / ILS")} {currencyText(marketPricePerUsdt > 0 ? `₪${marketPricePerUsdt.toFixed(5)}` : "—")}</p>
+              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+                <p>{sellerOverviewStats.activeListings} {isAr ? "عروض نشطة" : "Active listings"}</p>
+                <p>{sellerOverviewStats.pendingRequests} {isAr ? "طلبات شراء" : "Purchase requests"}</p>
+                <p>{completedTradesText} {isAr ? "إجمالي الصفقات" : "Completed trades"}</p>
+              </div>
+            </div>
+            </section>
+          ) : (
           <AccountWelcome
             role={welcomeRole}
             locale={isAr ? "ar" : "en"}
@@ -470,11 +509,13 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
               <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
                 <p>{sellerOverviewStats.activeListings} {isAr ? "عروض نشطة" : "Active listings"}</p>
                 <p>{sellerOverviewStats.pendingRequests} {isAr ? "طلبات شراء" : "Purchase requests"}</p>
-                <p>{sellerOverviewStats.reputation?.completedTrades ?? 0} {isAr ? "إجمالي الصفقات" : "Completed trades"}</p>
+                <p>{completedTradesText} {isAr ? "إجمالي الصفقات" : "Completed trades"}</p>
               </div>
             </div>
           </AccountWelcome>
+          )}
 
+          {accountTotalsNotice}
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {isWorkspaceWidgetsLoading
               ? Array.from({ length: 6 }).map((_, index) => (
@@ -493,7 +534,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
               { label: isAr ? "مستوى البائع" : "Seller Level", value: sellerLevelLabel(props.sellerRankSummary?.sellerLevel ?? sellerOverviewStats.reputation?.level, isAr), icon: Trophy },
               { label: sellerOverviewStats.score.label, value: sellerOverviewStats.score.value, icon: ShieldCheck },
               { label: sellerOverviewStats.rating.label, value: sellerOverviewStats.rating.value, icon: Star },
-              { label: isAr ? "حجم التداول الكلي" : "Lifetime Volume", value: `${sellerOverviewStats.totalUsdtSold.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`, icon: WalletCards },
+              { label: isAr ? "حجم التداول الكلي" : "Lifetime Volume", value: lifetimeVolumeText, icon: WalletCards },
               { label: isAr ? "متوسط وقت الاستجابة" : "Average Response Time", value: sellerOverviewStats.averageResponseTime, icon: Clock3 },
               { label: isAr ? "مشاهدات الملف" : "Profile Views", value: isAr ? "غير متوفر" : "Not available", icon: Users },
             ].map((stat) => (
@@ -509,128 +550,48 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             )) : null}
           </div>
 
-          <Card id="commission-status" tabIndex={-1} className={`commission-surface order-15 scroll-mt-24 border-white/10 bg-[#0B0B0B]/90 ${sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? "border-red-600/60" : ""}`}>
-            <CardHeader>
-              <CardTitle className="commission-notice inline-flex items-center gap-2">
-                <LockKeyhole className="h-4 w-4 text-[#C9A227]" />
-                {isAr ? "حالة العمولة" : "Commission Status"}
-              </CardTitle>
-              <CardDescription className="commission-notice">
-                {brandText(sellerCommissionStatus?.status === "clear"
-                  ? (isAr ? "تستحق عمولة الصفقة بعد إكمالها. لا يلزمك دفع أي عمولة حالياً." : "Trade commission becomes payable after completion. No commission payment is required now.")
-                  : (isAr ? "سدّد العمولة المستحقة لقبول صفقات جديدة أو الشراء أو إنشاء عروض. يمكنك إكمال صفقاتك الحالية." : "Settle unpaid commission to accept new trades, buy, or create listings. You can still finish existing trades."))}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
+          <Card id="commission-status" tabIndex={-1} hidden={commissionPayOpen || commissionCheckoutOpen} className={cn("order-15 scroll-mt-48 border-white/10 bg-[#0B0B0B]/90", (commissionPayOpen || commissionCheckoutOpen) && "hidden")}>
+            <CardContent className="space-y-3 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="flex items-center gap-2 text-base font-semibold text-white"><span aria-hidden="true">💳</span>{sellerCommissionStatus?.status === "overdue" ? (isAr ? "العمولة متأخرة" : "Commission Overdue") : sellerCommissionStatus?.status === "pending" ? (isAr ? "عمولة مستحقة" : "Commission Due") : (isAr ? "العمولة" : "Commission")}</h3>
+                  <p className="mt-1 text-xs leading-5 text-[#D1D5DB]">{sellerCommissionStatus?.status === "clear"
+                    ? (isAr ? "لا توجد عمولة مستحقة حالياً. لا يلزمك دفع أي عمولة حالياً." : "No commission due. No commission payment is required now.")
+                    : (isAr ? "اختر الشبكة وتابع الدفع من مكان واحد." : "Choose your network and follow payment in one place.")}</p>
+                </div>
+                {sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? <p className="shrink-0 text-lg font-bold text-emerald-300">{moneyText(formatUsdt(commissionTotalAmountDue))}</p> : null}
+                {sellerCommissionStatus?.status === "clear" ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300" aria-hidden="true" /> : null}
+              </div>
               {sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? (
-                <div className="rounded-2xl border border-red-600/60 bg-red-950/60 p-4 text-sm text-red-100">
-                  <div className="flex items-start gap-3">
-                    <AttentionSiren className="mt-0.5 text-xl" />
-                    <div className="flex-1 space-y-2">
-                      <p className="commission-notice font-semibold text-base">{sellerCommissionStatus.status === "overdue" ? (isAr ? "العمولة متأخرة" : "Commission Overdue") : (isAr ? "عمولة مستحقة" : "Commission Due")}</p>
-                      {selectedCommissionIsAdminIssued || selectedCommissionIsCarried ? (
-                        <div className="rounded-xl border border-amber-300/25 bg-amber-300/10 px-3 py-2 text-xs text-amber-100">
-                          <p className="commission-notice font-semibold">{selectedCommissionIsCarried ? (isAr ? "رصيد عمولة مرحّل" : "Carried commission balance") : (isAr ? "عمولة صادرة عن الإدارة" : "Admin-issued commission")}</p>
-                          {selectedCommissionIssueReason ? <p className="mt-1 whitespace-pre-wrap break-words">{currencyText(selectedCommissionIssueReason)}</p> : null}
-                        </div>
-                      ) : null}
-                      <div className="space-y-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-red-300">{currencyText(isAr ? "المبلغ المستحق" : "Amount outstanding")}</span>
-                          <span className="font-bold text-white text-sm">{moneyText(formatUsdt(commissionTotalAmountDue))}</span>
-                        </div>
-                        {sellerCommissionStatus.relatedTradeDisplayNumber ? (
-                          <div className="flex justify-between">
-                            <span className="text-red-300">{isAr ? "مرجع الصفقة" : "Trade reference"}</span>
-                            <span className="font-medium text-white">{isAr ? "الصفقة" : "Trade"} #{sellerCommissionStatus.relatedTradeDisplayNumber}</span>
-                          </div>
-                        ) : null}
-                        {sellerCommissionStatus.dueAt ? (
-                          <div className="flex justify-between">
-                            <span className="text-red-300">{isAr ? "تاريخ الاستحقاق" : "Due date"}</span>
-                            <span className="font-medium text-white">{new Date(sellerCommissionStatus.dueAt).toLocaleDateString(isAr ? "ar-IL" : "en-IL")}</span>
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : sellerCommissionStatus?.status === "clear" ? (
-                <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/30 p-4 text-sm text-emerald-100">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    <span className="commission-notice font-medium">{isAr ? "لا توجد عمولة مستحقة حالياً." : "No commission due."}</span>
-                  </div>
-                </div>
-              ) : (
-                <div role="status" className="rounded-2xl border border-white/15 bg-white/[0.03] p-4 text-sm text-[#D1D5DB]">
-                  <div className="flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#C9A227]" />
-                    <span className="commission-notice font-medium">{isAr ? "جارٍ التحقق من حالة العمولة..." : "Checking commission status..."}</span>
-                  </div>
-                </div>
-              )}
-              <HelpDetails title={isAr ? "العمولات وحدود التداول" : "Fees and trade limits"}>
-                <p className="commission-notice">{currencyText(sellerFeeResponsibilityNotice(locale))}</p>
-                <p>{isAr ? "حتى 3 صفقات نشطة. تبقى عروضك ظاهرة وتستقبل الطلبات." : "Up to 3 active trades. Your listings stay visible and can receive requests."}</p>
-                <Link href="/safety-trust" locale={locale} className="underline underline-offset-2">{isAr ? "سياسة العمولة كاملة" : "Full fee policy"}</Link>
-              </HelpDetails>
-              {selectedCommissionPayment?.feePolicyVersion === "buyer_seller_1pct_v1" ? (
-                <div className="commission-notice commission-notice-panel space-y-2 rounded-xl border p-3 text-sm">
-                  <p className="commission-notice">{isAr ? "عمولتك كبائع (1%)" : "Your seller fee (1%)"}: <span className="text-emerald-300">{formatUsdt(selectedCommissionPayment.sellerFeeAmount ?? 0)}</span></p>
-                  <p>{isAr ? "حصة المشتري المستحقة لألفا (1%)" : "Buyer share payable to Alpha (1%)"}: <span className="text-emerald-300">{formatUsdt(selectedCommissionPayment.buyerFeeCollectedAmount ?? 0)}</span></p>
-                  <p className="commission-notice">{currencyText(sellerFeeResponsibilityNotice(isAr ? "ar" : "en"))}</p>
-                </div>
-              ) : null}
-              {commissionWorkspaceAction.kind === "pay-one" ? (
-                <Button
-                  type="button"
-                  onClick={() => openCommissionPayment(commissionWorkspaceAction.commissionId)}
-                  className="h-10 px-4 bg-red-600 hover:bg-red-700 text-white border-red-600"
-                >
-                  <span aria-hidden="true">🚨</span>{isAr ? "ادفع الآن" : "Pay Now"}
+                <Button type="button" variant="exchange" onClick={props.reviewPayableCommissions} className="min-h-12 w-full gap-2 rounded-xl" data-testid="commission-checkout-action">
+                  <WalletCards className="h-4 w-4" aria-hidden="true" />{isAr ? "دفع العمولة" : "Pay commission"}
                 </Button>
+              ) : sellerCommissionStatus?.status !== "clear" ? (
+                <p role="status" className="flex items-center gap-2 text-sm text-[#D1D5DB]"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />{isAr ? "جارٍ التحقق من حالة العمولة..." : "Checking commission status..."}</p>
               ) : null}
-              {commissionWorkspaceAction.kind === "review-unpaid" ? (
-                <div className="space-y-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3">
-                  <p className="commission-notice text-sm font-medium text-amber-100">{isAr ? "اختر عمولة غير مدفوعة لتسديدها." : "Choose one unpaid commission to pay."}</p>
-                  <div className="grid gap-2">
-                    {(sellerCommissionStatus?.payableRecords ?? []).map((record) => (
-                      <Button
-                        key={record.commissionId}
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="h-auto min-h-10 justify-between px-3 text-start"
-                        onClick={() => openCommissionPayment(record.commissionId)}
-                      >
-                        <span className="commission-notice">
-                          {currencyText(record.relatedTradeDisplayNumber
-                            ? `${isAr ? "الصفقة" : "Trade"} #${record.relatedTradeDisplayNumber}`
-                            : record.source === "tolerance_carry_forward" ? (isAr ? "رصيد عمولة مرحّل" : "Carried commission balance")
-                            : record.source === "admin_manual"
-                              ? (isAr ? "عمولة صادرة عن الإدارة" : "Admin-issued commission")
-                              : (isAr ? "سجل العمولة" : "Commission record"))}
-                        </span>
-                        <span className="text-[#FDE68A]">{moneyText(formatExactCommissionUsdt(record.paymentAmountDue ?? record.amountDue))}</span>
-                      </Button>
-                    ))}
-                  </div>
-                </div>
+              {(selectedCommissionIsAdminIssued || selectedCommissionIsCarried) && selectedCommissionIssueReason ? (
+                <HelpDetails title={isAr ? "تفاصيل الرصيد" : "Balance details"}>
+                  <p>{selectedCommissionIsCarried ? (isAr ? "رصيد عمولة مرحّل" : "Carried commission balance") : (isAr ? "عمولة صادرة عن الإدارة" : "Admin-issued commission")}</p>
+                  <p className="whitespace-pre-wrap break-words">{currencyText(selectedCommissionIssueReason)}</p>
+                </HelpDetails>
               ) : null}
-              {sellerCommissionStatus?.selectionError ? (
-                <p className="commission-notice rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-100">
-                  {currencyText(isAr && !containsArabicText(sellerCommissionStatus.selectionError) ? "تعذّر تحديد العمولة. اختر سجلاً غير مدفوع وحاول مرة أخرى." : sellerCommissionStatus.selectionError)}
-                </p>
-              ) : null}
+              {sellerCommissionStatus?.selectionError ? <p role="alert" className="text-xs text-amber-200">{currencyText(isAr && !containsArabicText(sellerCommissionStatus.selectionError) ? "تعذّر تحديد العمولة. أعد فتح الدفع وحاول مرة أخرى." : sellerCommissionStatus.selectionError)}</p> : null}
             </CardContent>
           </Card>
-          {commissionPayOpen ? (
-            <section id="commission-payment" tabIndex={-1} className="commission-surface order-16 scroll-mt-24">
+          {commissionPayOpen || commissionCheckoutOpen ? (
+            <section id="commission-payment" tabIndex={-1} className="order-16 scroll-mt-48">
               <CommissionCheckoutPanel isAr={isAr} embedded onSettled={onCommissionSettled} />
-              <details className="mt-4 rounded-2xl border border-white/15 p-4">
+              {commissionPayOpen && showPreviousPaymentInstructions ? <details data-testid="commission-previous-payment-instructions" className="mt-4 rounded-2xl border border-white/15 p-4">
                 <summary className="cursor-pointer text-sm text-amber-200">{isAr ? "أرسلت دفعة بالفعل؟ متابعة تعليمات الدفع السابقة" : "Already sent a payment? Check previous payment instructions"}</summary>
                 <p className="my-3 text-sm text-amber-200">{isAr ? "هذه التعليمات للدفعات السابقة فقط. لا ترسل دفعة جديدة من هنا؛ استخدم الدفع التلقائي أعلاه." : "These instructions are for earlier payments only. For a new payment, use automatic checkout above."}</p>
+                {(sellerCommissionStatus?.payableRecords?.length ?? 0) > 1 ? <div className="mb-4 space-y-2">
+                  <label htmlFor="previous-commission-record" className="block text-sm text-[#D1D5DB]">{isAr ? "سجل الدفعة السابقة" : "Earlier payment record"}</label>
+                  <select id="previous-commission-record" value={selectedCommissionId} onChange={event => openCommissionPayment(event.target.value)} className="min-h-11 w-full rounded-xl border border-white/15 bg-[#111] px-3 text-sm">
+                    {(sellerCommissionStatus?.payableRecords ?? []).map(record => <option key={record.commissionId} value={record.commissionId} title={formatExactCommissionUsdt(record.paymentAmountDue ?? record.amountDue)}>
+                      {record.relatedTradeDisplayNumber ? (isAr ? "الصفقة #" : "Trade #") + record.relatedTradeDisplayNumber : record.source === "tolerance_carry_forward" ? (isAr ? "رصيد عمولة مرحّل" : "Carried commission balance") : record.source === "admin_manual" ? (isAr ? "عمولة صادرة عن الإدارة" : "Admin-issued commission") : (isAr ? "سجل العمولة" : "Commission record")} · {formatExactCommissionUsdt(record.paymentAmountDue ?? record.amountDue)}
+                    </option>)}
+                  </select>
+                </div> : null}
             <Card className="border-[#C9A227]/30 bg-[#0B0B0B]/98">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
@@ -652,13 +613,15 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                 <div className="flex items-center gap-3 rounded-xl border border-[#C9A227]/20 bg-[#C9A227]/5 px-4 py-3 mt-1">
                   <div className="flex-1">
                     <p className="commission-notice text-xs text-[#9CA3AF]">{isAr ? "يجب أن تستلم المنصة" : "Platform must receive"}</p>
-                    <p className="select-all text-2xl font-bold text-white">{moneyText(formatExactCommissionUsdt(commissionPayableAmountDue))}</p>
+                    <p data-testid="commission-exact-payment-amount" title={formatExactCommissionUsdt(commissionPayableAmountDue)} className="select-all text-2xl font-bold text-white">{/[1-9]/.test(commissionPayableAmountDue.toFixed(6).split(".")[1]?.slice(2) ?? "") ? "≈ " : ""}{moneyText(formatExactCommissionUsdt(commissionPayableAmountDue))}</p>
+                    <p className="mt-1 break-all text-xs text-[#D1D5DB]">{isAr ? "مبلغ الاستلام الدقيق" : "Exact receive amount"}: <bdi data-testid="commission-exact-payment-detail" dir="ltr" className="select-all font-medium text-emerald-200">{formatExactCommissionUsdt(commissionPayableAmountDue)}</bdi></p>
                   </div>
                   <Button
                     type="button"
                     size="sm"
-                    variant="secondary"
+                    variant="exchange-secondary"
                     aria-label={isAr ? "نسخ مبلغ العمولة الدقيق" : "Copy exact commission amount"}
+                    title={formatExactCommissionUsdt(commissionPayableAmountDue)}
                     className="h-9 shrink-0 px-3"
                     onClick={() => void copyExactCommissionAmount()}
                   >
@@ -685,8 +648,8 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       ? "هذه دفعة قديمة تم إرسالها بالفعل. لا ترسل المبلغ مرة أخرى؛ سيستمر التحقق من معرّف المعاملة الأصلي تلقائياً."
                       : "This pre-upgrade payment was already submitted. Do not send the amount again; automatic verification will continue for the original TxID.")
                     : (isAr
-                      ? "هذا المبلغ يحتوي على لاحقة تحقق فريدة. أرسله كاملاً كما هو من 6 خانات عشرية ولا تقرّبه."
-                      : "This amount includes a unique verification suffix. Send all 6 decimal places exactly as shown—do not round it."))}
+                      ? "هذا المبلغ يحتوي على لاحقة تحقق فريدة. استخدم زر نسخ المبلغ للاحتفاظ بكل الخانات العشرية الست، والصقه دون تقريبه."
+                      : "This amount includes a unique verification suffix. Use Copy amount to preserve all 6 decimal places, then paste it without rounding."))}
                 </p>
               </CardHeader>
               <CardContent className="space-y-5">
@@ -778,10 +741,10 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                               type="button"
                               disabled={!networkAvailable}
                               onClick={() => setCommissionNetwork(net.id)}
-                              className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-start transition-all ${networkAvailable ? (selected ? "border-[#C9A227] bg-[#C9A227]/10 text-white" : "border-white/12 bg-black/20 text-[#9CA3AF] hover:border-white/25 hover:text-white") : "cursor-not-allowed border-red-500/30 bg-red-950/20 text-red-200 opacity-75"}`}
+                              className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-start transition-all ${networkAvailable ? (selected ? "border-[#A9D8F3] bg-[#A9D8F3]/10 text-white" : "border-white/12 bg-black/20 text-[#9CA3AF] hover:border-white/25 hover:text-white") : "cursor-not-allowed border-red-500/30 bg-red-950/20 text-red-200 opacity-75"}`}
                             >
-                              <div className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${selected ? "border-[#C9A227]" : "border-white/30"}`}>
-                                {selected ? <div className="h-2 w-2 rounded-full bg-[#C9A227]" /> : null}
+                              <div className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${selected ? "border-[#A9D8F3]" : "border-white/30"}`}>
+                                {selected ? <div className="h-2 w-2 rounded-full bg-[#A9D8F3]" /> : null}
                               </div>
                               <div className="flex-1 min-w-0">
                                 <span className="text-sm font-medium">{currencyText(net.label)}</span>
@@ -805,7 +768,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                             {currencyText(selectedCommissionWallet)}
                           </code>
                           <Button
-                            type="button" size="sm" variant="secondary"
+                            type="button" size="sm" variant="exchange-secondary"
                             className="shrink-0 h-8 w-8 p-0"
                             onClick={() => { void navigator.clipboard.writeText(selectedCommissionWallet); setCommissionCopied(true); window.setTimeout(() => setCommissionCopied(false), 2000); }}
                           >
@@ -844,7 +807,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       <button
                         type="button"
                         onClick={() => { setCommissionPayerType("personal"); setCommissionAdvancedOpen(true); }}
-                        className="group flex w-full items-start gap-4 rounded-2xl border border-white/12 bg-white/[0.03] px-4 py-4 text-start transition-all hover:border-[#C9A227]/50 hover:bg-[#C9A227]/5"
+                        className="group flex w-full items-start gap-4 rounded-2xl border border-white/12 bg-white/[0.03] px-4 py-4 text-start transition-all hover:border-[#A9D8F3]/50 hover:bg-[#A9D8F3]/5"
                       >
                         <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-950/40 group-hover:border-emerald-400/60">
                           <Wallet className="h-5 w-5 text-emerald-400" />
@@ -854,13 +817,13 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                           <p className="text-xs text-[#6B7280] mt-0.5">TronLink · Trust Wallet · SafePal · Ledger</p>
                           <p className="commission-notice text-xs text-[#9CA3AF] mt-2 leading-relaxed">{currencyText(isAr ? "أرسل المبلغ الدقيق من محفظتك. نتحقق من الاستلام ونحدّث العمولة تلقائيًا." : "Send the exact amount from your wallet. We verify receipt and update your commission automatically.")}</p>
                         </div>
-                        <ChevronRight className="mt-3 h-4 w-4 shrink-0 text-[#6B7280] group-hover:text-[#C9A227]" />
+                        <ChevronRight className="mt-3 h-4 w-4 shrink-0 text-[#6B7280] group-hover:text-[#A9D8F3]" />
                       </button>
                       {/* Exchange / Broker */}
                       <button
                         type="button"
                         onClick={() => { setCommissionPayerType("exchange"); setCommissionAdvancedOpen(false); }}
-                        className="group flex w-full items-start gap-4 rounded-2xl border border-white/12 bg-white/[0.03] px-4 py-4 text-start transition-all hover:border-[#C9A227]/50 hover:bg-[#C9A227]/5"
+                        className="group flex w-full items-start gap-4 rounded-2xl border border-white/12 bg-white/[0.03] px-4 py-4 text-start transition-all hover:border-[#A9D8F3]/50 hover:bg-[#A9D8F3]/5"
                       >
                         <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-950/40 group-hover:border-blue-400/60">
                           <Building2 className="h-5 w-5 text-blue-400" />
@@ -870,7 +833,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                           <p className="text-xs text-[#6B7280] mt-0.5">Binance · Bybit · OKX · Coinbase · Kraken · Bitget · MEXC</p>
                           <p className="text-xs text-[#9CA3AF] mt-2 leading-relaxed">{isAr ? "تُفحص دفعتك تلقائيًا بعد السحب. استخدم معرّف المعاملة فقط إذا تأخر اكتشافها." : "Your withdrawal is checked automatically. Use the TxID only if detection is delayed."}</p>
                         </div>
-                        <ChevronRight className="mt-3 h-4 w-4 shrink-0 text-[#6B7280] group-hover:text-[#C9A227]" />
+                        <ChevronRight className="mt-3 h-4 w-4 shrink-0 text-[#6B7280] group-hover:text-[#A9D8F3]" />
                       </button>
                     </div>
                     <Button type="button" variant="ghost" className="w-full text-[#6B7280] hover:text-white text-xs" onClick={() => setCommissionPayOpen(false)}>
@@ -904,7 +867,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                             isAr ? `اختر شبكة ${COMMISSION_NETWORKS.find((n) => n.id === commissionNetwork)?.sublabel ?? commissionNetwork}.` : `Select the ${COMMISSION_NETWORKS.find((n) => n.id === commissionNetwork)?.sublabel ?? commissionNetwork} network.`,
                             isAr ? "اختر USDT كعملة الإرسال." : "Select USDT as the token.",
                             isAr ? "الصق عنوان عمولة Alpha Traders الظاهر أعلاه." : "Paste the Alpha Traders commission address above.",
-                            isAr ? `أدخل المبلغ الدقيق: ${formatExactCommissionUsdt(commissionPayableAmountDue)}.` : `Enter the exact amount: ${formatExactCommissionUsdt(commissionPayableAmountDue)}.`,
+                            isAr ? "استخدم مبلغ الدفع الدقيق الذي نسخته." : "Use the copied exact payment amount.",
                             isAr ? "أكد الإرسال وانتظر تأكيد المعاملة." : "Confirm and send. Wait for the transaction to be confirmed.",
                           ].map((step, i) => (
                             <li key={i} className="flex items-start gap-2.5 text-xs text-[#D1D5DB]">
@@ -929,7 +892,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                           {[
                             isAr ? `انتقل إلى صفحة السحب أو الإرسال في المنصة واختر USDT على شبكة ${COMMISSION_NETWORKS.find((n) => n.id === commissionNetwork)?.sublabel ?? commissionNetwork}.` : `Go to your exchange's Withdraw or Send page and select USDT on ${COMMISSION_NETWORKS.find((n) => n.id === commissionNetwork)?.sublabel ?? commissionNetwork}.`,
                             isAr ? "الصق عنوان عمولة Alpha Traders كمستلم." : "Paste the Alpha Traders commission address as the recipient.",
-                            isAr ? `اضبط مبلغ الاستلام على ${formatExactCommissionUsdt(commissionPayableAmountDue)}. أضف الرسوم فقط إذا كانت تُخصم من التحويل.` : `Set the receive amount to ${formatExactCommissionUsdt(commissionPayableAmountDue)}. Add the fee only if it is deducted from the transfer.`,
+                            isAr ? "اضبط مبلغ الاستلام على مبلغ الدفع المنسوخ. أضف الرسوم فقط إذا كانت تُخصم من التحويل." : "Set the receive amount to the copied payment amount. Add the fee only if it is deducted from the transfer.",
                             isAr ? "أكد السحب وانتظر تأكيد شبكة البلوك تشين." : "Confirm the withdrawal and wait for blockchain confirmation.",
                             isAr ? "تُفحص الدفعات كل دقيقة، وتُحدّث حالة العمولة تلقائيًا بعد التحقق." : "Payments are checked every minute. Your commission updates automatically after verification.",
                             isAr ? "إذا تأخر اكتشاف الدفعة، انسخ معرّف المعاملة من سجل السحب والصقه أدناه للتحقق. لا تدفع مرة أخرى." : "If detection is delayed, copy the TxID from withdrawal history and verify it below. Do not pay again.",
@@ -1065,15 +1028,15 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
 
                     {/* ── Actions ── */}
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <Button
+                      <Button variant="exchange"
                         type="button"
                         disabled={commissionPayBusy || !commissionTxSignature.trim() || !selectedCommissionWalletAvailable}
                         onClick={() => void handleCommissionPayNow()}
-                        className="bg-[#C9A227] hover:bg-[#B8911F] text-black font-semibold border-[#C9A227]"
+                        className="font-semibold"
                       >
                         {commissionPayBusy ? <><Loader2 className="me-2 h-3.5 w-3.5 animate-spin" />{isAr ? "جارٍ التحقق…" : "Verifying…"}</> : (isAr ? "التحقق من الدفع" : "Verify Payment")}
                       </Button>
-                      <Button type="button" variant="secondary" onClick={() => setCommissionPayOpen(false)}>
+                      <Button type="button" variant="exchange-secondary" onClick={() => setCommissionPayOpen(false)}>
                         {isAr ? "إلغاء" : "Cancel"}
                       </Button>
                     </div>
@@ -1082,7 +1045,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
 
               </CardContent>
             </Card>
-              </details>
+              </details> : null}
             </section>
           ) : null}
 
@@ -1096,14 +1059,14 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
               {listingCreationBlocked && listingCreateResult?.tone !== "success" ? (
                 <div className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-100">
-                  <p className={listingBlockedByCommission ? "commission-notice font-semibold" : "font-semibold"}>{listingBlockedByCommission ? (isAr ? "ادفع العمولة أولاً" : "Pay commission first") : listingBlockedByActiveLimit ? (isAr ? "وصلت إلى الحد الأقصى للعروض المفتوحة" : "Open listing limit reached") : (isAr ? "إنشاء العروض متوقف حالياً" : "Listing creation is currently blocked")}</p>
+                  <p className={listingBlockedByCommission ? "commission-notice font-semibold" : "font-semibold"}>{listingBlockedByCommission ? (isAr ? "🔒 العرض جاهز بعد تسوية العمولة" : "🔒 Listing unlocks after payment") : listingBlockedByActiveLimit ? (isAr ? "وصلت إلى الحد الأقصى للعروض المفتوحة" : "Open listing limit reached") : (isAr ? "إنشاء العروض متوقف حالياً" : "Listing creation is currently blocked")}</p>
                   <p className="commission-notice mt-1 text-sm text-[#FDE68A]">{currencyText(isAr && !containsArabicText(listingCreationBlockedReason) ? "راجع العروض النشطة أو العمولات أو حالة الامتثال لمعرفة الإجراء المطلوب." : listingCreationBlockedReason)}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     {listingBlockedByActiveLimit ? (
                       <Button
                         type="button"
                         size="sm"
-                        variant="secondary"
+                        variant="exchange-secondary"
                         onClick={() => {
                           void scrollToMyListingsSection();
                         }}
@@ -1111,18 +1074,13 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                         {isAr ? "إدارة العروض" : "Manage Listings"}
                       </Button>
                     ) : null}
-                    {listingBlockedByCommission && commissionWorkspaceAction.kind === "pay-one" ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={() => openCommissionPayment(commissionWorkspaceAction.commissionId)}>
-                        <span aria-hidden="true">🚨</span>{isAr ? "ادفع الآن" : "Pay Now"}
-                      </Button>
-                    ) : null}
-                    {listingBlockedByCommission && commissionWorkspaceAction.kind === "review-unpaid" ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={reviewPayableCommissions}>
-                        {isAr ? "مراجعة العمولات غير المدفوعة" : "Review Unpaid Commissions"}
+                    {listingBlockedByCommission ? (
+                      <Button type="button" size="sm" variant="exchange-secondary" onClick={props.reviewPayableCommissions} className="min-h-11 gap-2">
+                        <span aria-hidden="true">💳</span>{isAr ? "دفع العمولة" : "Pay commission"}
                       </Button>
                     ) : null}
                     {listingBlockedByMarketplaceEnforcement ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={openMarketplaceCompliancePayment}>
+                      <Button type="button" size="sm" variant="exchange-secondary" onClick={openMarketplaceCompliancePayment}>
                         {isAr ? "فتح امتثال السوق" : "Open Marketplace Compliance"}
                       </Button>
                     ) : null}
@@ -1143,7 +1101,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       <button type="button" aria-current={listingStep === index + 1 ? "step" : undefined}
                         disabled={index + 1 > listingStep}
                         onClick={() => changeListingStep((index + 1) as 1 | 2 | 3)}
-                        className={cn("alpha-step-tab flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border px-2 py-2 text-sm disabled:opacity-45", listingStep === index + 1 ? "border-[#C9A227]/60 bg-[#C9A227]/10 text-[#F4D87A]" : index + 1 < listingStep ? "border-emerald-400/25 bg-emerald-400/5 text-emerald-200" : "border-white/10 text-[#D1D5DB]")}>
+                        className={cn("alpha-step-tab flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border px-2 py-2 text-sm disabled:opacity-45", listingStep === index + 1 ? "border-[#A9D8F3]/60 bg-[#A9D8F3]/10 text-[#A9D8F3]" : index + 1 < listingStep ? "border-emerald-400/25 bg-emerald-400/5 text-emerald-200" : "border-white/10 text-[#D1D5DB]")}>
                         <span aria-hidden="true" className="inline-flex h-5 w-5 shrink-0 items-center justify-center">{index + 1 < listingStep ? <Check className="h-4 w-4" /> : index === 0 ? <Wallet className="h-4 w-4" /> : index === 1 ? <WalletCards className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}</span>{currencyText(label)}
                       </button>
                     </li>
@@ -1275,10 +1233,10 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                               bankName: requiresBankSelection(nextMethods) ? prev.bankName : "",
                             }, sellerBankAccounts);
                           })}
-                          className={`min-h-12 min-w-0 rounded-xl border p-3 text-start transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] ${
+                          className={`min-h-12 min-w-0 rounded-xl p-3 text-start ${
                             selected
-                              ? "border-[#6CAEFF]/70 bg-[#6CAEFF]/15"
-                              : "border-white/10 bg-black/25 hover:border-[#6CAEFF]/45"
+                              ? "exchange-action-primary"
+                              : "exchange-action-secondary"
                           }`}
                         >
                           <span className="flex items-center justify-between gap-3">
@@ -1312,10 +1270,10 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                             const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS);
                             return { ...prev, bankName: serializeIsraeliBankSelection(nextBanks) };
                           })}
-                          className={`min-h-12 min-w-0 rounded-xl border p-2.5 text-start transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] ${
+                          className={`min-h-12 min-w-0 rounded-xl p-2.5 text-start ${
                             selected
-                              ? "border-[#6CAEFF]/70 bg-[#6CAEFF]/15"
-                              : "border-white/10 bg-black/25 hover:border-[#6CAEFF]/45"
+                              ? "exchange-action-primary"
+                              : "exchange-action-secondary"
                           }`}
                         >
                           <div className="relative flex min-w-0 flex-col items-start gap-2 pe-4">
@@ -1392,7 +1350,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <dl className="mt-3 space-y-3 text-sm">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{currencyText(isAr ? "الكمية المتاحة" : "Available")}</dt>
-                      <dd data-testid="create-summary-amount" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.availableAmount || "0")} {currencyText("USDT")}</dd>
+                      <dd data-testid="create-summary-amount" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.availableAmount || "0", { preserveMoneyPrecision: true })} {currencyText("USDT")}</dd>
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{currencyText(isAr ? "السعر لكل USDT" : "Price per USDT")}</dt>
@@ -1400,7 +1358,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{isAr ? "حدود الصفقة" : "Trade range"}</dt>
-                      <dd data-testid="create-summary-range" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.minimumTrade || "0")} – {moneyText(listingCreateForm.maximumTrade || listingCreateForm.availableAmount || "0")} {currencyText("USDT")}</dd>
+                      <dd data-testid="create-summary-range" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.minimumTrade || "0", { preserveMoneyPrecision: true })} – {moneyText(listingCreateForm.maximumTrade || listingCreateForm.availableAmount || "0", { preserveMoneyPrecision: true })} {currencyText("USDT")}</dd>
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{isAr ? "الشبكة" : "Network"}</dt>
@@ -1501,19 +1459,19 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                 ) : null}
                 {listingCreateResult?.tone === "success" ? (
                   <div className="space-y-3">
-                    <Button type="button" className="min-h-12 w-full" onClick={() => { void scrollToMyListingsSection(); }}>{isAr ? "إدارة العروض" : "Manage Listings"}</Button>
-                    {!listingCreationBlocked ? <Button type="button" variant="secondary" className="min-h-12 w-full" onClick={() => { setListingCreateResult(null); changeListingStep(1); }}>{isAr ? "إنشاء عرض آخر" : "Create another listing"}</Button> : null}
+                    <Button variant="exchange" type="button" className="min-h-12 w-full" onClick={() => { void scrollToMyListingsSection(); }}>{isAr ? "إدارة العروض" : "Manage Listings"}</Button>
+                    {!listingCreationBlocked ? <Button type="button" variant="exchange-secondary" className="min-h-12 w-full seller-cta" onClick={() => { setListingCreateResult(null); changeListingStep(1); }}><CreateListingLabel>{isAr ? "إنشاء عرض آخر" : "Create another listing"}</CreateListingLabel></Button> : null}
                   </div>
                 ) : <div className="space-y-2">
-                  <Button type="submit" className="min-h-12 w-full whitespace-normal px-4 py-3" disabled={isListingCreateSubmitDisabled || listingActionKey === "create:new"}>
-                    {listingActionKey === "create:new" ? (isAr ? "جارٍ الإرسال..." : "Submitting...") : (isAr ? "إرسال العرض" : "Submit Listing")}
+                  <Button variant="exchange" type="submit" className="min-h-12 w-full whitespace-normal px-4 py-3 seller-cta" disabled={isListingCreateSubmitDisabled || listingActionKey === "create:new"}>
+                    {listingActionKey === "create:new" ? (isAr ? "جارٍ الإرسال..." : "Submitting...") : <CreateListingLabel>{isAr ? "إرسال العرض" : "Submit Listing"}</CreateListingLabel>}
                   </Button>
                   <p className="text-center text-sm leading-5 text-[#9CA3AF]">{isAr ? "يظهر للمشترين بعد الموافقة." : "Visible to buyers after approval."}</p>
                 </div>}
                 </ListingCreateSection>
                 <div className="flex flex-wrap items-center gap-3">
-                  {listingStep > 1 && listingCreateResult?.tone !== "success" ? <Button type="button" variant="secondary" className="min-h-12" onClick={() => changeListingStep(listingStep === 3 ? 2 : 1)}>{isAr ? "رجوع" : "Back"}</Button> : null}
-                  {listingStep < 3 ? <Button type="button" className="min-h-12 flex-1" disabled={!canAdvanceListing || listingCreationBlocked} onClick={() => changeListingStep(listingStep === 1 ? 2 : 3)}>{listingStep === 1 ? (isAr ? "متابعة إلى الدفع" : "Continue to payment") : (isAr ? "مراجعة العرض" : "Review listing")}</Button> : null}
+                  {listingStep > 1 && listingCreateResult?.tone !== "success" ? <Button type="button" variant="exchange-secondary" className="min-h-12" onClick={() => changeListingStep(listingStep === 3 ? 2 : 1)}>{isAr ? "رجوع" : "Back"}</Button> : null}
+                  {listingStep < 3 ? <Button variant="exchange" type="button" className="min-h-12 flex-1" disabled={!canAdvanceListing || listingCreationBlocked} onClick={() => changeListingStep(listingStep === 1 ? 2 : 3)}>{listingStep === 1 ? (isAr ? "متابعة إلى الدفع" : "Continue to payment") : (isAr ? "مراجعة العرض" : "Review listing")}</Button> : null}
                 </div>
               </form>
             </CardContent>
@@ -1567,7 +1525,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
               {desktopNavigation && purchaseRequestsState === "error" ? (
                 <div role="alert" className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-100">
                   <p>{isAr ? "تعذر تحميل أحدث صفقاتك. حاول مرة أخرى." : "We couldn't load your latest trades. Please try again."}</p>
-                  <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={onRetryPurchaseRequests}>
+                  <Button type="button" size="sm" variant="exchange-secondary" className="mt-3" onClick={onRetryPurchaseRequests}>
                     {isAr ? "إعادة المحاولة" : "Retry"}
                   </Button>
                 </div>
@@ -1582,11 +1540,11 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       : (isAr ? "لا توجد طلبات تطابق البحث." : "No requests match your filters.")}</p>
                   <p className="mt-1 text-xs text-[#9CA3AF]">{isAr ? "ستظهر طلبات المشترين الجديدة هنا." : "New buyer requests will appear here."}</p>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
-                    <Button type="button" size="sm" variant="secondary" onClick={() => scrollToMyListingsSection()}>
+                    <Button type="button" size="sm" variant="exchange-secondary" onClick={() => scrollToMyListingsSection()}>
                       {isAr ? "عرض عروضي" : "View My Listings"}
                     </Button>
                     {sellerRequests.length > 0 ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={() => { setSellerTradeQuery(""); setSellerTradeStatus("all"); }}>
+                      <Button type="button" size="sm" variant="exchange-secondary" onClick={() => { setSellerTradeQuery(""); setSellerTradeStatus("all"); }}>
                         {isAr ? "عرض جميع الطلبات" : "View All Requests"}
                       </Button>
                     ) : null}
@@ -1630,7 +1588,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <Button
                     type="button"
                     size="sm"
-                    variant="secondary"
+                    variant="exchange-secondary"
                     onClick={() => setSellerPrimaryRequestsExpanded((prev) => !prev)}
                   >
                     {currencyText(sellerPrimaryRequestsExpanded
@@ -1655,6 +1613,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <CardTitle>{isAr ? "ملف البائع" : "Seller Profile"}</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm text-[#D1D5DB]">
+                  {accountTotalsNotice}
                   <div className="flex items-center gap-3">
                     {sessionUser?.profilePhotoUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -1679,8 +1638,8 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <p>{isAr ? "الشبكات المفضلة" : "Preferred Networks"}: <span className="text-white"><bdi dir="ltr">{currencyText(sessionUser?.preferredNetworks?.join(", ") || "TRC20")}</bdi></span></p>
                   <p>{isAr ? "التقييم" : "Rating"}: <span className="text-white"><bdi dir="auto">{sellerOverviewStats.rating.text}</bdi></span></p>
                   <p>{isAr ? "نسبة النجاح" : "Success Rate"}: <span className="text-white"><bdi dir="ltr">{sellerOverviewStats.successRate.toFixed(1)}{isAr ? "٪" : "%"}</bdi></span></p>
-                  <p>{isAr ? "الصفقات المكتملة" : "Completed Trades"}: <span className="text-white"><bdi dir="ltr">{formatMoneyNumber(sellerOverviewStats.completedTrades)}</bdi></span></p>
-                  <p>{currencyText(isAr ? "إجمالي حجم USDT" : "Total USDT Volume")}: <span className="text-white"><bdi dir="ltr">{currencyText(`${sellerOverviewStats.totalUsdtSold.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`)}</bdi></span></p>
+                  <p>{isAr ? "الصفقات المكتملة" : "Completed Trades"}: <span className="text-white"><bdi dir="ltr">{completedTradesText}</bdi></span></p>
+                  <p>{currencyText(isAr ? "إجمالي حجم USDT" : "Total USDT Volume")}: <span className="text-white"><bdi dir="ltr">{currencyText(lifetimeVolumeText)}</bdi></span></p>
                   <p>{isAr ? "العروض الحالية" : "Current Listings"}: <span className="text-white"><bdi dir="ltr">{sellerOverviewStats.activeListings}</bdi></span></p>
                   <p>{isAr ? "متوسط وقت الاستجابة" : "Average Response Time"}: <span className="text-white">{currencyText(sellerOverviewStats.averageResponseTime)}</span></p>
                   <p>{isAr ? "الحالة" : "Status"}: <span className="text-white">{sessionUser && <UserPresence userId={sessionUser.id} initial={sessionUser} isAr={isAr} compact />}</span></p>
@@ -1711,10 +1670,11 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <CardTitle>{isAr ? "لوحة البائع" : "Seller Command Center"}</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {accountTotalsNotice}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-[#D1D5DB]">
                       <p className="uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "حجم التداول الكلي" : "Lifetime Trade Volume"}</p>
-                      <p className="mt-1 text-lg font-semibold text-white">{currencyText(`${sellerOverviewStats.totalUsdtSold.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`)}</p>
+                      <p className="mt-1 text-lg font-semibold text-white">{currencyText(lifetimeVolumeText)}</p>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-[#D1D5DB]">
                       <p className="uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "متوسط التقييم" : "Average Rating"}</p>
@@ -1722,7 +1682,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     </div>
                     <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-[#D1D5DB]">
                       <p className="uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "الصفقات المكتملة" : "Completed Trades"}</p>
-                      <p className="mt-1 text-lg font-semibold text-white">{sellerOverviewStats.completedTrades.toLocaleString("en-IL")}</p>
+                      <p className="mt-1 text-lg font-semibold text-white">{completedTradesText}</p>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-[#D1D5DB]">
                       <p className="uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "مستوى البائع" : "Seller Level"}</p>

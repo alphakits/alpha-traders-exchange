@@ -1,3 +1,4 @@
+import { canCollectRecoveryFee } from "@/lib/recovery-fee-payments";
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiOwner } from "@/lib/api-auth";
 import { updateOwnerMarketplaceComplianceRecoveryWallet } from "@/lib/alpha-exchange-store";
@@ -22,6 +23,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unsupported wallet network." }, { status: 400 });
     }
 
+    if (!canCollectRecoveryFee(network, String(body.walletAddress ?? "").trim())) {
+      return NextResponse.json({ error: "Recovery fee collection is paused until verified settlement is available." }, { status: 409 });
+    }
     const config = await updateOwnerMarketplaceComplianceRecoveryWallet({
       actorUserId: user.id,
       network,

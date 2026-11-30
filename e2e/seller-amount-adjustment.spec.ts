@@ -1,13 +1,49 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { E2E_BASE_URL } from "./support/base-url";
 import { createE2eSellerApprovalVerification } from "./support/seller-verification";
-import { createHardNavigationErrorAudit, marketDestinationFeed } from "./support/hard-navigation-errors";
+import { createHardNavigationErrorAudit, unblockedAccountDestinationFeed, type DestinationFeed } from "./support/hard-navigation-errors";
 import { clickConfirmedTradeAction } from "./support/action-dialog";
 
 const headers = { "x-alpha-test-support": "enabled" };
 const methods = ["Bank Transfer", "Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"];
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+
+async function establishAuditOrigin(page: Page) {
+  const response = await page.goto(new URL("/__usdt-offline-health", E2E_BASE_URL).href);
+  if (!response) throw new Error("The isolated audit origin did not return a document");
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ isolated: true, externalNetworkBlocked: true });
+  expect(new URL(page.url()).origin).toBe(new URL(E2E_BASE_URL).origin);
+}
+
+function tradeRoomDestinationFeeds(requestId: string, listingId: string, sellerId: string, buyerId: string, perspective: "seller" | "buyer"): DestinationFeed[] {
+  const tradeFeed: DestinationFeed = {
+    url: new URL(`/api/alpha-exchange/trade-room/${encodeURIComponent(requestId)}`, E2E_BASE_URL).href,
+    label: "the same canonical trade and participants",
+    validateBody: (body: unknown) => {
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+      const snapshot = body as Record<string, unknown>;
+      const value = snapshot.request;
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const trade = value as Record<string, unknown>;
+      return snapshot.error === undefined && typeof snapshot.hasOpenDispute === "boolean" && Array.isArray(snapshot.messages)
+        && trade.id === requestId && trade.listingId === listingId && trade.sellerId === sellerId && trade.buyerId === buyerId
+        && typeof trade.status === "string" && typeof trade.currency === "string" && typeof trade.paymentMethod === "string"
+        && [trade.usdtAmount, trade.fiatAmount, trade.pricePerUsdt].every(amount =>
+          typeof amount === "string" && /^\d+(?:\.\d+)?$/.test(amount) && Number.isFinite(Number(amount)) && Number(amount) > 0);
+    },
+  };
+  const counterpartyId = perspective === "seller" ? buyerId : sellerId;
+  return [tradeFeed, unblockedAccountDestinationFeed(new URL(`/api/alpha-exchange/user-blocks/${encodeURIComponent(counterpartyId)}`, E2E_BASE_URL).href)];
+}
+
+async function openTradeDetails(page: Page) {
+  const details = page.getByTestId("trade-details");
+  await expect(details).toBeVisible();
+  if (await details.getAttribute("open") === null) await details.locator(":scope > summary").click();
+  await expect(details).toHaveJSProperty("open", true);
+}
 
 async function readDb(api: APIRequestContext) {
   const response = await api.get("/api/testing/alpha-exchange-state", { headers });
@@ -51,6 +87,8 @@ for (const method of methods) {
   test(`seller adjustment through approval and settlement: ${method}`, async ({ browser, request, browserName }, info) => {
     test.setTimeout(150_000);
     const f = await fixture(request, method);
+    const sellerFeeds = tradeRoomDestinationFeeds(f.id, f.listingId, f.sellerId, f.buyerId, "seller");
+    const buyerFeeds = tradeRoomDestinationFeeds(f.id, f.listingId, f.sellerId, f.buyerId, "buyer");
     const seller = await browser.newContext({ baseURL: E2E_BASE_URL, viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
     const buyer = await browser.newContext({ baseURL: E2E_BASE_URL, viewport: { width: 390, height: 844 } });
     const errorAudit = createHardNavigationErrorAudit(browserName);
@@ -63,29 +101,40 @@ for (const method of methods) {
       for (const page of [sellerPage, buyerPage]) {
         errorAudit.observe(page);
         await page.addInitScript(() => { window.confirm = () => false; });
+        await establishAuditOrigin(page);
       }
       const path = `/en/trade-room/${f.id}`;
-      await errorAudit.navigate(sellerPage, () => sellerPage.goto(path));
+      await errorAudit.navigate(sellerPage, () => sellerPage.goto(path), sellerFeeds);
       const adjust = sellerPage.getByRole("button", { name: "Adjust Amount", exact: true });
       await expect(adjust).toBeEnabled();
       await expect(adjust).toBeInViewport();
       await expect(adjust).toHaveAttribute("aria-expanded", "false");
       await expect(sellerPage.locator("#trade-amount-editor")).toHaveCount(0);
-      expect(await sellerPage.getByTestId("trade-amount-action").evaluate(el => !!(el.compareDocumentPosition(document.getElementById("status-banner")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+      // The primary acceptance action is displayed first; optional corrections remain in the same current-step card.
+      expect(await sellerPage.getByTestId("trade-amount-action").evaluate(el => {
+        const step = document.getElementById("action-required");
+        const status = document.getElementById("status-banner");
+        const primary = document.querySelector('[data-testid="trade-primary-action"]');
+        return {
+          inCurrentStep: Boolean(step?.contains(el)),
+          statusBeforePrimary: Boolean(status && primary && (status.compareDocumentPosition(primary) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          primaryBeforeAmount: Boolean(primary && (primary.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        };
+      })).toEqual({ inCurrentStep: true, statusBeforePrimary: true, primaryBeforeAmount: true });
       if (method === methods[1]) {
         for (const [locale, width] of [["en", 390], ["ar", 390], ["en", 1440]] as const) {
           // Resize the destination document; resizing the old locale just before
           // unloading it can start native link prefetches during its teardown.
-          await errorAudit.navigate(sellerPage, () => sellerPage.goto(`/${locale}/trade-room/${f.id}`));
+          await errorAudit.navigate(sellerPage, () => sellerPage.goto(`/${locale}/trade-room/${f.id}`), sellerFeeds);
           await sellerPage.setViewportSize({ width, height: width === 390 ? 844 : 900 });
           await expect(sellerPage.getByRole("button", { name: locale === "ar" ? "تعديل المبلغ" : "Adjust Amount", exact: true })).toBeInViewport();
           expect(await sellerPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
           await sellerPage.screenshot({ path: info.outputPath(`adjust-location-${locale}-${width}.png`) });
         }
         await sellerPage.setViewportSize({ width: 390, height: 844 });
-        await errorAudit.navigate(sellerPage, () => sellerPage.goto(path));
+        await errorAudit.navigate(sellerPage, () => sellerPage.goto(path), sellerFeeds);
       }
-      await errorAudit.navigate(buyerPage, () => buyerPage.goto(path));
+      await errorAudit.navigate(buyerPage, () => buyerPage.goto(path), buyerFeeds);
       // Check the initial layout before clicking an action farther down the page.
       // Seller acceptance alone must not close the amount correction window.
       await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Accept Trade", exact: true }), method === methods[1] ? [undefined, /safe public place/i] : [undefined]);
@@ -93,6 +142,7 @@ for (const method of methods) {
         const accepted = await readDb(request);
         return accepted.purchaseRequests.find((r: { id: string }) => r.id === f.id)?.status;
       }).toBe("accepted");
+      await openTradeDetails(sellerPage);
       await expect(adjust).toBeEnabled();
       // Both participants keep the room open; proposals and accepted totals must sync without a reload.
       // First increase, then reduce: both directions share the two-turn limit.
@@ -109,7 +159,7 @@ for (const method of methods) {
       await expect(sellerPage.locator("#trade-amount-editor")).toBeVisible();
       await sellerPage.getByLabel(method === methods[2] ? "New withdrawal amount (ILS)" : "Correct USDT amount", { exact: true }).fill(method === methods[2] ? "500" : "150");
       const newAmount = method === methods[2] ? "154.70297" : "150";
-      await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText(`${newAmount} USDT`);
+      await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText(method === methods[2] ? `${newAmount} USDT` : `${newAmount}.00 USDT`);
       if (method === methods[1]) await sellerPage.screenshot({ path: info.outputPath("adjust-600-to-150.png") });
       await sellerPage.getByRole("button", { name: "Propose corrected amount", exact: true }).click();
       await expect(sellerPage.getByRole("button", { name: "Withdraw proposal", exact: true })).toBeVisible();
@@ -120,25 +170,28 @@ for (const method of methods) {
       const newTotal = method === methods[2] ? "500.00" : "484.80";
       await expect(sellerPage.getByTestId("trade-room-summary")).toContainText(newTotal);
       await expect(buyerPage.getByTestId("trade-room-summary")).toContainText(newTotal);
-      // WebKit can refuse an old-document header refresh during reload.
-      // The destination must prove this seller's exact approved terms.
-      await errorAudit.navigate(sellerPage, () => sellerPage.reload(), [
-        marketDestinationFeed(E2E_BASE_URL),
-        {
-          url: new URL("/api/alpha-exchange/seller/active-trades", E2E_BASE_URL).href,
-          label: "same seller and approved corrected trade",
-          validateBody: (body: unknown) => {
-            const snapshot = body as { actorId?: unknown; trades?: unknown[]; error?: unknown } | null;
-            if (snapshot?.actorId !== f.sellerId || snapshot.error !== undefined
-              || !Array.isArray(snapshot.trades) || snapshot.trades.length !== 1) return false;
-            const trade = snapshot.trades[0] as Record<string, unknown> | null;
-            return trade !== null && typeof trade === "object" && !Array.isArray(trade)
-              && trade.id === f.id && trade.status === "accepted" && trade.perspective === "seller"
-              && trade.usdtAmount === newAmount && trade.fiatAmount === newTotal
-              && trade.currency === "ILS" && trade.paymentMethod === method;
-          },
+      // Focused rooms omit the public market footer and active-trade header.
+      // Prove this document with its canonical room and counterparty feeds,
+      // then retain the exact authenticated seller-header state check.
+      const approvedSellerFeed: DestinationFeed = {
+        url: new URL("/api/alpha-exchange/seller/active-trades", E2E_BASE_URL).href,
+        label: "same seller and approved corrected trade",
+        validateBody: (body: unknown) => {
+          const snapshot = body as { actorId?: unknown; trades?: unknown[]; error?: unknown } | null;
+          if (snapshot?.actorId !== f.sellerId || snapshot.error !== undefined
+            || !Array.isArray(snapshot.trades) || snapshot.trades.length !== 1) return false;
+          const trade = snapshot.trades[0] as Record<string, unknown> | null;
+          return trade !== null && typeof trade === "object" && !Array.isArray(trade)
+            && trade.id === f.id && trade.status === "accepted" && trade.perspective === "seller"
+            && trade.usdtAmount === newAmount && trade.fiatAmount === newTotal
+            && trade.currency === "ILS" && trade.paymentMethod === method;
         },
-      ]);
+      };
+      await errorAudit.navigate(sellerPage, () => sellerPage.reload(), sellerFeeds);
+      await openTradeDetails(sellerPage);
+      const approvedSellerState = await seller.request.get(approvedSellerFeed.url);
+      expect(approvedSellerState.status()).toBe(200);
+      expect(approvedSellerFeed.validateBody(await approvedSellerState.json())).toBe(true);
       await expect(sellerPage.getByTestId("trade-room-summary")).toContainText(newAmount);
       await expect(adjust).toBeDisabled();
       await expect(sellerPage.getByTestId("trade-adjustment-count")).toContainText("2/2");
@@ -152,7 +205,7 @@ for (const method of methods) {
       await expect(sellerPage.getByRole("button", { name: "Adjust Amount", exact: true })).toBeDisabled();
       // This is the two-proposal cap, not the irreversible payment boundary.
       await expect(sellerPage.getByTestId("trade-amount-locked")).toHaveCount(0);
-      await errorAudit.navigate(buyerPage, () => buyerPage.reload());
+      await errorAudit.navigate(buyerPage, () => buyerPage.reload(), buyerFeeds);
       const before = await readDb(request);
       const locked = before.purchaseRequests.find((r: {id: string}) => r.id === f.id);
       for (const action of ["propose_amount", "propose_ils_amount", "recalculate_cardless_amount"]) {
@@ -164,8 +217,9 @@ for (const method of methods) {
       expect(before.marketplaceListings.find((l: {id: string}) => l.id === f.listingId).availableAmount).toBe("1500");
       expect(before.commissionRecords.filter((c: {purchaseRequestId: string}) => c.purchaseRequestId === f.id)).toHaveLength(0);
       if (method === methods[0]) {
+        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Show payment details", exact: true }));
         await buyerPage.getByLabel("Choose payment receipt", { exact: true }).setInputFiles({ name: "payment.png", mimeType: "image/png", buffer: png });
-        await buyerPage.getByRole("button", { name: "Upload Payment Receipt", exact: true }).click();
+        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Upload Payment Receipt", exact: true }));
       } else if (method === methods[2]) {
         await buyerPage.locator("#cardless-withdrawal-code").fill("923814");
         await buyerPage.locator("#cardless-verification-value").fill("123456789");
@@ -193,6 +247,7 @@ for (const method of methods) {
         return collected.purchaseRequests.find((r: { id: string }) => r.id === f.id)?.status;
       }).toBe("funds_received");
       for (const page of [buyerPage, sellerPage]) {
+        await openTradeDetails(page);
         const cancel = page.getByRole("button", { name: "Cancel Trade", exact: true });
         await expect(cancel).toBeVisible();
         await expect(cancel).toBeDisabled();
@@ -202,9 +257,9 @@ for (const method of methods) {
       }
       await expect(adjust).toBeDisabled();
       if (method === methods[0]) {
-        await sellerPage.getByRole("button", { name: "Release USDT", exact: true }).click();
+        await sellerPage.getByRole("button", { name: "Start the sending step", exact: true }).click();
         await sellerPage.getByLabel("Choose USDT release proof", { exact: true }).setInputFiles({ name: "release.png", mimeType: "image/png", buffer: png });
-        await sellerPage.getByRole("button", { name: "Upload Seller Evidence", exact: true }).click();
+        await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Upload Seller Evidence", exact: true }));
       } else if (method === methods[2]) await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Confirm USDT Sent", exact: true }));
       await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true }));
       await expect(sellerPage.getByRole("heading", { name: "Trade Completed Successfully", exact: true })).toBeVisible({ timeout: 20_000 });

@@ -1,5 +1,6 @@
 "use client";
 
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { canShowInterfaceLink, getInterfaceAccess, type InterfaceSessionUser } from "@alpha-traders/contracts";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { brandText, currencyText } from "@/components/ui/currency-text";
@@ -74,6 +75,7 @@ const LEARN_SECTION: FooterSection = {
   en: "Academy",
   ar: "الأكاديمية",
   items: [
+    { href: "/prop-firm-offers", en: "Prop Firm Offers", ar: "عروض الشركات المموّلة", icon: Landmark },
     { href: "/prop-firms", en: "Prop Firm Guides", ar: "دليل الشركات المموّلة", icon: Landmark },
     { href: "/learn-trading-free", en: "Learn Trading for Free", ar: "تعلم التداول مجانًا", icon: GraduationCap },
     { href: "/academy#courses-overview", en: "Trading Courses", ar: "دورات التداول", icon: GraduationCap },
@@ -158,6 +160,7 @@ function FooterNavSection({ section, locale }: { section: FooterSection; locale:
       <ul className="space-y-2">
         {section.items.map((item) => {
           const Icon = item.icon;
+          const isCreateListing = item.href.includes("#create-listing");
           // Native navigation preserves the section through an HTTP sign-in
           // redirect. Client-router redirects discard the original fragment.
           const documentNavigation = item.href.includes("#") && isProtectedPage(item.href);
@@ -167,13 +170,15 @@ function FooterNavSection({ section, locale }: { section: FooterSection; locale:
               <NavigationLink
                 href={documentNavigation ? `/${locale}${item.href}` : item.href}
                 {...(documentNavigation ? {} : { locale })}
-                className="group inline-flex min-h-11 items-center gap-2 text-sm text-[#B9C0CD] transition-colors hover:text-white md:min-h-0"
+                className={isCreateListing ? "seller-cta seller-cta-inline inline-flex items-center" : "group inline-flex min-h-11 items-center gap-2 text-sm text-[#B9C0CD] transition-colors hover:text-white md:min-h-0"}
               >
+                {isCreateListing ? <CreateListingLabel>{isAr ? item.ar : item.en}</CreateListingLabel> : <>
                 <Icon className="h-3.5 w-3.5 text-[#C9A227]/80 transition-transform duration-200 group-hover:translate-x-0.5" />
                 <span className="relative">
                   {currencyText(isAr ? item.ar : item.en)}
                   <span className="pointer-events-none absolute -bottom-0.5 left-0 h-px w-full origin-left scale-x-0 bg-[#C9A227]/80 transition-transform duration-200 group-hover:scale-x-100" />
                 </span>
+                </>}
               </NavigationLink>
             </li>
           );

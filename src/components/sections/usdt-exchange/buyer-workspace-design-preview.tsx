@@ -26,7 +26,7 @@ export function BuyerWorkspaceDesignPreview({ locale }: { locale: "en" | "ar" })
     <main className="section-container py-6" dir={isAr ? "rtl" : "ltr"}>
       <p className="mb-4 text-xs text-[#9CA3AF]">{isAr ? "معاينة التصميم · حساب وأرقام توضيحية" : "Design preview · sample account and figures"}</p>
       <AccountWelcome role="buyer" locale={locale} name="Amir Hassan" description={isAr ? "مساحة عملك جاهزة. راقب نشاطك أولاً، ثم انتقل إلى السوق." : "Your workspace is ready. Track activity first, then jump into the marketplace."} greeting={isAr ? "صباح الخير" : "Good morning"}
-        actions={<div className="account-welcome__actions"><Button onClick={previewAction}>{isAr ? "تصفح البائعين" : "Browse Sellers"}</Button>{isDesktopWorkspace ? <Button variant="secondary" onClick={previewAction}>{isAr ? "طلبات صفقاتي" : "My Trade Requests"}</Button> : null}</div>}
+        actions={<div className="account-welcome__actions"><Button variant="exchange" onClick={previewAction}>{isAr ? "تصفح البائعين" : "Browse Sellers"}</Button>{isDesktopWorkspace ? <Button variant="exchange-secondary" onClick={previewAction}>{isAr ? "طلبات صفقاتي" : "My Trade Requests"}</Button> : null}</div>}
         workspace={isDesktopWorkspace ? workspace : undefined}
       >
         <BuyerRankCard locale={locale} summary={deriveBuyerRankSummary({ lifetimeCompletedVolumeUsdt: 52_500, completedTrades: 12, reviewsGiven: 12, activeTrades: 0 })} />

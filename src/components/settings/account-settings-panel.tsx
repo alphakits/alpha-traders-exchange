@@ -20,17 +20,6 @@ import { ClientRequestTimeoutError, fetchClientJson, runClientRequest } from "@/
 
 type Tab = "profile" | "security" | "notifications" | "privacy" | "account";
 
-const NOTIFICATION_KEYS = [
-  "trade_updates",
-  "purchase_requests",
-  "listing_updates",
-  "seller_application",
-  "admin_announcements",
-  "review_notifications",
-] as const;
-
-type NotificationKey = (typeof NOTIFICATION_KEYS)[number];
-
 const PRIVACY_KEYS = [
   "public_profile",
   "show_trade_stats",
@@ -43,7 +32,6 @@ const PRIVACY_KEYS = [
 
 type PrivacyKey = (typeof PRIVACY_KEYS)[number];
 
-type NotificationPrefs = Record<NotificationKey, boolean>;
 type PrivacyPrefs = Record<PrivacyKey, boolean>;
 
 type WhatsAppChannelState = {
@@ -117,14 +105,33 @@ type SellerBankAccount = {
   updatedAt: string;
 };
 
-function defaultNotifications(): NotificationPrefs {
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function isSellerBankAccount(value: unknown): value is SellerBankAccount {
+  const account = recordValue(value);
+  return Boolean(account && ["id", "accountHolderName", "bankName", "branchNumber", "accountLast4"].every(key => typeof account[key] === "string" && account[key] !== "")
+    && typeof account.isDefault === "boolean"
+    && (account.maskedAccountNumber === undefined || typeof account.maskedAccountNumber === "string"));
+}
+
+function bankAccountsFromPayload(value: unknown): SellerBankAccount[] | null {
+  const accounts = recordValue(value)?.bankAccounts;
+  if (!Array.isArray(accounts) || !accounts.every(isSellerBankAccount)) return null;
+  return new Set(accounts.map(account => account.id)).size === accounts.length ? accounts : null;
+}
+
+function whatsAppFromPayload(value: unknown): WhatsAppChannelState | null {
+  const channel = recordValue(recordValue(value)?.whatsapp);
+  if (!channel || !["tradeUpdates", "chatMessages", "consented", "available", "sendingEnabled"].every(key => typeof channel[key] === "boolean")
+    || typeof channel.consentVersion !== "string" || !channel.consentVersion
+    || !["ready", "awaiting_meta_approval", "not_configured", "feature_disabled", "storage_unavailable"].includes(String(channel.status))) return null;
   return {
-    trade_updates: true,
-    purchase_requests: true,
-    listing_updates: true,
-    seller_application: true,
-    admin_announcements: true,
-    review_notifications: true,
+    tradeUpdates: channel.tradeUpdates as boolean, chatMessages: channel.chatMessages as boolean,
+    consented: channel.consented as boolean, available: channel.available as boolean, sendingEnabled: channel.sendingEnabled as boolean,
+    consentVersion: channel.consentVersion, status: channel.status as WhatsAppChannelState["status"],
+    ...(typeof channel.consentText === "string" ? { consentText: channel.consentText } : {}),
   };
 }
 
@@ -140,11 +147,44 @@ function defaultPrivacy(): PrivacyPrefs {
   };
 }
 
-function PillToggle({ checked, disabled = false, onChange }: { checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
+type NotificationChannels = { inApp: boolean; email: boolean; sms: boolean };
+type PreferenceStatus = "loading" | "ready" | "unavailable";
+
+function privacyFromProfile(value: unknown): PrivacyPrefs | null {
+  if (!value || typeof value !== "object") return null;
+  const profile = value as Record<string, unknown>;
+  if (!["isProfileHidden", "showTradeStats", "showLastActive", "allowDirectMessages", "allowProfileSearch"].every(key => typeof profile[key] === "boolean")) return null;
+  return {
+    public_profile: !profile.isProfileHidden,
+    show_trade_stats: profile.showTradeStats as boolean,
+    show_last_active: profile.showLastActive as boolean,
+    allow_messages: profile.allowDirectMessages as boolean,
+    search_visibility: profile.allowProfileSearch as boolean,
+    show_phone: false,
+    show_email: false,
+  };
+}
+
+function channelsFromPayload(value: unknown): NotificationChannels | null {
+  if (!value || typeof value !== "object" || !("preferences" in value)) return null;
+  const preferences = value.preferences;
+  if (!preferences || typeof preferences !== "object" || Array.isArray(preferences)) return null;
+  const channels = preferences as Record<string, unknown>;
+  if (!["inApp", "email", "sms"].every(key => typeof channels[key] === "boolean")) return null;
+  return { inApp: channels.inApp as boolean, email: channels.email as boolean, sms: channels.sms as boolean };
+}
+
+const PRIVACY_FIELDS: Record<PrivacyKey, string> = {
+  public_profile: "isProfileHidden", show_trade_stats: "showTradeStats", show_last_active: "showLastActive",
+  allow_messages: "allowDirectMessages", search_visibility: "allowProfileSearch", show_phone: "showPhonePublic", show_email: "showEmailPublic",
+};
+
+function PillToggle({ label, checked, disabled = false, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       aria-disabled={disabled}
       disabled={disabled}
@@ -152,42 +192,61 @@ function PillToggle({ checked, disabled = false, onChange }: { checked: boolean;
       className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#C9A227] focus:ring-offset-2 focus:ring-offset-[#0B0B0B] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${checked ? "bg-[#C9A227]" : "bg-white/10"}`}
     >
       <span
-        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-lg transition-transform duration-200 ${checked ? "translate-x-5" : "translate-x-0"}`}
+        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-lg transition-transform duration-200 ${checked ? "ltr:translate-x-5 rtl:-translate-x-5" : "translate-x-0"}`}
       />
     </button>
   );
 }
 
-export function AccountSettingsPanel({
-  locale,
-  phoneVerificationEnabled,
-  phoneVerificationChannels,
-  smsDeliveryEnabled = false,
-  initialTab,
-  initialSellerBankAccess,
-}: {
+type AccountSettingsPanelProps = {
   locale: "ar" | "en";
   phoneVerificationEnabled: boolean;
   phoneVerificationChannels?: PhoneVerificationChannels;
   smsDeliveryEnabled?: boolean;
   initialTab?: Tab;
   initialSellerBankAccess?: boolean;
-}) {
+};
+
+export function AccountSettingsPanel(props: AccountSettingsPanelProps) {
+  const session = useOptionalCanonicalSession();
+  // A replacement account must never inherit pending reads, writes or choices.
+  return <AccountSettingsContent key={session?.user?.id ?? "unscoped"} {...props} />;
+}
+
+function AccountSettingsContent({
+  locale,
+  phoneVerificationEnabled,
+  phoneVerificationChannels,
+  smsDeliveryEnabled = false,
+  initialTab,
+  initialSellerBankAccess,
+}: AccountSettingsPanelProps) {
   const isAr = locale === "ar";
   const canonicalSession = useOptionalCanonicalSession();
   const interfaceAccess = getInterfaceAccess(canonicalSession?.user);
+  const canonicalUserId = canonicalSession?.user?.id;
+  // Authorization was computed by the server; current role changes can revoke its UI.
+  const canManageSellerBankAccounts = initialSellerBankAccess === true
+    && (!canonicalSession || interfaceAccess.sellerWorkspace || interfaceAccess.administration);
   const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "security");
+  useEffect(() => { if (initialTab) setActiveTab(initialTab); }, [initialTab]);
   const [userId, setUserId] = useState<string | null>(null);
-  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(defaultNotifications());
+  const settingsActorId = canonicalUserId ?? userId;
   const [notifChannels, setNotifChannels] = useState({ inApp: true, email: false, sms: false });
   const [whatsappChannel, setWhatsappChannel] = useState<WhatsAppChannelState>(DEFAULT_WHATSAPP_CHANNEL);
   const [whatsappBusy, setWhatsappBusy] = useState(false);
+  const [whatsappStatus, setWhatsappStatus] = useState<PreferenceStatus>("loading");
+  const whatsappActionRef = useRef<AbortController | null>(null);
   const [whatsappMessage, setWhatsappMessage, whatsappMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
   const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>("sms");
   const [phoneBusy, setPhoneBusy] = useState<"send" | "verify" | null>(null);
   const phoneBusyRef = useRef(false);
+  const phoneActionRef = useRef<AbortController | null>(null);
+  const [phoneStatus, setPhoneStatus] = useState<PreferenceStatus>("loading");
+  const [verifiedPhoneMasked, setVerifiedPhoneMasked] = useState<string | null>(null);
+  const phoneRecoveryRef = useRef(false);
   const [phoneSentTo, setPhoneSentTo] = useState<string | null>(null);
   const [phoneCooldown, setPhoneCooldown] = useState(0);
   useEffect(() => {
@@ -198,10 +257,17 @@ export function AccountSettingsPanel({
   const [phoneVerified, setPhoneVerified] = useState(false);
   const [phoneVerificationEditing, setPhoneVerificationEditing] = useState(false);
   const [phoneMessage, setPhoneMessage, phoneMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
-  const [notifChannelsLoaded, setNotifChannelsLoaded] = useState(false);
+  const [channelStatus, setChannelStatus] = useState<PreferenceStatus>("loading");
+  const [channelReadRevision, setChannelReadRevision] = useState(0);
+  const [channelBusy, setChannelBusy] = useState(false);
+  const [channelMessage, setChannelMessage, channelFeedbackKey] = useActionFeedbackState<string | null>(null);
+  const channelBusyRef = useRef(false);
+  const [privacyStatus, setPrivacyStatus] = useState<PreferenceStatus>("loading");
+  const [privacyReadRevision, setPrivacyReadRevision] = useState(0);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const privacyBusyRef = useRef(false);
   const [privacyPrefs, setPrivacyPrefs] = useState<PrivacyPrefs>(defaultPrivacy());
   const [privacyMessage, setPrivacyMessage, privacyMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
-  const [exportMessage, setExportMessage, exportMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [discordConnection, setDiscordConnection] = useState<DiscordConnection | null>(null);
   const [discordStatus, setDiscordStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [discordStatusRevision, setDiscordStatusRevision] = useState(0);
@@ -211,7 +277,9 @@ export function AccountSettingsPanel({
   const [discordMessage, setDiscordMessage, discordMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [showDiscordUnlink, setShowDiscordUnlink] = useState(false);
   const [bankAccounts, setBankAccounts] = useState<SellerBankAccount[]>([]);
-  const [bankAccountsLoaded, setBankAccountsLoaded] = useState(false);
+  const [bankStatus, setBankStatus] = useState<PreferenceStatus>("loading");
+  const [bankReadRevision, setBankReadRevision] = useState(0);
+  const bankActionRef = useRef<AbortController | null>(null);
   const [bankAccountsBusy, setBankAccountsBusy] = useState(false);
   const [bankAccountsMessage, setBankAccountsMessage, bankAccountsMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [editingBankAccountId, setEditingBankAccountId] = useState<string | null>(null);
@@ -222,79 +290,36 @@ export function AccountSettingsPanel({
     accountNumber: "",
     isDefault: false,
   });
-  const privacySaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const privacySaveAbortRef = useRef<AbortController | null>(null);
-  const channelSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const channelSaveAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setPrivacyStatus("loading");
+    setPrivacyMessage(null);
     void (async () => {
-      const res = await fetch("/api/auth/profile", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        profile?: {
-          id?: string;
-          isProfileHidden?: boolean;
-          showTradeStats?: boolean;
-          showLastActive?: boolean;
-          allowDirectMessages?: boolean;
-          allowProfileSearch?: boolean;
-          showPhonePublic?: boolean;
-          showEmailPublic?: boolean;
-        };
-      };
-      const id = data.profile?.id ?? "unknown";
-      setUserId(id);
-      if (window.location.hash === "#seller-bank-accounts") {
-        setActiveTab("profile");
-      }
-      if (data.profile) {
-        setPrivacyPrefs({
-          public_profile: data.profile.isProfileHidden !== true,
-          show_trade_stats: data.profile.showTradeStats !== false,
-          show_last_active: data.profile.showLastActive !== false,
-          allow_messages: data.profile.allowDirectMessages !== false,
-          search_visibility: data.profile.allowProfileSearch !== false,
-          show_phone: data.profile.showPhonePublic === true,
-          show_email: data.profile.showEmailPublic === true,
-        });
-      }
       try {
-        const settingsRes = await fetch("/api/alpha-exchange/seller-settings", { cache: "no-store" });
-        if (settingsRes.ok) {
-          const settingsData = (await settingsRes.json()) as { bankAccounts?: SellerBankAccount[] };
-          setBankAccounts(Array.isArray(settingsData.bankAccounts) ? settingsData.bankAccounts : []);
-        }
-      } catch {
-        // Keep settings resilient if seller endpoint is temporarily unavailable.
-      } finally {
-        setBankAccountsLoaded(true);
-      }
-      const channelRes = await fetch("/api/alpha-exchange/notification-preferences", { cache: "no-store" });
-      if (channelRes.ok) {
-        const channelData = (await channelRes.json()) as {
-          preferences?: { inApp?: boolean; email?: boolean; sms?: boolean };
-          whatsapp?: Partial<WhatsAppChannelState>;
-          phone?: { verified?: boolean; masked?: string | null };
-        };
-        setNotifChannels({
-          inApp: channelData.preferences?.inApp !== false,
-          email: channelData.preferences?.email === true,
-          sms: channelData.preferences?.sms === true,
+        const { response, payload } = await fetchClientJson<{ profile?: Record<string, unknown> }>("/api/auth/profile", {
+          cache: "no-store", signal: controller.signal,
+          ...(canonicalUserId ? { headers: { "x-alpha-expected-user-id": canonicalUserId } } : {}),
         });
-        setWhatsappChannel({ ...DEFAULT_WHATSAPP_CHANNEL, ...channelData.whatsapp });
-        setNotifChannelsLoaded(true);
-        setPhoneVerified(channelData.phone?.verified === true);
-        if (channelData.phone?.masked) setPhone(channelData.phone.masked);
-      }
-      try {
-        const rawNotif = localStorage.getItem(`notification_prefs_${id}`);
-        if (rawNotif) setNotifPrefs(JSON.parse(rawNotif) as NotificationPrefs);
+        if (controller.signal.aborted) return;
+        const profile = payload?.profile;
+        const id = profile?.id;
+        if (!response.ok || typeof id !== "string" || !id || (canonicalUserId && canonicalUserId !== id)) throw new Error("Profile unavailable");
+        setUserId(id);
+        const privacy = privacyFromProfile(profile);
+        if (privacy) { setPrivacyPrefs(privacy); setPrivacyStatus("ready"); }
+        else setPrivacyStatus("unavailable");
+        if (window.location.hash === "#seller-bank-accounts") setActiveTab("profile");
       } catch {
-        // ignore storage errors
+        if (!controller.signal.aborted) setPrivacyStatus("unavailable");
       }
     })();
+    return () => controller.abort();
+  }, [canonicalUserId, privacyReadRevision, setPrivacyMessage]);
 
+  useEffect(() => {
     const result = new URLSearchParams(window.location.search).get("discord");
     if (result) {
       setActiveTab("account");
@@ -356,10 +381,6 @@ export function AccountSettingsPanel({
     discordActionRef.current = null;
   }, []);
 
-  // The server computes this from the seller's canonical approval and access policy.
-  // Do not infer access again from a client-visible role or status.
-  const canManageSellerBankAccounts = initialSellerBankAccess === true
-    && (!canonicalSession || interfaceAccess.sellerWorkspace || interfaceAccess.administration);
   const hasMaxBankAccounts = bankAccounts.length >= 2;
   const bankOptions = getIsraeliBankOptions();
   const selectedBankIsKnown = bankOptions.some((option) => option.name === bankForm.bankName);
@@ -375,33 +396,79 @@ export function AccountSettingsPanel({
     });
   }
 
-  async function mutateBankAccount(action: "add_bank_account" | "update_bank_account" | "delete_bank_account", payload: Record<string, unknown>) {
+  useEffect(() => {
+    const expectedUserId = settingsActorId;
+    if (!canManageSellerBankAccounts || !expectedUserId) return;
+    const controller = new AbortController();
+    setBankStatus("loading");
+    setBankAccountsMessage(null);
+    void (async () => {
+      try {
+        const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/seller-settings", {
+          cache: "no-store", signal: controller.signal, headers: { "x-alpha-expected-user-id": expectedUserId },
+        });
+        if (controller.signal.aborted) return;
+        const accounts = bankAccountsFromPayload(payload);
+        if (!response.ok || !accounts) throw new Error("Bank accounts unavailable");
+        setBankAccounts(accounts);
+        setBankStatus("ready");
+      } catch {
+        if (!controller.signal.aborted) {
+          setBankStatus("unavailable");
+          setBankAccountsMessage(isAr ? "تعذر تحميل الحسابات البنكية المحفوظة." : "Could not load saved bank accounts.");
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [bankReadRevision, canManageSellerBankAccounts, settingsActorId, isAr, setBankAccountsMessage]);
+
+  async function mutateBankAccount(action: "add_bank_account" | "update_bank_account" | "delete_bank_account", changes: Record<string, unknown>) {
+    const expectedUserId = canonicalUserId ?? userId;
+    if (!canManageSellerBankAccounts || bankStatus !== "ready" || bankActionRef.current || !expectedUserId) return;
+    const controller = new AbortController();
+    bankActionRef.current = controller;
     setBankAccountsBusy(true);
     setBankAccountsMessage(null);
     try {
-      const response = await fetch("/api/alpha-exchange/seller-settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, ...payload }),
+      const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/seller-settings", {
+        method: "PATCH", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": expectedUserId },
+        body: JSON.stringify({ action, ...changes }),
       });
-      const data = await response.json().catch(() => ({})) as { error?: string; bankAccounts?: SellerBankAccount[] };
-      if (!response.ok) {
-        setBankAccountsMessage(isAr ? "تعذر حفظ الحساب البنكي." : (data.error ?? "Failed to save bank account."));
-        return;
+      if (controller.signal.aborted) return;
+      const data = recordValue(payload);
+      const accounts = bankAccountsFromPayload(payload);
+      if (!response.ok || !data || !accounts) throw new Error("Bank save unconfirmed");
+      if (action === "delete_bank_account") {
+        if (data.ok !== true || accounts.some(account => account.id === changes.bankAccountId)) throw new Error("Deletion unconfirmed");
+      } else {
+        const account = data.bankAccount;
+        if (!isSellerBankAccount(account)
+          || (action === "update_bank_account" && account.id !== changes.bankAccountId)
+          || (action === "add_bank_account" && bankAccounts.some(existing => existing.id === account.id))
+          || account.accountHolderName !== String(changes.accountHolderName).trim()
+          || account.bankName !== String(changes.bankName).trim()
+          || account.branchNumber !== String(changes.branchNumber).replace(/\D/g, "")
+          || account.accountLast4 !== String(changes.accountNumber).replace(/\D/g, "").slice(-4)
+          || (changes.isDefault === true && !account.isDefault)
+          || !accounts.some(saved => saved.id === account.id && saved.accountHolderName === account.accountHolderName
+            && saved.bankName === account.bankName && saved.branchNumber === account.branchNumber && saved.accountLast4 === account.accountLast4
+            && saved.isDefault === account.isDefault)) throw new Error("Bank account receipt mismatch");
       }
-      setBankAccounts(Array.isArray(data.bankAccounts) ? data.bankAccounts : []);
-      setBankAccountsMessage(
-        action === "delete_bank_account"
-          ? (isAr ? "تم حذف الحساب البنكي." : "Bank account deleted.")
-          : action === "update_bank_account"
-            ? (isAr ? "تم تحديث الحساب البنكي." : "Bank account updated.")
-            : (isAr ? "تمت إضافة الحساب البنكي." : "Bank account added."),
-      );
+      setBankAccounts(accounts);
+      setBankAccountsMessage(action === "delete_bank_account"
+        ? (isAr ? "تم حذف الحساب البنكي." : "Bank account deleted.")
+        : action === "update_bank_account" ? (isAr ? "تم تحديث الحساب البنكي." : "Bank account updated.")
+          : (isAr ? "تمت إضافة الحساب البنكي." : "Bank account added."));
       resetBankForm();
     } catch {
-      setBankAccountsMessage(isAr ? "تعذر الاتصال بالخادم لحفظ الحساب البنكي." : "Could not reach server to save bank account.");
+      if (!controller.signal.aborted) {
+        setBankStatus("unavailable");
+        setBankAccountsMessage(isAr ? "لم نتمكن من تأكيد تغييرات الحساب البنكي. أعد تحميل الحسابات المحفوظة قبل إجراء تغيير آخر." : "Bank account changes could not be confirmed. Reload saved accounts before making another change.");
+      }
     } finally {
-      setBankAccountsBusy(false);
+      if (bankActionRef.current === controller) bankActionRef.current = null;
+      if (!controller.signal.aborted) setBankAccountsBusy(false);
     }
   }
 
@@ -444,202 +511,237 @@ export function AccountSettingsPanel({
   }
 
   useEffect(() => {
-    if (activeTab !== "notifications" || notifChannelsLoaded) return;
-    let mounted = true;
+    const controller = new AbortController();
+    setChannelStatus("loading");
+    setWhatsappStatus("loading");
+    setPhoneStatus("loading");
+    setChannelMessage(null);
     void (async () => {
-      const channelRes = await fetch("/api/alpha-exchange/notification-preferences", { cache: "no-store" });
-      if (!mounted || !channelRes.ok) return;
-      const channelData = (await channelRes.json()) as {
-        preferences?: { inApp?: boolean; email?: boolean; sms?: boolean };
-        whatsapp?: Partial<WhatsAppChannelState>;
-        phone?: { verified?: boolean; masked?: string | null };
-      };
-      setNotifChannels({
-        inApp: channelData.preferences?.inApp !== false,
-        email: channelData.preferences?.email === true,
-        sms: channelData.preferences?.sms === true,
-      });
-      setWhatsappChannel({ ...DEFAULT_WHATSAPP_CHANNEL, ...channelData.whatsapp });
-      setPhoneVerified(channelData.phone?.verified === true);
-      if (channelData.phone?.masked) setPhone(channelData.phone.masked);
-      setNotifChannelsLoaded(true);
+      try {
+        const { response, payload } = await fetchClientJson<{
+          preferences?: NotificationChannels; whatsapp?: Partial<WhatsAppChannelState>; phone?: { verified?: boolean; masked?: string | null };
+        }>("/api/alpha-exchange/notification-preferences", {
+          cache: "no-store", signal: controller.signal,
+          ...(canonicalUserId ? { headers: { "x-alpha-expected-user-id": canonicalUserId } } : {}),
+        });
+        if (controller.signal.aborted) return;
+        const channels = channelsFromPayload(payload);
+        if (!response.ok || !channels) throw new Error("Notification preferences unavailable");
+        setNotifChannels(channels);
+        const savedWhatsApp = whatsAppFromPayload(payload);
+        if (savedWhatsApp) { setWhatsappChannel(savedWhatsApp); setWhatsappStatus("ready"); setWhatsappMessage(null); }
+        else setWhatsappStatus("unavailable");
+        const savedPhone = payload.phone;
+        if (typeof savedPhone?.verified === "boolean" && (savedPhone.masked === null || typeof savedPhone.masked === "string")
+          && (!savedPhone.verified || typeof savedPhone.masked === "string")) {
+          setPhoneVerified(savedPhone.verified);
+          setVerifiedPhoneMasked(savedPhone.masked ?? null);
+          setPhone(current => !current || current.includes("•") ? savedPhone.masked ?? "" : current);
+          if (phoneRecoveryRef.current && savedPhone.verified) {
+            setPhoneVerificationEditing(false); setPhoneCode(""); setPhoneSentTo(null); setPhone(savedPhone.masked ?? "");
+          }
+          phoneRecoveryRef.current = false;
+          setPhoneStatus("ready");
+        } else setPhoneStatus("unavailable");
+        setChannelStatus("ready");
+      } catch {
+        if (!controller.signal.aborted) { setChannelStatus("unavailable"); setWhatsappStatus("unavailable"); setPhoneStatus("unavailable"); }
+      }
     })();
+    return () => controller.abort();
+  }, [canonicalUserId, channelReadRevision, setChannelMessage, setWhatsappMessage]);
 
-    return () => {
-      mounted = false;
-    };
-  }, [activeTab, notifChannelsLoaded]);
-
-  useEffect(() => {
-    return () => {
-      if (privacySaveTimeoutRef.current) clearTimeout(privacySaveTimeoutRef.current);
-      if (channelSaveTimeoutRef.current) clearTimeout(channelSaveTimeoutRef.current);
-      privacySaveAbortRef.current?.abort();
-      channelSaveAbortRef.current?.abort();
-    };
+  useEffect(() => () => {
+    privacySaveAbortRef.current?.abort();
+    channelSaveAbortRef.current?.abort();
+    bankActionRef.current?.abort();
+    whatsappActionRef.current?.abort();
+    phoneActionRef.current?.abort();
   }, []);
 
-  function saveNotifPrefs(prefs: NotificationPrefs) {
-    setNotifPrefs(prefs);
-    if (userId) localStorage.setItem(`notification_prefs_${userId}`, JSON.stringify(prefs));
-  }
-
-  async function savePrivacyPrefs(prefs: PrivacyPrefs) {
-    setPrivacyPrefs(prefs);
-    setPrivacyMessage(null);
-    if (privacySaveTimeoutRef.current) clearTimeout(privacySaveTimeoutRef.current);
-    privacySaveTimeoutRef.current = setTimeout(async () => {
-      privacySaveAbortRef.current?.abort();
-      const controller = new AbortController();
-      privacySaveAbortRef.current = controller;
-      try {
-        const response = await fetch("/api/auth/profile", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            isProfileHidden: !prefs.public_profile,
-            showTradeStats: prefs.show_trade_stats,
-            showLastActive: prefs.show_last_active,
-            allowDirectMessages: prefs.allow_messages,
-            allowProfileSearch: prefs.search_visibility,
-            showPhonePublic: false,
-            showEmailPublic: false,
-          }),
-        });
-        if (!response.ok) {
-          setPrivacyMessage(isAr ? "تعذر حفظ إعدادات الخصوصية." : "Failed to save privacy settings.");
-        }
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") return;
-        setPrivacyMessage(isAr ? "تعذر حفظ إعدادات الخصوصية." : "Failed to save privacy settings.");
+  async function savePrivacyPrefs(key: PrivacyKey, value: boolean) {
+    if (privacyStatus !== "ready" || privacyBusyRef.current || !userId) return;
+    privacyBusyRef.current = true;
+    setPrivacyBusy(true);
+    setPrivacyPrefs(current => ({ ...current, [key]: value }));
+    setPrivacyMessage(isAr ? "جارٍ حفظ إعدادات الخصوصية…" : "Saving privacy settings…");
+    const controller = new AbortController();
+    privacySaveAbortRef.current = controller;
+    try {
+      const { response, payload } = await fetchClientJson<{ profile?: Record<string, unknown> }>("/api/auth/profile", {
+        method: "PATCH", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": userId },
+        // A change to one preference cannot overwrite a choice changed elsewhere.
+        body: JSON.stringify({ [PRIVACY_FIELDS[key]]: key === "public_profile" ? !value : value }),
+      });
+      if (controller.signal.aborted) return;
+      const saved = privacyFromProfile(payload?.profile);
+      if (!response.ok || payload?.profile?.id !== userId || !saved || saved[key] !== value) throw new Error("Privacy save unconfirmed");
+      setPrivacyPrefs(saved);
+      setPrivacyMessage(isAr ? "تم حفظ إعدادات الخصوصية." : "Privacy settings saved.");
+    } catch {
+      if (!controller.signal.aborted) {
+        setPrivacyStatus("unavailable");
+        setPrivacyMessage(isAr ? "لم نتمكن من تأكيد تغييرات الخصوصية. أعد تحميل الإعدادات المحفوظة قبل إجراء تغيير آخر." : "Privacy changes could not be confirmed. Reload saved settings before making another change.");
       }
-    }, 350);
+    } finally {
+      privacyBusyRef.current = false;
+      if (!controller.signal.aborted) setPrivacyBusy(false);
+    }
   }
 
-  async function saveNotificationChannels(next: { inApp: boolean; email: boolean; sms: boolean }) {
-    setNotifChannels(next);
-    if (channelSaveTimeoutRef.current) clearTimeout(channelSaveTimeoutRef.current);
-    channelSaveTimeoutRef.current = setTimeout(async () => {
-      channelSaveAbortRef.current?.abort();
-      const controller = new AbortController();
-      channelSaveAbortRef.current = controller;
-      try {
-        const response = await fetch("/api/alpha-exchange/notification-preferences", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify(next),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({}));
-          setNotifChannels((current) => ({ ...current, sms: current.sms && !phoneVerified ? false : current.sms }));
-          setPhoneMessage(isAr ? "تعذر حفظ تفضيلات الإشعارات." : (typeof data.error === "string" ? data.error : "Failed to save notification preference."));
-        }
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") return;
-        // keep optimistic state
+  async function saveNotificationChannels(key: keyof NotificationChannels, value: boolean) {
+    const expectedUserId = canonicalUserId ?? userId;
+    if (channelStatus !== "ready" || channelBusyRef.current || !expectedUserId) return;
+    channelBusyRef.current = true;
+    setChannelBusy(true);
+    setNotifChannels(current => ({ ...current, [key]: value }));
+    setChannelMessage(isAr ? "جارٍ حفظ تفضيلات الإشعارات…" : "Saving notification preferences…");
+    const controller = new AbortController();
+    channelSaveAbortRef.current = controller;
+    try {
+      const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/notification-preferences", {
+        method: "PATCH", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": expectedUserId },
+        body: JSON.stringify({ [key]: value }),
+      });
+      if (controller.signal.aborted) return;
+      const saved = channelsFromPayload(payload);
+      if (!response.ok || !saved || saved[key] !== value) throw new Error("Notification save unconfirmed");
+      setNotifChannels(saved);
+      setChannelMessage(isAr ? "تم حفظ تفضيلات الإشعارات." : "Notification preferences saved.");
+      window.dispatchEvent(new CustomEvent("alpha-notification-preferences-changed", { detail: { source: "settings-delivery" } }));
+    } catch {
+      if (!controller.signal.aborted) {
+        setChannelStatus("unavailable");
+        setChannelMessage(isAr ? "لم نتمكن من تأكيد تغييرات الإشعارات. أعد تحميل التفضيلات المحفوظة قبل إجراء تغيير آخر." : "Notification changes could not be confirmed. Reload saved preferences before making another change.");
       }
-
-    }, 300);
+    } finally {
+      channelBusyRef.current = false;
+      if (!controller.signal.aborted) setChannelBusy(false);
+    }
   }
 
-  async function saveWhatsAppChannel(next: Pick<WhatsAppChannelState, "tradeUpdates" | "chatMessages">) {
-    const attemptsNewOptIn = (next.tradeUpdates && !whatsappChannel.tradeUpdates)
-      || (next.chatMessages && !whatsappChannel.chatMessages);
+  async function saveWhatsAppChannel(changes: Partial<Pick<WhatsAppChannelState, "tradeUpdates" | "chatMessages">>) {
+    const expectedUserId = canonicalUserId ?? userId;
+    if (!expectedUserId || channelStatus !== "ready" || whatsappStatus !== "ready" || whatsappActionRef.current) return;
+    const next = { ...whatsappChannel, ...changes };
+    const attemptsNewOptIn = (next.tradeUpdates && !whatsappChannel.tradeUpdates) || (next.chatMessages && !whatsappChannel.chatMessages);
     if (!whatsappChannel.available && attemptsNewOptIn) {
       setWhatsappMessage(whatsAppAvailabilityMessage(whatsappChannel.status, isAr));
       return;
     }
-    if ((next.tradeUpdates || next.chatMessages) && !phoneVerified) {
+    if ((next.tradeUpdates || next.chatMessages) && (!phoneVerified || phoneStatus !== "ready")) {
       setWhatsappMessage(isAr ? "وثّق رقم هاتفك قبل تفعيل إشعارات WhatsApp." : "Verify your phone before enabling WhatsApp notifications.");
       return;
     }
-
-    const previous = whatsappChannel;
-    const keepsWhatsAppEnabled = next.tradeUpdates || next.chatMessages;
+    const controller = new AbortController();
+    whatsappActionRef.current = controller;
     setWhatsappBusy(true);
-    setWhatsappMessage(null);
-    setWhatsappChannel((current) => ({ ...current, ...next }));
+    setWhatsappMessage(isAr ? "جارٍ حفظ تفضيلات WhatsApp…" : "Saving WhatsApp preferences…");
+    setWhatsappChannel(next);
     try {
-      const response = await fetch("/api/alpha-exchange/notification-preferences", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+      const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/notification-preferences", {
+        method: "PATCH", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": expectedUserId },
         body: JSON.stringify({
-          whatsappTradeUpdates: next.tradeUpdates,
-          whatsappChatMessages: next.chatMessages,
-          ...(keepsWhatsAppEnabled ? {
-            whatsappConsentAccepted: true,
-            whatsappConsentVersion: previous.consentVersion,
-          } : {}),
+          ...(changes.tradeUpdates !== undefined ? { whatsappTradeUpdates: changes.tradeUpdates } : {}),
+          ...(changes.chatMessages !== undefined ? { whatsappChatMessages: changes.chatMessages } : {}),
+          ...(next.tradeUpdates || next.chatMessages ? { whatsappConsentAccepted: true, whatsappConsentVersion: whatsappChannel.consentVersion } : {}),
         }),
       });
-      const data = await response.json().catch(() => ({})) as { error?: string; whatsapp?: Partial<WhatsAppChannelState> };
-      if (!response.ok) throw new Error(data.error || "Failed to save WhatsApp notification preferences.");
-      setWhatsappChannel({ ...DEFAULT_WHATSAPP_CHANNEL, ...data.whatsapp });
+      if (controller.signal.aborted) return;
+      const saved = whatsAppFromPayload(payload);
+      if (!response.ok || !saved || (changes.tradeUpdates !== undefined && saved.tradeUpdates !== changes.tradeUpdates)
+        || (changes.chatMessages !== undefined && saved.chatMessages !== changes.chatMessages)
+        || ((saved.tradeUpdates || saved.chatMessages) && !saved.consented)) throw new Error("WhatsApp save unconfirmed");
+      setWhatsappChannel(saved);
       setWhatsappMessage(isAr ? "تم حفظ تفضيلات WhatsApp." : "WhatsApp notification preferences saved.");
-    } catch (error) {
-      setWhatsappChannel(previous);
-      setWhatsappMessage(isAr
-        ? "تعذر حفظ تفضيلات WhatsApp."
-        : (error instanceof Error ? error.message : "Failed to save WhatsApp notification preferences."));
+    } catch {
+      if (!controller.signal.aborted) {
+        setWhatsappStatus("unavailable");
+        setWhatsappMessage(isAr ? "لم نتمكن من تأكيد تغييرات WhatsApp. أعد تحميل التفضيلات المحفوظة قبل إجراء تغيير آخر." : "WhatsApp changes could not be confirmed. Reload saved preferences before making another change.");
+      }
     } finally {
-      setWhatsappBusy(false);
+      if (whatsappActionRef.current === controller) whatsappActionRef.current = null;
+      if (!controller.signal.aborted) setWhatsappBusy(false);
     }
   }
 
   async function sendPhoneCode() {
-    if (phoneBusyRef.current || phoneCooldown > 0 || !phone.trim() || phoneVerificationChannels?.[phoneChannel] === false) return;
+    const expectedUserId = canonicalUserId ?? userId;
+    if (!expectedUserId || phoneStatus !== "ready" || phoneBusyRef.current || phoneCooldown > 0 || !phone.trim() || phoneVerificationChannels?.[phoneChannel] === false) return;
+    const requestedPhone = phone.trim();
+    const requestedChannel = phoneChannel;
+    const controller = new AbortController();
+    phoneActionRef.current = controller;
     phoneBusyRef.current = true;
     setPhoneBusy("send");
     setPhoneMessage(null);
+    setPhoneSentTo(requestedPhone);
+    setPhoneCode("");
+    // A lost receipt can still follow a delivered code. Do not immediately resend.
+    setPhoneCooldown(60);
     try {
-      const requestedPhone = phone.trim();
-      const response = await fetch("/api/alpha-exchange/phone/send-code", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Locale": isAr ? "ar" : "en" },
-        body: JSON.stringify({ phone: requestedPhone, channel: phoneChannel, locale: isAr ? "ar" : "en" }),
+      const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/phone/send-code", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": expectedUserId },
+        body: JSON.stringify({ phone: requestedPhone, channel: requestedChannel, locale }),
       });
-      const data = await response.json().catch(() => ({})) as { error?: string; message?: string };
-      setPhoneMessage(response.ok
-        ? (data.message ?? (isAr ? "تم إرسال رمز التحقق إلى هاتفك." : "Verification code sent to your phone."))
-        : (isAr ? "تعذر إرسال الرمز." : (data.error ?? "Unable to send code.")));
-      if (response.ok) {
-        setPhoneSentTo(requestedPhone);
-        setPhoneCode("");
-        setPhoneCooldown(60);
-      }
+      if (controller.signal.aborted) return;
+      const data = recordValue(payload);
+      if (!response.ok || data?.ok !== true || data.channel !== requestedChannel) throw new Error("Code delivery unconfirmed");
+      setPhoneMessage(isAr ? `تم إرسال رمز التحقق عبر ${requestedChannel === "sms" ? "رسالة نصية" : "WhatsApp"}.` : `Verification code sent via ${requestedChannel === "sms" ? "SMS" : "WhatsApp"}.`);
     } catch {
-      setPhoneMessage(isAr ? "تعذر الاتصال. يرجى المحاولة مرة أخرى." : "Could not connect. Please try again.");
+      if (!controller.signal.aborted) setPhoneMessage(isAr ? "لم نتمكن من تأكيد إرسال الرمز. إذا وصلك رمز فأدخله أدناه. انتظر قبل طلب رمز آخر." : "Code delivery could not be confirmed. If a code arrives, enter it below. Wait before requesting another code.");
     } finally {
+      if (phoneActionRef.current === controller) phoneActionRef.current = null;
       phoneBusyRef.current = false;
-      setPhoneBusy(null);
+      if (!controller.signal.aborted) setPhoneBusy(null);
     }
   }
 
   async function verifyPhoneCode() {
-    if (phoneBusyRef.current || !phoneSentTo || phoneSentTo !== phone.trim() || !/^\d{6}$/.test(phoneCode)) return;
+    const expectedUserId = canonicalUserId ?? userId;
+    if (!expectedUserId || phoneStatus !== "ready" || phoneBusyRef.current || !phoneSentTo || phoneSentTo !== phone.trim() || !/^\d{6}$/.test(phoneCode)) return;
+    const controller = new AbortController();
+    phoneActionRef.current = controller;
     phoneBusyRef.current = true;
     setPhoneBusy("verify");
     setPhoneMessage(null);
     try {
-      const response = await fetch("/api/alpha-exchange/phone/verify-code", { method: "POST", headers: { "Content-Type": "application/json", "X-Locale": isAr ? "ar" : "en" }, body: JSON.stringify({ phone: phoneSentTo, code: phoneCode }) });
-      const data = await response.json().catch(() => ({}));
-      if (response.ok) {
-        setPhoneVerified(true);
-        window.dispatchEvent(new Event("alpha-auth-changed"));
-        setPhoneVerificationEditing(false);
-        setPhoneCode("");
-        setPhoneSentTo(null);
-        setPhoneMessage(isAr ? "تم توثيق رقم الهاتف. يمكنك الآن تفعيل قنوات الهاتف المتاحة." : "Phone verified. You can now enable available phone notification channels.");
-      } else {
-        setPhoneMessage(isAr ? "تعذر التحقق من الرمز." : (data.error ?? "Unable to verify code."));
+      const { response, payload } = await fetchClientJson<unknown>("/api/alpha-exchange/phone/verify-code", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Locale": locale, "x-alpha-expected-user-id": expectedUserId },
+        body: JSON.stringify({ phone: phoneSentTo, code: phoneCode }),
+      });
+      if (controller.signal.aborted) return;
+      const data = recordValue(payload);
+      // These exact store errors confirm a rejected verification; other HTTP 400
+      // responses may come from an uncertain write and still need reconciliation.
+      if (response.status === 400 && (data?.error === "Invalid verification code." || data?.error === "Verification code expired or invalid. Request a new code.")) {
+        setPhoneMessage(data.error === "Invalid verification code."
+          ? (isAr ? "رمز التحقق غير صحيح." : "Invalid verification code.")
+          : (isAr ? "رمز التحقق منتهي الصلاحية أو غير صالح. اطلب رمزًا جديدًا." : "Verification code expired or invalid. Request a new code."));
+        return;
       }
+      if (!response.ok || data?.ok !== true) throw new Error("Phone verification unconfirmed");
+      setPhoneVerified(true);
+      setVerifiedPhoneMasked(`${phoneSentTo.slice(0, 3)}•••${phoneSentTo.slice(-2)}`);
+      window.dispatchEvent(new Event("alpha-auth-changed"));
+      setPhoneVerificationEditing(false);
+      setPhoneCode("");
+      setPhoneSentTo(null);
+      setPhoneMessage(isAr ? "تم توثيق رقم الهاتف. يمكنك الآن تفعيل قنوات الهاتف المتاحة." : "Phone verified. You can now enable available phone notification channels.");
     } catch {
-      setPhoneMessage(isAr ? "تعذر الاتصال. يرجى المحاولة مرة أخرى." : "Could not connect. Please try again.");
+      if (!controller.signal.aborted) {
+        setPhoneStatus("unavailable");
+        setPhoneMessage(isAr ? "لم نتمكن من تأكيد توثيق الهاتف. أعد تحميل حالة الهاتف قبل المحاولة مجددًا." : "Phone verification could not be confirmed. Reload phone status before trying again.");
+      }
     } finally {
+      if (phoneActionRef.current === controller) phoneActionRef.current = null;
       phoneBusyRef.current = false;
-      setPhoneBusy(null);
+      if (!controller.signal.aborted) setPhoneBusy(null);
     }
   }
 
@@ -650,15 +752,6 @@ export function AccountSettingsPanel({
     { key: "privacy", labelEn: "Privacy", labelAr: "الخصوصية" },
     { key: "account", labelEn: "Account", labelAr: "الحساب" },
   ];
-
-  const notifLabels: Record<NotificationKey, { en: string; ar: string }> = {
-    trade_updates: { en: "Trade updates", ar: "تحديثات الصفقات" },
-    purchase_requests: { en: "New purchase requests", ar: "طلبات الشراء الجديدة" },
-    listing_updates: { en: "Listing updates", ar: "تحديثات الإعلانات" },
-    seller_application: { en: "Seller application updates", ar: "تحديثات طلب البائع" },
-    admin_announcements: { en: "Admin announcements", ar: "إعلانات الإدارة" },
-    review_notifications: { en: "Review notifications", ar: "إشعارات التقييمات" },
-  };
 
   const privacyLabels: Record<PrivacyKey, { en: string; ar: string; descEn: string; descAr: string }> = {
     public_profile: {
@@ -974,10 +1067,10 @@ export function AccountSettingsPanel({
                           : "Save up to two bank accounts for Bank Transfer listings."}
                       </p>
                     </div>
-                    {!bankAccountsLoaded ? <span className="text-xs text-[#9CA3AF]">{isAr ? "جارٍ التحميل..." : "Loading..."}</span> : null}
+                    {bankStatus === "loading" ? <span className="text-xs text-[#9CA3AF]">{isAr ? "جارٍ التحميل..." : "Loading..."}</span> : null}
                   </div>
 
-                  {!bankAccountsLoaded ? null : bankAccounts.length === 0 ? (
+                  {bankStatus === "ready" && bankAccounts.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[#C9A227]/45 bg-[#C9A227]/10 p-3 text-sm text-[#FDE68A]">
                       <p className="font-medium">{isAr ? "لا توجد حسابات بنكية محفوظة." : "No saved bank accounts yet."}</p>
                       <p className="mt-1 text-xs text-[#E5E7EB]">{isAr ? "أضف حسابك البنكي الأول للبدء في إنشاء عروض التحويل البنكي." : "Add your first bank account to start creating Bank Transfer listings."}</p>
@@ -994,10 +1087,10 @@ export function AccountSettingsPanel({
                               <p className="text-xs text-[#D1D5DB]">{isAr ? "الحساب" : "Account"}: <span className="text-white"><bdi dir="ltr">{account.maskedAccountNumber ?? `****${account.accountLast4}`}</bdi></span></p>
                             </div>
                             <div className="flex gap-2">
-                              <Button type="button" size="sm" variant="secondary" disabled={bankAccountsBusy} onClick={() => startEditBankAccount(account)}>
+                              <Button type="button" size="sm" variant="secondary" disabled={bankStatus !== "ready" || bankAccountsBusy} onClick={() => startEditBankAccount(account)}>
                                 {isAr ? "تعديل" : "Edit"}
                               </Button>
-                              <Button type="button" size="sm" variant="secondary" disabled={bankAccountsBusy} onClick={() => void handleDeleteBankAccount(account.id)}>
+                              <Button type="button" size="sm" variant="secondary" disabled={bankStatus !== "ready" || bankAccountsBusy} onClick={() => void handleDeleteBankAccount(account.id)}>
                                 {isAr ? "حذف" : "Delete"}
                               </Button>
                             </div>
@@ -1011,11 +1104,13 @@ export function AccountSettingsPanel({
                     <Input
                       aria-label={isAr ? "اسم صاحب الحساب" : "Account holder name"}
                       placeholder={isAr ? "اسم صاحب الحساب" : "Account holder name"}
+                      disabled={bankStatus !== "ready" || bankAccountsBusy}
                       value={bankForm.accountHolderName}
                       onChange={(event) => setBankForm((prev) => ({ ...prev, accountHolderName: event.target.value }))}
                     />
                     <select
                       aria-label={isAr ? "اختر البنك" : "Select bank"}
+                      disabled={bankStatus !== "ready" || bankAccountsBusy}
                       value={bankForm.bankName}
                       onChange={(event) => setBankForm((prev) => ({ ...prev, bankName: event.target.value }))}
                       className="h-11 w-full rounded-xl border border-white/10 bg-[#080808] px-3 text-sm text-white outline-none transition focus:border-[#C9A227] focus:ring-2 focus:ring-[#C9A227]/25"
@@ -1034,6 +1129,7 @@ export function AccountSettingsPanel({
                       dir="ltr"
                       aria-label={isAr ? "رقم الفرع" : "Branch number"}
                       placeholder={isAr ? "رقم الفرع" : "Branch number"}
+                      disabled={bankStatus !== "ready" || bankAccountsBusy}
                       value={bankForm.branchNumber}
                       onChange={(event) => setBankForm((prev) => ({ ...prev, branchNumber: event.target.value }))}
                     />
@@ -1041,6 +1137,7 @@ export function AccountSettingsPanel({
                       dir="ltr"
                       aria-label={isAr ? "رقم الحساب" : "Account number"}
                       placeholder={isAr ? "رقم الحساب" : "Account number"}
+                      disabled={bankStatus !== "ready" || bankAccountsBusy}
                       value={bankForm.accountNumber}
                       onChange={(event) => setBankForm((prev) => ({ ...prev, accountNumber: event.target.value }))}
                     />
@@ -1048,6 +1145,7 @@ export function AccountSettingsPanel({
                   <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB]">
                     <input
                       type="checkbox"
+                      disabled={bankStatus !== "ready" || bankAccountsBusy}
                       checked={bankForm.isDefault}
                       onChange={(event) => setBankForm((prev) => ({ ...prev, isDefault: event.target.checked }))}
                     />
@@ -1056,7 +1154,7 @@ export function AccountSettingsPanel({
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
-                      disabled={bankAccountsBusy || (!editingBankAccountId && hasMaxBankAccounts)}
+                      disabled={bankStatus !== "ready" || bankAccountsBusy || (!editingBankAccountId && hasMaxBankAccounts)}
                       onClick={() => void handleBankAccountSubmit()}
                     >
                       {bankAccountsBusy
@@ -1074,7 +1172,8 @@ export function AccountSettingsPanel({
                   {hasMaxBankAccounts && !editingBankAccountId ? (
                     <p className="text-xs text-amber-300">{isAr ? "وصلت إلى الحد الأقصى (حسابان بنكيان). احذف حسابًا قبل إضافة آخر." : "You reached the maximum (2 bank accounts). Delete one before adding another."}</p>
                   ) : null}
-                  {bankAccountsMessage ? <ActionFeedback revealKey={bankAccountsMessageFeedbackKey} as="p" className="text-xs text-[#FDE68A]">{bankAccountsMessage}</ActionFeedback> : null}
+                  {bankAccountsMessage ? <ActionFeedback revealKey={bankAccountsMessageFeedbackKey} as="p" role={bankStatus === "unavailable" ? "alert" : "status"} className="text-xs text-[#FDE68A]">{bankAccountsMessage}</ActionFeedback> : null}
+                  {bankStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => setBankReadRevision(value => value + 1)}>{isAr ? "إعادة تحميل الحسابات البنكية" : "Reload bank accounts"}</Button> : null}
                 </div>
               ) : null}
             </CardContent>
@@ -1128,43 +1227,51 @@ export function AccountSettingsPanel({
                 <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] p-4">
                   <span className="text-sm text-[#D1D5DB]">{isAr ? "إشعارات داخل المنصة" : "In-app notifications"}</span>
                   <PillToggle
+                    label={isAr ? "إشعارات داخل المنصة" : "In-app notifications"}
                     checked={notifChannels.inApp}
-                    onChange={(v) => void saveNotificationChannels({ ...notifChannels, inApp: v })}
+                    disabled={channelStatus !== "ready" || channelBusy}
+                    onChange={(v) => void saveNotificationChannels("inApp", v)}
                   />
                 </div>
                 <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] p-4">
                   <span className="text-sm text-[#D1D5DB]">{isAr ? "إشعارات البريد الإلكتروني" : "Email notifications"}</span>
                   <PillToggle
+                    label={isAr ? "إشعارات البريد الإلكتروني" : "Email notifications"}
                     checked={notifChannels.email}
-                    onChange={(v) => void saveNotificationChannels({ ...notifChannels, email: v })}
+                    disabled={channelStatus !== "ready" || channelBusy}
+                    onChange={(v) => void saveNotificationChannels("email", v)}
                   />
                 </div>
                 {smsDeliveryEnabled ? <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] p-4">
                   <span className="text-sm text-[#D1D5DB]">{isAr ? "إشعارات الرسائل النصية" : "SMS notifications"}</span>
                   <PillToggle
+                    label={isAr ? "إشعارات الرسائل النصية" : "SMS notifications"}
                     checked={notifChannels.sms}
+                    disabled={channelStatus !== "ready" || phoneStatus !== "ready" || channelBusy}
                     onChange={(v) => {
                       if (v && !phoneVerified) {
                         setPhoneMessage(isAr ? "وثّق رقم هاتفك قبل تفعيل إشعارات SMS." : "Verify your phone number before enabling SMS notifications.");
                         return;
                       }
-                      void saveNotificationChannels({ ...notifChannels, sms: v });
+                      void saveNotificationChannels("sms", v);
                     }}
                   />
                 </div> : null}
                 {phoneVerificationEnabled ? <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-2">
                   <p className="text-sm text-[#D1D5DB]">{phoneVerified ? (isAr ? "رقم الهاتف موثّق لخدمات الهاتف وWhatsApp." : "Phone verified for phone and WhatsApp services.") : (isAr ? "وثّق رقم هاتفك مع رمز الدولة." : "Verify your phone number, including its country code.")}</p>
-                  {phoneVerified && !phoneVerificationEditing ? <Button type="button" variant="secondary" onClick={() => { setPhoneVerificationEditing(true); setPhone(""); setPhoneCode(""); setPhoneMessage(null); }}>{isAr ? "إعادة التحقق من الهاتف" : "Reverify phone"}</Button> : null}
+                  {phoneVerified && verifiedPhoneMasked ? <p className="text-xs text-[#9CA3AF]"><bdi dir="ltr">{verifiedPhoneMasked}</bdi></p> : null}
+                  {phoneVerified && !phoneVerificationEditing ? <Button type="button" variant="secondary" disabled={phoneStatus !== "ready" || Boolean(phoneBusy)} onClick={() => { setPhoneVerificationEditing(true); setPhone(""); setPhoneCode(""); setPhoneMessage(null); }}>{isAr ? "إعادة التحقق من الهاتف" : "Reverify phone"}</Button> : null}
                   {(!phoneVerified || phoneVerificationEditing) && <div className="space-y-3">
-                    <PhoneVerificationChannelPicker locale={isAr ? "ar" : "en"} value={phoneChannel} onChange={setPhoneChannel} disabled={Boolean(phoneBusy)} channels={phoneVerificationChannels} />
+                    <PhoneVerificationChannelPicker locale={isAr ? "ar" : "en"} value={phoneChannel} onChange={setPhoneChannel} disabled={phoneStatus !== "ready" || Boolean(phoneBusy)} channels={phoneVerificationChannels} />
                     <div className="flex flex-wrap gap-2">
-                    <Input type="tel" autoComplete="tel" dir="ltr" maxLength={30} disabled={Boolean(phoneBusy)} aria-label={isAr ? "رقم الهاتف" : "Phone number"} value={phone} onChange={(event) => { setPhone(event.target.value); setPhoneCode(""); setPhoneSentTo(null); setPhoneMessage(null); }} placeholder="+972 50 123 4567" className="max-w-xs" />
-                    <Button type="button" variant="secondary" loading={phoneBusy === "send"} disabled={Boolean(phoneBusy) || !phone.trim() || phoneCooldown > 0 || phoneVerificationChannels?.[phoneChannel] === false} onClick={() => void sendPhoneCode()}>{phoneCooldown > 0 ? (isAr ? `أعد الإرسال بعد ${phoneCooldown} ثانية` : `Resend in ${phoneCooldown}s`) : (isAr ? "إرسال الرمز" : "Send code")}</Button>
-                    <Input type="text" inputMode="numeric" dir="ltr" autoComplete="one-time-code" maxLength={6} disabled={!phoneSentTo || Boolean(phoneBusy)} aria-label={isAr ? "رمز التحقق" : "Verification code"} value={phoneCode} onChange={(event) => setPhoneCode(normalizePhoneVerificationCodeInput(event.target.value))} placeholder={isAr ? "رمز من 6 أرقام" : "6-digit code"} className="max-w-36" />
-                    <Button type="button" loading={phoneBusy === "verify"} disabled={Boolean(phoneBusy) || !phoneSentTo || !/^\d{6}$/.test(phoneCode)} onClick={() => void verifyPhoneCode()}>{isAr ? "تحقق" : "Verify"}</Button>
+                    <Input type="tel" autoComplete="tel" dir="ltr" maxLength={30} disabled={phoneStatus !== "ready" || Boolean(phoneBusy)} aria-label={isAr ? "رقم الهاتف" : "Phone number"} value={phone} onChange={(event) => { setPhone(event.target.value); setPhoneCode(""); setPhoneSentTo(null); setPhoneMessage(null); }} placeholder="+972 50 123 4567" className="max-w-xs" />
+                    <Button type="button" variant="secondary" loading={phoneBusy === "send"} disabled={phoneStatus !== "ready" || Boolean(phoneBusy) || !phone.trim() || phoneCooldown > 0 || phoneVerificationChannels?.[phoneChannel] === false} onClick={() => void sendPhoneCode()}>{phoneCooldown > 0 ? (isAr ? `أعد الإرسال بعد ${phoneCooldown} ثانية` : `Resend in ${phoneCooldown}s`) : (isAr ? "إرسال الرمز" : "Send code")}</Button>
+                    <Input type="text" inputMode="numeric" dir="ltr" autoComplete="one-time-code" maxLength={6} disabled={phoneStatus !== "ready" || !phoneSentTo || Boolean(phoneBusy)} aria-label={isAr ? "رمز التحقق" : "Verification code"} value={phoneCode} onChange={(event) => setPhoneCode(normalizePhoneVerificationCodeInput(event.target.value))} placeholder={isAr ? "رمز من 6 أرقام" : "6-digit code"} className="max-w-36" />
+                    <Button type="button" loading={phoneBusy === "verify"} disabled={phoneStatus !== "ready" || Boolean(phoneBusy) || !phoneSentTo || !/^\d{6}$/.test(phoneCode)} onClick={() => void verifyPhoneCode()}>{isAr ? "تحقق" : "Verify"}</Button>
                     </div>
                   </div>}
-                  {phoneMessage && <ActionFeedback revealKey={phoneMessageFeedbackKey} as="p" className="text-sm text-[#C9A227]">{phoneMessage}</ActionFeedback>}
+                  {phoneMessage || phoneStatus !== "ready" ? <ActionFeedback revealKey={phoneMessageFeedbackKey} as="p" role={phoneStatus === "unavailable" ? "alert" : "status"} className="text-sm text-[#C9A227]">{phoneMessage ?? (phoneStatus === "loading" ? (isAr ? "جارٍ تحميل حالة الهاتف…" : "Loading phone status…") : (isAr ? "تعذر تحميل حالة الهاتف." : "Could not load phone status."))}</ActionFeedback> : null}
+                  {phoneStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => { phoneRecoveryRef.current = true; setPhoneMessage(null); setChannelReadRevision(value => value + 1); }}>{isAr ? "إعادة تحميل حالة الهاتف" : "Reload phone status"}</Button> : null}
                 </div> : (
                   <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 p-4 text-sm text-sky-100">
                     {isAr
@@ -1177,29 +1284,31 @@ export function AccountSettingsPanel({
                     <div>
                       <p className="text-sm font-semibold text-white">WhatsApp Business</p>
                       <p className="mt-1 text-xs text-[#9CA3AF]">
-                        {brandText(whatsAppAvailabilityMessage(whatsappChannel.status, isAr))}
+                        {brandText(whatsappStatus === "ready" ? whatsAppAvailabilityMessage(whatsappChannel.status, isAr)
+                          : (isAr ? "ستظهر حالة القناة بعد تحميل إعداداتك المحفوظة." : "Channel availability is shown after your saved settings load."))}
                       </p>
                     </div>
                     <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${whatsappChannel.sendingEnabled ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-200"}`}>
-                      {whatsappChannel.sendingEnabled
-                        ? (isAr ? "مفعّل" : "Active")
-                        : (isAr ? "غير مفعّل" : "Not active")}
+                      {whatsappStatus !== "ready" ? (isAr ? "الحالة غير مؤكدة" : "Status unconfirmed")
+                        : whatsappChannel.sendingEnabled ? (isAr ? "مفعّل" : "Active") : (isAr ? "غير مفعّل" : "Not active")}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-black/20 p-3">
                     <span className="text-sm text-[#D1D5DB]">{isAr ? "تحديثات الطلب وغرفة التداول" : "Request and Trade Room updates"}</span>
                     <PillToggle
+                      label={isAr ? "تحديثات الطلب وغرفة التداول" : "Request and Trade Room updates"}
                       checked={whatsappChannel.tradeUpdates}
-                      disabled={whatsappBusy || !whatsappChannel.available || !phoneVerified}
-                      onChange={(value) => void saveWhatsAppChannel({ ...whatsappChannel, tradeUpdates: value })}
+                      disabled={channelStatus !== "ready" || whatsappStatus !== "ready" || phoneStatus !== "ready" || whatsappBusy || !whatsappChannel.available || !phoneVerified}
+                      onChange={(value) => void saveWhatsAppChannel({ tradeUpdates: value })}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-black/20 p-3">
                     <span className="text-sm text-[#D1D5DB]">{isAr ? "تنبيه بوجود رسالة جديدة" : "New message waiting alerts"}</span>
                     <PillToggle
+                      label={isAr ? "تنبيه بوجود رسالة جديدة" : "New message waiting alerts"}
                       checked={whatsappChannel.chatMessages}
-                      disabled={whatsappBusy || !whatsappChannel.available || !phoneVerified}
-                      onChange={(value) => void saveWhatsAppChannel({ ...whatsappChannel, chatMessages: value })}
+                      disabled={channelStatus !== "ready" || whatsappStatus !== "ready" || phoneStatus !== "ready" || whatsappBusy || !whatsappChannel.available || !phoneVerified}
+                      onChange={(value) => void saveWhatsAppChannel({ chatMessages: value })}
                     />
                   </div>
                   <p className="text-xs leading-5 text-[#9CA3AF]">
@@ -1211,36 +1320,22 @@ export function AccountSettingsPanel({
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={whatsappBusy}
+                      disabled={channelStatus !== "ready" || whatsappStatus !== "ready" || whatsappBusy}
                       onClick={() => void saveWhatsAppChannel({ tradeUpdates: false, chatMessages: false })}
                     >
                       {isAr ? "إيقاف جميع إشعارات WhatsApp" : "Turn off all WhatsApp notifications"}
                     </Button>
                   ) : null}
-                  {whatsappMessage ? <ActionFeedback revealKey={whatsappMessageFeedbackKey} as="p" role="status" className="text-xs text-[#C9A227]">{whatsappMessage}</ActionFeedback> : null}
+                  {whatsappMessage || whatsappStatus !== "ready" ? <ActionFeedback revealKey={whatsappMessageFeedbackKey} as="p" role={whatsappStatus === "unavailable" ? "alert" : "status"} className="text-xs text-[#C9A227]">{whatsappMessage ?? (whatsappStatus === "loading" ? (isAr ? "جارٍ تحميل تفضيلات WhatsApp…" : "Loading WhatsApp preferences…") : (isAr ? "تعذر تحميل تفضيلات WhatsApp المحفوظة." : "Could not load saved WhatsApp preferences."))}</ActionFeedback> : null}
+                  {whatsappStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => setChannelReadRevision(value => value + 1)}>{isAr ? "إعادة تحميل تفضيلات WhatsApp" : "Reload WhatsApp preferences"}</Button> : null}
                 </div> : null}
               </div>
-              <div className="space-y-3">
-                {NOTIFICATION_KEYS.filter((key) => !canonicalSession || key === "admin_announcements"
-                  || (key === "seller_application" ? interfaceAccess.canApplyToSell || interfaceAccess.pendingSeller
-                    : key === "purchase_requests" || key === "listing_updates" ? interfaceAccess.sellerWorkspace || interfaceAccess.administration
-                      : interfaceAccess.trading)).map((key) => (
-                  <div key={key} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] p-4">
-                    <span className="text-sm text-[#D1D5DB]">
-                      {isAr ? notifLabels[key].ar : notifLabels[key].en}
-                    </span>
-                    <PillToggle
-                      checked={notifPrefs[key]}
-                      onChange={(v) => saveNotifPrefs({ ...notifPrefs, [key]: v })}
-                    />
-                  </div>
-                ))}
-              </div>
-              {privacyMessage ? (
-                <ActionFeedback revealKey={privacyMessageFeedbackKey} as="p" role="alert" className="rounded-xl border border-red-500/30 bg-red-950/20 p-3 text-sm text-red-300">
-                  {privacyMessage}
-                </ActionFeedback>
-              ) : null}
+              {channelStatus !== "ready" || channelMessage ? <ActionFeedback revealKey={channelFeedbackKey} as="p" role={channelStatus === "unavailable" ? "alert" : "status"} className="rounded-xl border border-white/15 bg-white/[0.02] p-3 text-sm text-[#D1D5DB]">
+                {channelMessage ?? (channelStatus === "loading"
+                  ? (isAr ? "جارٍ تحميل تفضيلات الإشعارات…" : "Loading notification preferences…")
+                  : (isAr ? "تعذر تحميل تفضيلات الإشعارات المحفوظة." : "Could not load saved notification preferences."))}
+              </ActionFeedback> : null}
+              {channelStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => setChannelReadRevision(value => value + 1)}>{isAr ? "إعادة تحميل تفضيلات الإشعارات" : "Reload notification preferences"}</Button> : null}
             </CardContent>
           </Card>
         )}
@@ -1270,12 +1365,20 @@ export function AccountSettingsPanel({
                       </p>
                     </div>
                     <PillToggle
+                      label={isAr ? privacyLabels[key].ar : privacyLabels[key].en}
                       checked={privacyPrefs[key]}
-                      onChange={(v) => void savePrivacyPrefs({ ...privacyPrefs, [key]: v })}
+                      disabled={privacyStatus !== "ready" || privacyBusy}
+                      onChange={(v) => void savePrivacyPrefs(key, v)}
                     />
                   </div>
                 ))}
               </div>
+              {privacyStatus !== "ready" || privacyMessage ? <ActionFeedback revealKey={privacyMessageFeedbackKey} as="p" role={privacyStatus === "unavailable" ? "alert" : "status"} className="rounded-xl border border-white/15 bg-white/[0.02] p-3 text-sm text-[#D1D5DB]">
+                {privacyMessage ?? (privacyStatus === "loading"
+                  ? (isAr ? "جارٍ تحميل إعدادات الخصوصية…" : "Loading privacy settings…")
+                  : (isAr ? "تعذر تحميل إعدادات الخصوصية المحفوظة." : "Could not load saved privacy settings."))}
+              </ActionFeedback> : null}
+              {privacyStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => setPrivacyReadRevision(value => value + 1)}>{isAr ? "إعادة تحميل إعدادات الخصوصية" : "Reload privacy settings"}</Button> : null}
             </CardContent>
           </Card>
         )}
@@ -1290,20 +1393,16 @@ export function AccountSettingsPanel({
               <CardContent className="space-y-3">
                 <p className="text-sm text-[#D1D5DB]">
                   {isAr
-                    ? "سنرسل بيانات حسابك عبر البريد الإلكتروني خلال 24 ساعة."
-                    : "We'll email your account data within 24 hours."}
+                    ? "اطلب نسخة من بياناتك عبر نموذج الدعم. سيتحقق الفريق من ملكية الحساب ويرتّب تسليم البيانات بأمان."
+                    : "Request a copy of your data through the support form. The team will verify account ownership and arrange secure delivery."}
                 </p>
-                <Button
-                  variant="secondary"
-                  onClick={() => setExportMessage(isAr ? "تم استلام طلب التصدير. سيتم إرسال البيانات خلال 24 ساعة." : "Export request received. Data will be emailed within 24 hours.")}
+                <Link
+                  className={buttonVariants({ variant: "secondary" })}
+                  href="/contact?topic=account-data-export"
+                  locale={locale}
                 >
-                  {isAr ? "تصدير بيانات الحساب" : "Export Account Data"}
-                </Button>
-                {exportMessage && (
-                  <ActionFeedback revealKey={exportMessageFeedbackKey} as="p" className="rounded-xl border border-[#C9A227]/25 bg-[#C9A227]/5 p-3 text-sm text-[#C9A227]">
-                    {exportMessage}
-                  </ActionFeedback>
-                )}
+                  {isAr ? "طلب بيانات الحساب" : "Request account data"}
+                </Link>
               </CardContent>
             </Card>
 

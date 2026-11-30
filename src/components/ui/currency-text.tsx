@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { formatMoneyNumber, splitAccentText } from "@/lib/accent-text";
+import { formatMoneyAmount, formatMoneyNumber, splitAccentText } from "@/lib/accent-text";
 
 const defaultOptions = { groupQuantities: true } as const;
 const numericPrice = /^(?=[^\n]*[0-9٠-٩۰-۹])[+−$₪\s0-9٠-٩۰-۹,.٫٬/–—:=-]*(?:USDT?|ILS|NIS)?[+−$₪\s0-9٠-٩۰-۹,.٫٬/–—:=-]*$/i;
 
 /** Brand and currency accents render with React, including SSR and live updates. */
-export function currencyText(value: ReactNode, options: { groupNumbers?: boolean; groupQuantities?: boolean } = defaultOptions): ReactNode {
+export function currencyText(value: ReactNode, options: { groupNumbers?: boolean; groupQuantities?: boolean; preserveMoneyPrecision?: boolean } = defaultOptions): ReactNode {
   if (Array.isArray(value)) {
     // JSX splits a price such as "$" + value across adjacent children.
     const children: ReactNode[] = [];
@@ -23,7 +23,7 @@ export function currencyText(value: ReactNode, options: { groupNumbers?: boolean
   }
   if (typeof value === "number") return options.groupNumbers === false ? value : formatMoneyNumber(value);
   if (typeof value !== "string") return value;
-  const parts = splitAccentText(value, options);
+  const parts = splitAccentText(value, { ...defaultOptions, ...options });
   if (!parts) return value;
   return parts.map(({ text, tone }, index) => {
     if (!tone) return text;
@@ -37,6 +37,6 @@ export function currencyText(value: ReactNode, options: { groupNumbers?: boolean
 export const brandText = currencyText;
 
 /** Explicit money value when its currency is shown in a separate label. */
-export function moneyText(value: string | number): ReactNode {
-  return <span className="currency-money">{formatMoneyNumber(value)}</span>;
+export function moneyText(value: string | number, options: { preserveMoneyPrecision?: boolean } = {}): ReactNode {
+  return <bdi dir="ltr" className="currency-money currency-usdt">{options.preserveMoneyPrecision ? formatMoneyNumber(value) : formatMoneyAmount(value)}</bdi>;
 }

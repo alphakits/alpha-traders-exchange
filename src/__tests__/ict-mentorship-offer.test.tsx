@@ -31,7 +31,7 @@ it.each(["en", "ar"] as const)("shows one programme and the confirmed %s startin
   const html = renderToStaticMarkup(await MentorshipPage({ params: Promise.resolve({ locale }) }));
   expect(html).toContain('name="experience"');
   const rendered = new DOMParser().parseFromString(html, "text/html");
-  expect(Array.from(rendered.querySelectorAll("dd .currency-money[dir=ltr]"), (price) => price.textContent)).toEqual(["₪6,700", "₪7,500"]);
+  expect(Array.from(rendered.querySelectorAll("dd .currency-money[dir=ltr]"), (price) => price.textContent)).toEqual(["₪6,700.00", "₪7,500.00"]);
   expect(html).not.toMatch(/₪6,?500/);
 });
 
@@ -40,12 +40,12 @@ it.each(["en", "ar"] as const)("keeps the %s tuition, FAQ and enquiry reply in s
   now.mockReturnValue(Date.parse("2026-11-30T21:59:59.999Z"));
   const page = () => MentorshipPage({ params: Promise.resolve({ locale }) }).then(renderToStaticMarkup);
   const november = new DOMParser().parseFromString(await page(), "text/html");
-  expect(Array.from(november.querySelectorAll("dd .currency-money"), el => el.textContent)).toEqual(["₪6,030", "₪6,750"]);
+  expect(Array.from(november.querySelectorAll("dd .currency-money"), el => el.textContent)).toEqual(["₪6,030.00", "₪6,750.00"]);
   expect(november.querySelector("#faq")?.textContent).toContain("₪6,030");
   expect(learningInformationReply(locale)).toContain("₪6,750");
   now.mockReturnValue(Date.parse("2026-11-30T22:00:00.000Z"));
   const december = await page();
-  const increase = locale === "ar" ? "بنسبة 10% على الأقل" : "at least 10%";
+  const increase = locale === "ar" ? "ترتفع الرسوم بنسبة 10%." : "Tuition rises by 10%.";
   expect(december).toContain(increase);
   expect(december).toContain('name="experience"');
   expect(december).not.toMatch(/6,030|6,750|6,700|7,500/);

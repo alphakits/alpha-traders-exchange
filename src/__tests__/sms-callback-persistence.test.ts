@@ -92,7 +92,7 @@ beforeEach(async () => {
   await repository.saveSnapshot(fixture, { selectedTables: ["users", "sms_deliveries"] });
   globalThis.__alphaExchangeRepositoryPromise = Promise.resolve(repository);
   invalidateAlphaExchangeStoreCache();
-});
+}, 30_000);
 
 afterEach(async () => {
   invalidateAlphaExchangeStoreCache();

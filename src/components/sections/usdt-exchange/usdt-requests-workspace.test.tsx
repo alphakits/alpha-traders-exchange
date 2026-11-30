@@ -111,7 +111,7 @@ describe("USDT request workspace", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(base)));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" />);
     fireEvent.click(await screen.findByRole("button", { name: "Create a request" }));
-    const selected = control === "select" ? screen.getByLabelText("Network") : screen.getByRole("button", { name: "5,000 USDT" });
+    const selected = control === "select" ? screen.getByLabelText("Network") : screen.getByRole("button", { name: "5,000.00 USDT" });
     await act(async () => { selected.focus(); });
     act(() => { frames.splice(0).forEach(callback => callback(0)); });
     expect(document.activeElement).toBe(selected);
@@ -346,7 +346,7 @@ describe("USDT request workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Edit request" }));
     latest = { ...latest, revision: 2, state: "cancelled", amount: "2000" };
     fireEvent.focus(window);
-    await screen.findByRole("heading", { name: /2,000 USDT/ });
+    await screen.findByRole("heading", { name: /2,000\.00 USDT/ });
     expect((screen.getByLabelText("Amount (USDT)") as HTMLInputElement).value).toBe("1,000");
     expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(screen.getByRole("form", { name: "Request details" }));
@@ -434,7 +434,7 @@ describe("USDT request workspace", () => {
     fireEvent.change(listing, { target: { value: "listing-one" } });
     fireEvent.change(screen.getByLabelText("Your response price (ILS)"), { target: { value: "3.25" } });
     latest = { ...latest, revision: 2, amount: "2000" }; fireEvent.focus(window);
-    await screen.findByRole("heading", { name: /2,000 USDT/ });
+    await screen.findByRole("heading", { name: /2,000\.00 USDT/ });
     await waitFor(() => expect(listing.value).toBe(""));
     expect((screen.getByLabelText("Your response price (ILS)") as HTMLInputElement).value).toBe("");
     expect((screen.getByRole("button", { name: "Send response" }) as HTMLButtonElement).disabled).toBe(true);

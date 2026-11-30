@@ -1,5 +1,9 @@
 "use client";
 
+import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-locale";
+
+import { roomText } from "@/lib/trade-room-copy";
+
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, LoaderCircle, X } from "lucide-react";
@@ -15,6 +19,7 @@ type Props = {
 
 /** Keep authenticated receipts in the trade room, with an always-visible exit. */
 export function TradeEvidenceViewer({ requestId, evidence, isAr, className }: Props) {
+  const roomLocale = useTradeRoomLocale(isAr ? "ar" : "en");
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -39,11 +44,11 @@ export function TradeEvidenceViewer({ requestId, evidence, isAr, className }: Pr
   }, [open]);
 
   return <>
-    <button ref={triggerRef} type="button" aria-haspopup="dialog" className={className ?? "mt-2 inline-flex min-h-11 items-center break-all text-start text-[#C9A227] hover:underline"}
+    <button ref={triggerRef} type="button" aria-haspopup="dialog" className={className ?? "mt-2 inline-flex min-h-11 items-center break-all text-start text-[#A9D8F3] hover:underline"}
       onClick={() => { setLoaded(false); setFailed(false); setOpen(true); }}>
       {currencyText(evidence.fileName)}
     </button>
-    {open ? createPortal(<dialog ref={dialogRef} aria-labelledby={titleId} dir={isAr ? "rtl" : "ltr"}
+    {open ? createPortal(<dialog ref={dialogRef} aria-labelledby={titleId} dir={roomLocale === "en" ? "ltr" : "rtl"}
       className="fixed inset-0 m-0 h-[100dvh] max-h-none w-screen max-w-none border-0 bg-black/85 p-3 text-white backdrop:bg-black/70 sm:p-6"
       onCancel={(event) => { event.preventDefault(); event.stopPropagation(); setOpen(false); }}
       onKeyDown={(event) => {
@@ -62,26 +67,26 @@ export function TradeEvidenceViewer({ requestId, evidence, isAr, className }: Pr
         <header className="flex shrink-0 items-center gap-3 border-b border-white/15 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <h2 id={titleId} className="line-clamp-2 min-w-0 flex-1 break-all text-sm font-semibold">{currencyText(evidence.fileName)}</h2>
           <button type="button" autoFocus onClick={() => setOpen(false)}
-            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-3 text-sm font-semibold hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C9A227]">
-            <X className="h-5 w-5" aria-hidden="true" />{isAr ? "إغلاق" : "Close"}
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-3 text-sm font-semibold hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#A9D8F3]">
+            <X className="h-5 w-5" aria-hidden="true" />{roomText(roomLocale, isAr ? "إغلاق" : "Close", "Close")}
           </button>
         </header>
         <div className="relative min-h-0 flex-1 overflow-auto overscroll-contain p-3">
           {isImage && !failed ? <>
             {!loaded ? <p role="status" className="absolute inset-x-3 top-3 flex items-center justify-center gap-2 text-sm text-[#D1D5DB]">
-              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{isAr ? "جارٍ تحميل الصورة…" : "Loading image…"}
+              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{roomText(roomLocale, isAr ? "جارٍ تحميل الصورة…" : "Loading image…", "Loading image…")}
             </p> : null}
             {/* Authenticated private bytes must load directly, without an image-optimization proxy. */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={source} alt={evidence.fileName} className="h-full w-full object-contain" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
           </> : <p role={failed ? "alert" : undefined} className="p-4 text-center text-sm text-[#D1D5DB]">
-            {failed ? (isAr ? "تعذر تحميل الصورة. يمكنك تنزيل الملف أو إغلاق العارض والمحاولة مجددًا." : "The image could not load. Download the file, or close the viewer and try again.")
-              : (isAr ? "نزّل هذا المستند لعرضه على جهازك." : "Download this document to view it on your device.")}
+            {failed ? (roomText(roomLocale, isAr ? "تعذر تحميل الصورة. يمكنك تنزيل الملف أو إغلاق العارض والمحاولة مجددًا." : "The image could not load. Download the file, or close the viewer and try again.", "The image could not load. Download the file, or close the viewer and try again."))
+              : (roomText(roomLocale, isAr ? "نزّل هذا المستند لعرضه على جهازك." : "Download this document to view it on your device.", "Download this document to view it on your device."))}
           </p>}
         </div>
         <footer className="shrink-0 border-t border-white/15 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <a href={source} download={evidence.fileName} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm text-[#FDE68A] underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C9A227]">
-            <Download className="h-4 w-4" aria-hidden="true" />{isAr ? "تنزيل الملف" : "Download file"}
+          <a href={source} download={evidence.fileName} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm text-[#A9D8F3] underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#A9D8F3]">
+            <Download className="h-4 w-4" aria-hidden="true" />{roomText(roomLocale, isAr ? "تنزيل الملف" : "Download file", "Download file")}
           </a>
         </footer>
       </section>

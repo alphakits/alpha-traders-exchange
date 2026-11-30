@@ -33,6 +33,31 @@ describe("profile phone verification confirmation", () => {
     vi.unstubAllEnvs();
   });
 
+  it("rejects a previous-account request before consuming a challenge or setting cookies", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/verify-code", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": "previous-account" },
+      body: JSON.stringify({ phone: "+972541234567", code: "482901" }),
+    }));
+    expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toContain("private, no-store");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+    expect(mocks.confirmProfilePhoneVerification).not.toHaveBeenCalled();
+  });
+
+  it("confirms only the canonical account when the expected account matches", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
+    mocks.confirmProfilePhoneVerification.mockResolvedValue({ verifiedPhone: "+972541234567" });
+    const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/verify-code", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": "user-1" },
+      body: JSON.stringify({ phone: "+972541234567", code: "482901", userId: "other" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.confirmProfilePhoneVerification).toHaveBeenCalledExactlyOnceWith({ userId: "user-1", phone: "+972541234567", code: "482901" });
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
   it("returns email-only mode without rate limiting or confirming a code", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "false");
     const request = new Request("https://example.test/api/alpha-exchange/phone/verify-code", {

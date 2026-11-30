@@ -1,14 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, webcrypto } from "node:crypto";
 const navigation = vi.hoisted(() => ({ push: vi.fn(), search: new URLSearchParams() }));
 vi.mock("next/image", () => ({ default: () => null }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => navigation.search }));
 vi.mock("@/i18n/navigation", () => ({ Link: () => null, useRouter: () => ({ push: navigation.push }) }));
 vi.mock("@/components/account/user-safety-actions", () => ({ UserSafetyActions: () => null }));
-import { TradeRoomPage } from "./trade-room-page";
+vi.mock("@/lib/trade-room-analytics", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/trade-room-analytics")>(),
+  sendTradeRoomUxEvent: vi.fn(),
+}));
+import { revealTradeRoomDeepLinkTarget, TradeRoomPage } from "./trade-room-page";
 import { readTradeRoomCache, writeTradeRoomCache } from "@/lib/trade-room-client";
 import { cancelPageSectionNavigation, revealPageSection } from "@/lib/page-section-navigation";
-import type { PurchaseRequest, TradeChatMessage } from "@/types/alpha-exchange";
+import type { PurchaseRequest, TradeChatMessage, TradeEvidenceFile } from "@/types/alpha-exchange";
 
 function room(paymentMethod: string, status: PurchaseRequest["status"]) {
   return {
@@ -23,6 +28,14 @@ function room(paymentMethod: string, status: PurchaseRequest["status"]) {
 }
 const seller = { id: "feedback-seller", role: "approved_seller" as const, fullName: "Seller" };
 const buyer = { id: "feedback-buyer", role: "buyer" as const, fullName: "Buyer" };
+function savedEvidence(content = "receipt", side: "buyer" | "seller" = "buyer"): TradeEvidenceFile {
+  const actor = side === "buyer" ? buyer : seller;
+  return {
+    id: `evidence-${createHash("sha256").update(`feedback-request\0${actor.id}\0${side}\0image/png\0`).update(content).digest("hex").slice(0, 32)}`,
+    purchaseRequestId: "feedback-request", side, uploadedByUserId: actor.id, uploadedAt: "2026-09-22T00:00:01.000Z",
+    fileName: "receipt.png", mimeType: "image/png", sizeBytes: Buffer.byteLength(content), storagePath: "db://synthetic-evidence", status: "uploaded",
+  };
+}
 function deferredResponse() {
   let resolve!: (response: Response) => void;
   const promise = new Promise<Response>((done) => { resolve = done; });
@@ -38,6 +51,15 @@ async function answerActionDialog(confirm = true) {
   return message;
 }
 
+function expectHeaderTradeDetails() {
+  const details = screen.getByTestId("trade-details") as HTMLDetailsElement;
+  const header = screen.getByTestId("trade-room-summary");
+  expect(header.contains(details)).toBe(true);
+  expect(screen.getAllByTestId("trade-details")).toHaveLength(1);
+  expect(header.compareDocumentPosition(document.getElementById("action-required")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  return details;
+}
+
 class RoomStream extends EventTarget {
   static instances: RoomStream[] = [];
   close = vi.fn();
@@ -49,6 +71,8 @@ class RoomStream extends EventTarget {
 
 beforeEach(() => {
   window.sessionStorage.clear();
+  window.localStorage.clear();
+  vi.stubGlobal("crypto", webcrypto);
   navigation.search = new URLSearchParams();
   window.history.replaceState(null, "", "/");
   navigation.push.mockReset();
@@ -65,6 +89,595 @@ beforeEach(() => {
   Element.prototype.scrollTo = vi.fn();
 });
 afterEach(() => { cleanup(); cancelPageSectionNavigation(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("guided action viewport geometry", () => {
+  function geometry(element: Element, top: number, height: number) {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: top, top, bottom: top + height, left: 0, right: 390, width: 390, height, toJSON: () => ({}),
+    });
+  }
+
+  function viewport() {
+    vi.stubGlobal("visualViewport", { offsetTop: 0, height: 844 });
+    vi.stubGlobal("scrollY", 120);
+    render(<>
+      <header data-testid="viewport-header" />
+      <section id="action-required" tabIndex={-1}>
+        <div data-testid="trade-current-wallet">Buyer wallet</div>
+        <div data-testid="trade-primary-action"><button type="button">Confirm delivery</button></div>
+        <div data-testid="trade-action-feedback" tabIndex={-1}>Payment received</div>
+      </section>
+      <nav data-testid="trade-room-mobile-navigation" />
+    </>);
+    geometry(screen.getByTestId("viewport-header"), 0, 56);
+    geometry(screen.getByTestId("trade-room-mobile-navigation"), 760, 84);
+    return document.getElementById("action-required")!;
+  }
+
+  it("reveals the wallet and primary action above the mobile footer while preserving the requested focus target", () => {
+    const card = viewport();
+    const wallet = screen.getByTestId("trade-current-wallet");
+    const primary = screen.getByTestId("trade-primary-action");
+    const feedback = screen.getByTestId("trade-action-feedback");
+    geometry(card, 180, 800);
+    geometry(wallet, 480, 340);
+    geometry(primary, 840, 44);
+    geometry(feedback, 900, 44);
+    for (const target of [card, feedback]) {
+      vi.mocked(window.scrollTo).mockClear();
+      act(() => revealTradeRoomDeepLinkTarget(target));
+      expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 528, behavior: "auto" });
+      const scrollDelta = 528 - window.scrollY;
+      expect(wallet.getBoundingClientRect().top - scrollDelta).toBe(72);
+      expect(primary.getBoundingClientRect().bottom - scrollDelta).toBeLessThan(760 - 24);
+      expect(document.activeElement).toBe(target);
+    }
+  });
+
+  it("does not move a wallet and primary action already visible between the header and mobile footer", () => {
+    const card = viewport();
+    geometry(card, 180, 400);
+    geometry(screen.getByTestId("trade-current-wallet"), 240, 180);
+    geometry(screen.getByTestId("trade-primary-action"), 470, 44);
+    act(() => revealTradeRoomDeepLinkTarget(card));
+    expect(window.scrollTo).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(card);
+  });
+});
+
+describe("compact Trade Room navigation", () => {
+  it.each(["en", "ar"] as const)("keeps the exact send quantity visible beside the rounded summary in %s", async locale => {
+    const current = room("Bank Transfer", "usdt_release_pending");
+    current.request.usdtAmount = "100.123456";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={seller} />);
+    const summary = await screen.findByTestId("trade-room-summary");
+    expect(summary.textContent).toContain("100.12 USDT");
+    const exact = within(summary).getByTestId("trade-room-exact-usdt");
+    expect(exact.textContent).toBe("100.123456 USDT");
+    expect(exact.getAttribute("dir")).toBe("ltr");
+    expect(exact.closest("details, [hidden]")).toBeNull();
+    expect(current.request.usdtAmount).toBe("100.123456");
+  });
+  it.each(["payment_sent", "usdt_sent", "disputed"] as const)("does not ask the buyer to pay again in any visible fee guidance for %s", async state => {
+    const current = room("Bank Transfer", state === "disputed" ? "accepted" : state);
+    current.hasOpenDispute = state === "disputed";
+    Object.assign(current.request, { feePolicyVersion: "buyer_seller_1pct_v1" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    await screen.findByTestId("trade-room-summary");
+    expect(screen.getByRole("main").textContent).not.toContain("Pay the displayed total to the seller.");
+    expect(screen.getByRole("main").textContent).toContain("saved trade total, not a new payment request");
+  });
+
+  it.each(["usdt_release_pending", "usdt_sent"] as const)("uses neutral missing-proof copy for the buyer at %s", async status => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", status))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const evidence = await screen.findByTestId("trade-evidence-details");
+    expect(evidence.textContent).toContain("Not uploaded yet.");
+    expect(evidence.textContent).not.toContain("Upload will be available at the USDT release stage.");
+    expect(evidence.textContent).not.toContain("Waiting for seller upload.");
+  });
+
+  it.each(["en", "ar"] as const)("keeps one chat composer directly after the action and before supporting records in %s", async locale => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
+    render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={buyer} />);
+    const records = await screen.findByTestId("trade-supporting-records");
+    const action = document.getElementById("action-required")!;
+    const chat = document.getElementById("chat")!;
+    expect(action.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chat.compareDocumentPosition(records) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByTestId("trade-chat-composer")).toHaveLength(1);
+    expect(screen.getAllByTestId("trade-chat-send")).toHaveLength(1);
+    expect(document.querySelectorAll("#action-required")).toHaveLength(1);
+    expect(within(screen.getByTestId("trade-primary-action")).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("folds empty evidence while keeping legacy evidence navigation operable", async () => {
+    const fetchMock = vi.fn(async () => Response.json(room("Bank Transfer", "accepted")));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const details = await screen.findByTestId("trade-evidence-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    const evidence = document.getElementById("evidence")!;
+    act(() => revealTradeRoomDeepLinkTarget(evidence));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(evidence);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a seller's available receipt visible for verification", async () => {
+    const current = room("Bank Transfer", "payment_sent");
+    Object.assign(current.request, { buyerEvidence: savedEvidence() });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    const details = await screen.findByTestId("trade-evidence-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    const receipt = screen.getByTestId("trade-current-receipt");
+    const action = screen.getByTestId("trade-primary-action");
+    expect(document.getElementById("action-required")!.contains(receipt)).toBe(true);
+    expect(receipt.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(receipt).getByRole("button", { name: "receipt.png" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "receipt.png" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Confirm Money Received" })).toBeTruthy();
+    expect(document.querySelectorAll("#evidence")).toHaveLength(1);
+    act(() => revealTradeRoomDeepLinkTarget(document.getElementById("evidence")!));
+    expect(document.activeElement).toBe(receipt);
+  });
+
+  it("keeps release-stage evidence open and mounts the required upload control once", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "usdt_release_pending"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    const details = await screen.findByTestId("trade-evidence-details") as HTMLDetailsElement;
+    expect(details.open).toBe(true);
+    expect(screen.getAllByLabelText("Choose USDT release proof")).toHaveLength(1);
+  });
+
+  it("folds the buyer's bank record after payment without fetching or authorizing another disclosure", async () => {
+    const current = room("Bank Transfer", "payment_sent");
+    Object.assign(current.request, { sellerBankAccountId: "bank-1" });
+    const fetchMock = vi.fn(async () => Response.json(current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const details = await screen.findByTestId("trade-bank-details-disclosure") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    const record = document.getElementById("trade-bank-payment-details")!;
+    act(() => revealTradeRoomDeepLinkTarget(record));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(record);
+    expect(screen.getByRole("button", { name: "Reveal Bank Details" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Smart Trade Room safety and language integration", () => {
+  it.each(["evidence", "payment-timestamp", "withdrawal-code"] as const)("preserves recovery controls but does not request another payment for accepted records with %s", async recorded => {
+    const current = room(recorded === "withdrawal-code" ? "Cardless ATM Withdrawal" : "Bank Transfer", "accepted");
+    Object.assign(current.request, { feePolicyVersion: "buyer_seller_1pct_v1" }, recorded === "evidence" ? { buyerEvidence: savedEvidence() }
+      : recorded === "payment-timestamp" ? { paymentSentAt: "2026-09-22T00:00:01.000Z" }
+      : { sensitivePaymentKind: "cardless_code", sensitivePaymentSharedAt: "2026-09-22T00:00:01.000Z" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain("Saved trade total");
+    expect(total.textContent).toContain("Do not pay again or create another code");
+    expect(total.textContent).not.toContain("Pay this total once");
+    expect(screen.getByRole("heading", { name: "Check the recorded payment" })).toBeTruthy();
+    expect(screen.getByTestId("smart-payment-instructions").textContent).toContain("Do not pay again or create another code");
+    expect(screen.getByTestId("trade-step-details").textContent).toContain("Check the existing record and follow the current step");
+    const action = within(screen.getByTestId("trade-primary-action")).getAllByRole("button")[0] as HTMLButtonElement;
+    expect(action.disabled).toBe(false);
+  });
+
+  it("does not mistake bank-detail disclosure for a reported payment", async () => {
+    const current = room("Bank Transfer", "accepted");
+    Object.assign(current.request, { sensitivePaymentKind: "bank_details", sensitivePaymentSharedAt: "2026-09-22T00:00:01.000Z" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain("Full amount to pay the seller");
+    expect(screen.queryByRole("heading", { name: "Check the recorded payment" })).toBeNull();
+    expect(screen.getByTestId("smart-payment-instructions").textContent).toContain("pay the displayed total once");
+  });
+
+  it.each(["visibility", "bfcache"])("blocks financial actions during a deferred %s resume read without replaying them", async surface => {
+    const current = room("Bank Transfer", "payment_sent");
+    const resumed = deferredResponse();
+    let reads = 0;
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(() => ++reads === 1
+      ? Promise.resolve(Response.json(current)) : resumed.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    const button = await screen.findByRole("button", { name: "Confirm Money Received" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    const oldStream = RoomStream.instances[0];
+    if (surface === "visibility") {
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+    } else {
+      fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+    }
+    expect(button.disabled).toBe(true);
+    if (surface === "visibility") {
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+    } else {
+      fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(button.disabled).toBe(true);
+    expect(screen.getByTestId("trade-step-details").textContent).toContain("Checking the latest trade");
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => oldStream.snapshot(current));
+    expect(button.disabled).toBe(true);
+    await act(async () => resumed.resolve(Response.json(current)));
+    expect(button.disabled).toBe(false);
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
+  it("does not trust a pre-suspend HTTP result and starts a fresh read despite the old pending request", async () => {
+    vi.useFakeTimers();
+    const current = room("Bank Transfer", "payment_sent");
+    const oldRead = deferredResponse();
+    const freshRead = deferredResponse();
+    let reads = 0;
+    const fetchMock = vi.fn(() => ++reads === 1 ? Promise.resolve(Response.json(current))
+      : reads === 2 ? oldRead.promise : freshRead.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    await act(async () => { render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />); });
+    await act(async () => RoomStream.instances[0].snapshot(current));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const button = screen.getByRole("button", { name: "Confirm Money Received" }) as HTMLButtonElement;
+    await act(async () => oldRead.resolve(Response.json(current)));
+    expect(button.disabled).toBe(true);
+    await act(async () => freshRead.resolve(Response.json({ ...current, hasOpenDispute: true })));
+    expect(button.disabled).toBe(true);
+    expect(screen.getByTestId("trade-step-details").textContent).toContain("Trade paused for dispute review");
+  });
+
+  it("requires a current room after returning to an already-open financial confirmation", async () => {
+    const current = room("Bank Transfer", "payment_sent");
+    const resumed = deferredResponse();
+    let reads = 0;
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(() => ++reads === 1 ? Promise.resolve(Response.json(current)) : resumed.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Money Received" }));
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    await answerActionDialog();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    expect(screen.getByRole("alert").textContent).toContain("Checking the latest trade");
+    await act(async () => resumed.resolve(Response.json(current)));
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+  });
+
+  it.each(["payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", "review_open", "completed", "locked", "cancelled", "declined"] as const)("shows a saved total rather than a new payment instruction at %s", async status => {
+    const current = room("Bank Transfer", status);
+    Object.assign(current.request, { feePolicyVersion: "buyer_seller_1pct_v1" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain("Saved trade total");
+    expect(total.textContent).not.toContain("Full amount to pay the seller");
+    expect(total.textContent).not.toContain("Pay this total once");
+    expect(total.textContent).toContain("Do not pay again");
+  });
+
+  it("pauses payment instructions everywhere, including the amount summary and expanded step details", async () => {
+    const current = { ...room("Bank Transfer", "accepted"), hasOpenDispute: true };
+    Object.assign(current.request, { feePolicyVersion: "buyer_seller_1pct_v1" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain("Saved trade total");
+    expect(total.textContent).toContain("Do not send further payment or USDT");
+    expect(total.textContent).not.toContain("Pay this total once");
+    const details = screen.getByTestId("trade-step-details");
+    fireEvent.click(within(details).getByText("Step details and updates"));
+    expect(details.textContent).toContain("Do not send further payment or USDT");
+    expect(details.textContent).not.toContain("Your action:");
+  });
+
+  it("rejects a room read for a different trade rather than enabling its financial actions", async () => {
+    const wrong = room("Bank Transfer", "pending");
+    wrong.request.id = "different-request";
+    wrong.request.tradeId = "different-trade";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(wrong)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    expect(await screen.findByRole("heading", { name: "Unable to open Trade Room" })).toBeTruthy();
+    expect(screen.getByText("The Trade Room response could not be verified. Refresh the room before acting.")).toBeTruthy();
+    expect(screen.queryByTestId("trade-primary-action")).toBeNull();
+    expect(readTradeRoomCache("feedback-request", seller.id)).toBeNull();
+  });
+  it("does not act on cached first paint until the current room is confirmed", async () => {
+    const current = room("Cardless ATM Withdrawal", "pending");
+    writeTradeRoomCache("feedback-request", seller.id, current);
+    const response = deferredResponse();
+    const fetchMock = vi.fn(() => response.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    const button = await screen.findByRole("button", { name: "Accept Trade" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText(/Checking the latest trade/).length).toBeGreaterThan(0);
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => response.resolve(Response.json(current)));
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses disputed progression while leaving the chat and support accessible", async () => {
+    const current = { ...room("Bank Transfer", "payment_sent"), hasOpenDispute: true };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    const button = await screen.findByRole("button", { name: "Confirm Money Received" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(button.getAttribute("aria-describedby")).toBe("trade-primary-disabled");
+    expect(screen.getByTestId("smart-trade-help")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Trade message" }) as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.getAllByText(/Trade paused for dispute review/).length).toBeGreaterThan(0);
+  });
+
+  it("does not give a nonparticipant owner buyer instructions or a payment button", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={{ id: "owner", role: "owner", fullName: "Owner" }} />);
+    expect(await screen.findByRole("heading", { name: "Staff view" })).toBeTruthy();
+    expect(screen.queryByTestId("trade-primary-action")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upload Payment Receipt" })).toBeNull();
+  });
+
+  it("requires full-payment consent for legacy bank receipt confirmation and can cancel it", async () => {
+    const current = room("Bank Transfer", "payment_sent");
+    const fetchMock = vi.fn(async () => Response.json(current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Money Received" }));
+    expect(screen.getByRole("dialog").textContent).toContain("Do not confirm a short payment");
+    expect(await answerActionDialog(false)).toContain("320.00");
+    expect(fetchMock.mock.calls).toHaveLength(1);
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40");
+  });
+
+  it("does not upload a receipt when terms change during the payment confirmation", async () => {
+    const current = room("Bank Transfer", "accepted");
+    const fetchMock = vi.fn(async () => Response.json(current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["proof"], "retained.png", { type: "image/png" })] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    expect(screen.getByRole("dialog").textContent).toContain("I have actually paid the full ILS 320");
+    const changed = { ...current, request: { ...current.request, fiatAmount: "400", updatedAt: "2026-09-22T00:01:00Z" } };
+    await act(async () => RoomStream.instances.at(-1)!.snapshot(changed));
+    await answerActionDialog();
+    expect(fetchMock.mock.calls).toHaveLength(1);
+    expect(screen.getByText("retained.png")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("trade changed");
+  });
+
+  it.each(["missing", "different"])("does not claim a status update from a %s canonical acknowledgement", async kind => {
+    const current = room("Bank Transfer", "payment_sent");
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => init?.method === "PATCH"
+      ? Response.json(kind === "missing" ? {} : { request: { ...current.request, id: "another-trade", status: "funds_received" } })
+      : Response.json(current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Money Received" }));
+    await answerActionDialog();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("valid server acknowledgement"));
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40");
+    expect(screen.queryByText("Money Received", { exact: true })).toBeNull();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it.each([
+    ["financial terms", { fiatAmount: "400" }],
+    ["network", { network: "ERC20" }],
+    ["buyer", { buyerId: "another-buyer" }],
+    ["seller", { sellerId: "another-seller" }],
+  ] satisfies Array<[string, Partial<PurchaseRequest>]>)('rejects a recovery acknowledgement with matching status but changed %s', async (_, changed) => {
+    const current = room("Bank Transfer", "payment_sent");
+    const recovered = { ...current, request: { ...current.request, ...changed, status: "funds_received", updatedAt: "2026-09-22T00:00:01.000Z" } };
+    let attempted = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") { attempted = true; return Response.json({}); }
+      return Response.json(attempted ? recovered : current);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Money Received" }));
+    await answerActionDialog();
+    expect((await screen.findByRole("alert")).textContent).toContain("valid server acknowledgement");
+    expect(screen.queryByText("Trade status updated after server confirmation.")).toBeNull();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it.each(["offline", "hidden", "resumed-with-fresh-read"] as const)("requires new evidence consent after %s interrupts delayed file hashing", async interruption => {
+    const current = room("Bank Transfer", "accepted");
+    const saved = { ...current, request: { ...current.request, status: "payment_sent", buyerEvidence: savedEvidence(), updatedAt: "2026-09-22T00:00:01.000Z" } };
+    let allowSubmission = false;
+    let committed = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/evidence")) {
+        if (allowSubmission) { committed = true; return Response.json({ request: saved.request }); }
+        return Response.json({});
+      }
+      return Response.json(committed ? saved : current);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const connected = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    let finishHash!: (value: ArrayBuffer) => void;
+    const pendingHash = new Promise<ArrayBuffer>(resolve => { finishHash = resolve; });
+    const digest = vi.spyOn(webcrypto.subtle, "digest").mockImplementationOnce(() => pendingHash);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "keep-suspended.png", { type: "image/png" })] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await answerActionDialog();
+    await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+    if (interruption === "offline") {
+      connected.mockReturnValue(false);
+      fireEvent(window, new Event("offline"));
+    } else {
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+    }
+    if (interruption === "resumed-with-fresh-read") {
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      // A locale refresh can fetch canonical state even while evidence hashing
+      // owns the mutation lock. That new read must not revive earlier consent.
+      const beforeReads = fetchMock.mock.calls.length;
+      fireEvent.change(screen.getByLabelText("Room language"), { target: { value: "he" } });
+      await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(beforeReads));
+      await waitFor(() => expect(screen.getByRole("main").getAttribute("lang")).toBe("he"));
+      fireEvent.change(screen.getByLabelText("שפת החדר"), { target: { value: "en" } });
+      await waitFor(() => expect(screen.getByRole("main").getAttribute("lang")).toBe("en"));
+      await waitFor(() => expect(screen.getByTestId("trade-step-details").textContent).not.toContain("Checking the latest trade"));
+    }
+    await act(async () => finishHash(new ArrayBuffer(32)));
+    await screen.findByRole("alert");
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(0);
+    expect(screen.getByText("keep-suspended.png")).toBeTruthy();
+    expect(screen.queryByText("Payment receipt uploaded and seller notified.")).toBeNull();
+
+    connected.mockReturnValue(true);
+    visibility.mockReturnValue("visible");
+    fireEvent(window, new Event("online"));
+    fireEvent(document, new Event("visibilitychange"));
+    allowSubmission = true;
+    await waitFor(() => expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    expect(screen.getByRole("dialog").textContent).toContain("I have actually paid the full ILS 320");
+    await answerActionDialog();
+    expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(1);
+  }, 15_000);
+
+  it("makes Hebrew controls reachable without changing routes, submitted data or an unsent chat draft", async () => {
+    const current = room("Cardless ATM Withdrawal", "accepted");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const draft = await screen.findByRole("textbox", { name: "Trade message" });
+    fireEvent.change(draft, { target: { value: "Keep this exact draft" } });
+    fireEvent.change(screen.getByLabelText("Room language"), { target: { value: "he" } });
+    expect(screen.getByRole("main").getAttribute("lang")).toBe("he");
+    expect(screen.getByRole("main").getAttribute("dir")).toBe("rtl");
+    expect(screen.getByRole("button", { name: "שליחה ואישור של פרטי המשיכה" })).toBeTruthy();
+    expect(screen.getByLabelText("1. קוד משיכה")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "הודעה בעסקה" }) as HTMLTextAreaElement).value).toBe("Keep this exact draft");
+    expect(window.location.search).toContain("roomLanguage=he");
+    expect(navigation.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "שליחה ואישור של פרטי המשיכה" }));
+    expect(screen.getByRole("alert").textContent).toContain("מלאו תחילה");
+  });
+
+  it("offers a first-use guide, preserves the draft and allows replay after dismissal", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const draft = await screen.findByRole("textbox", { name: "Trade message" });
+    fireEvent.change(draft, { target: { value: "Draft remains" } });
+    fireEvent.click(await screen.findByRole("button", { name: "First trade here? Start the quick guide" }));
+    expect(screen.getByRole("heading", { name: "1. Check the agreed total" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("heading", { name: "2. Follow the protected payment step" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(window.localStorage.getItem("alpha.trade-room.tutorial.v1")).toBe("done");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Replay the quick guide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replay the quick guide" }));
+    expect(screen.getByRole("heading", { name: "1. Check the agreed total" })).toBeTruthy();
+    expect((draft as HTMLTextAreaElement).value).toBe("Draft remains");
+  });
+  it("conceals a stale plaintext ATM message as soon as the server confirms cash receipt", async () => {
+    const current = room("Cardless ATM Withdrawal", "payment_sent");
+    current.messages = [{
+      id: "credential", purchaseRequestId: "feedback-request", senderUserId: buyer.id, senderRole: buyer.role,
+      kind: "user", credentialKind: "cardless_code", message: "Cardless withdrawal code: 482913",
+      createdAt: current.request.createdAt, readByUserIds: [buyer.id],
+    }];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show protected withdrawal details" }));
+    expect(screen.getByTestId("trade-current-withdrawal").textContent).toContain("482913");
+    expect(screen.getByTestId("trade-chat-messages").textContent).not.toContain("482913");
+    expect(screen.getAllByTestId("protected-withdrawal-details")).toHaveLength(1);
+    await act(async () => RoomStream.instances.at(-1)!.snapshot({
+      ...current, request: { ...current.request, status: "funds_received", updatedAt: "2026-09-22T00:01:00Z" },
+    }));
+    expect(screen.queryByTestId("trade-current-withdrawal")).toBeNull();
+    expect(screen.getByRole("main").textContent).not.toContain("482913");
+    expect(screen.getByTestId("trade-chat-messages").textContent).not.toContain("482913");
+    expect(screen.queryByRole("button", { name: "Show protected withdrawal details" })).toBeNull();
+  });
+  it("uses one receipt picker action, then a distinct submit action and Change File control", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    expect(await screen.findAllByRole("button", { name: "Choose Payment Receipt" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Upload Payment Receipt" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "receipt.png", { type: "image/png" })] } });
+    expect(screen.getAllByRole("button", { name: "Upload Payment Receipt" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Change File" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose Payment Receipt" })).toBeNull();
+  });
+  it.each(["partial", "unchanged", "wrong-side", "wrong-content"])("retains the selected receipt after a %s upload acknowledgement", async kind => {
+    const current = room("Bank Transfer", "accepted");
+    const receipt = savedEvidence();
+    const responseRequest = kind === "partial" ? { id: current.request.id } : kind === "unchanged" ? current.request
+      : { ...current.request, status: "payment_sent", buyerEvidence: kind === "wrong-side" ? { ...receipt, side: "seller" } : savedEvidence("different") };
+    const fetchMock = vi.fn(async (url: string) => Response.json(url.endsWith("/evidence") ? { request: responseRequest } : current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "keep.png", { type: "image/png" })] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await answerActionDialog();
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not confirm the upload");
+    expect(screen.getByText("keep.png")).toBeTruthy();
+    expect(screen.queryByText("Payment receipt uploaded and seller notified.")).toBeNull();
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("20");
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(1);
+  });
+  it("recovers an uncertain upload only when a fresh room confirms the exact submitted file", async () => {
+    const current = room("Bank Transfer", "accepted");
+    const saved = { ...current, request: { ...current.request, status: "payment_sent", buyerEvidence: savedEvidence(), updatedAt: "2026-09-22T00:00:01.000Z" } };
+    let committed = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/evidence")) {
+        committed = true;
+        return Response.json({ request: { id: current.request.id } });
+      }
+      return Response.json(committed ? saved : current);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "recover.png", { type: "image/png" })] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await answerActionDialog();
+    expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
+    expect(screen.queryByText("recover.png")).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(1);
+  });
+  it("does not invent legacy completion timestamps or leave English fallback text in Hebrew", async () => {
+    navigation.search = new URLSearchParams("roomLanguage=he");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "review_open"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
+    await screen.findByRole("heading", { name: "העסקה הושלמה בהצלחה" });
+    expect(screen.getByRole("main").textContent).toContain("הושלם: לא נרשם");
+    expect(screen.getByRole("main").textContent).toContain("אישור המוכר: לא נרשם");
+    expect(screen.getByRole("main").textContent).not.toContain("Confirmed");
+  });
+});
 
 describe("participant chat position during stream updates", () => {
   function message(id: string, sender: typeof buyer | typeof seller = buyer): TradeChatMessage {
@@ -251,7 +864,7 @@ it.each([
   ["ar", "pending"],
   ["en", "payment_sent"],
   ["ar", "payment_sent"],
-] as const)("keeps the ATM total and primary action outside collapsed price details in %s at %s", async (locale, status) => {
+] as const)("keeps the ATM total and primary action visible with prices in one header disclosure in %s at %s", async (locale, status) => {
   const current = room("Cardless ATM Withdrawal", status);
   Object.assign(current.request, {
     bankName: "Bank Hapoalim", usdtAmount: "297.029703", fiatAmount: "900.00", pricePerUsdt: "3.00",
@@ -261,10 +874,12 @@ it.each([
   vi.stubGlobal("fetch", fetchMock);
   render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={seller} />);
   const header = await screen.findByTestId("inclusive-payment-total");
-  const details = within(header).getByTestId("trade-header-financial-details") as HTMLDetailsElement;
-  const summary = within(details).getByText(locale === "ar" ? "تفاصيل السعر والعمولة" : "Price and commission details");
+  const details = expectHeaderTradeDetails();
+  const summary = details.querySelector("summary")!;
   expect(summary.tagName).toBe("SUMMARY");
   expect(details.open).toBe(false);
+  expect(within(details).getByTestId("trade-financial-breakdown").closest("details")).toBe(details);
+  expect(screen.queryByTestId("trade-header-financial-details")).toBeNull();
   const total = header.querySelector("p")!;
   expect(total.textContent).toContain("900.00");
   expect(total.closest("details")).toBeNull();
@@ -292,8 +907,9 @@ it("does not show an empty price disclosure when a legacy saved total cannot be 
   Object.assign(current.request, { usdtAmount: "100", fiatAmount: "300.00", pricePerUsdt: "3.20" });
   vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(current))));
   render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
-  const header = await screen.findByTestId("inclusive-payment-total");
-  expect(header.textContent).toContain("ILS 300.00");
+  const total = await screen.findByTestId("inclusive-payment-total");
+  const header = screen.getByTestId("trade-room-summary");
+  expect(total.textContent).toContain("ILS 300.00");
   expect(within(header).queryByTestId("trade-financial-breakdown")).toBeNull();
   expect(within(header).queryByText("Price and commission details")).toBeNull();
 });
@@ -501,6 +1117,7 @@ it.each(["fetch", "body"])("retains the payment receipt after a stalled upload %
   render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
   fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["proof"], "recover-receipt.png", { type: "image/png" })] } });
   fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+  await answerActionDialog();
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/evidence"))).toBe(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
@@ -584,22 +1201,23 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
     expect(screen.getAllByRole("button", { name: label })).toHaveLength(1);
     fireEvent.click(button);
     fireEvent.click(button);
-    if (method !== "Bank Transfer") await answerActionDialog();
+    await answerActionDialog();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40");
     expect((screen.getByRole("button", { name: "Processing..." }) as HTMLButtonElement).disabled).toBe(true);
     current = { ...current, request: { ...current.request, status: "funds_received", updatedAt: "2026-09-22T00:00:01.000Z" } };
     await act(async () => response.resolve(Response.json({ request: current.request })));
-    const action = await screen.findByRole("button", { name: method === "Bank Transfer" ? "Release USDT" : method === "Face-to-Face (Meet in Person)" ? "Mark Trade as Completed" : "Confirm USDT Sent" });
+    const action = await screen.findByRole("button", { name: method === "Bank Transfer" ? "Start the sending step" : method === "Face-to-Face (Meet in Person)" ? "Mark Trade as Completed" : "Confirm USDT Sent" });
     const card = document.getElementById("action-required")!;
     expect(card.contains(action)).toBe(true);
-    expect(card.compareDocumentPosition(screen.getByTestId("trade-details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expectHeaderTradeDetails();
     expect(card.compareDocumentPosition(screen.getByTestId("trade-progress-details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Adjustment stays disabled after payment has been confirmed.
     expect((screen.getByRole("button", { name: "Adjust Amount" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("trade-amount-locked")).toBeTruthy();
     expect(card.querySelector("button:not(:disabled)")).toBe(action);
-    expect(within(card).getByTestId("trade-action-feedback")).toBeTruthy();
+    const feedback = within(card).getByTestId("trade-action-feedback");
+    expect(action.compareDocumentPosition(feedback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("60");
     expect(navigation.push).not.toHaveBeenCalled();
     // A later counterparty confirmation must replace the earlier success label.
@@ -754,10 +1372,11 @@ describe("bank evidence feedback", () => {
     expect(document.getElementById("action-required")!.contains(input)).toBe(true);
     fireEvent.change(input, { target: { files: [new File(["receipt"], "receipt.png", { type: "image/png" })] } });
     fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await answerActionDialog();
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/evidence"))).toBe(true));
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("20");
     expect(screen.queryByRole("link", { name: "receipt.png" })).toBeNull();
-    await act(async () => response.resolve(Response.json({ request: { ...current.request, status: "payment_sent", updatedAt: "2026-09-22T00:00:01.000Z", buyerEvidence: { id: "receipt-1", fileName: "receipt.png" } } })));
+    await act(async () => response.resolve(Response.json({ request: { ...current.request, status: "payment_sent", updatedAt: "2026-09-22T00:00:01.000Z", buyerEvidence: savedEvidence() } })));
     expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
     expect(screen.queryByText("Uploading...")).toBeNull();
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40");
@@ -769,6 +1388,7 @@ describe("bank evidence feedback", () => {
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "retry.png", { type: "image/png" })] } });
     fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await answerActionDialog();
     expect((await screen.findByRole("alert")).textContent).toContain("Upload failed");
     expect(screen.getByText("retry.png")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
@@ -880,8 +1500,8 @@ it("keeps copy and reminder feedback beside the chat controls", async () => {
   expect(screen.queryByTestId("trade-action-feedback")).toBeNull();
 });
 
-describe("visible buyer cancellation", () => {
-  it.each(["en", "ar"] as const)("places pending cardless cancellation above details and submits once in %s", async (locale) => {
+describe("buyer cancellation in the header details", () => {
+  it.each(["en", "ar"] as const)("keeps pending cardless cancellation in the header details and submits once in %s", async (locale) => {
     const current = room("Cardless ATM Withdrawal", "pending");
     const response = deferredResponse();
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH" ? response.promise : Promise.resolve(Response.json(current)));
@@ -889,8 +1509,13 @@ describe("visible buyer cancellation", () => {
     render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={buyer} />);
     const cancel = await screen.findByRole("button", { name: locale === "ar" ? "إلغاء الصفقة" : "Cancel Trade" });
     const card = screen.getByTestId("trade-cancel-action");
-    expect(document.getElementById("action-required")!.contains(card)).toBe(true);
-    expect(card.compareDocumentPosition(screen.getByTestId("trade-details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const details = expectHeaderTradeDetails();
+    expect(details.contains(card)).toBe(true);
+    expect(document.getElementById("action-required")!.contains(card)).toBe(false);
+    expect(details.open).toBe(false);
+    fireEvent.click(details.querySelector("summary")!);
+    expect(details.open).toBe(true);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
     fireEvent.click(cancel);
     fireEvent.click(cancel);
     await answerActionDialog();
@@ -948,7 +1573,9 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
     vi.stubGlobal("fetch", fetch);
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
     const cancel = await screen.findByRole("button", { name: "Cancel Trade" });
-    expect(cancel.compareDocumentPosition(screen.getByTestId("trade-details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const details = expectHeaderTradeDetails();
+    expect(details.contains(cancel)).toBe(true);
+    fireEvent.click(details.querySelector("summary")!);
     fireEvent.click(cancel);
     await answerActionDialog();
     await waitFor(() => expect(fetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1));
@@ -974,15 +1601,16 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
     expect(screen.getByTestId("trade-amount-locked")).toBeTruthy();
   });
 
-  it("opens the pending seller amount editor beside the acceptance action", async () => {
+  it("keeps the pending seller amount editor available below the primary acceptance action", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(room(method, "pending")))));
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
     const adjust = await screen.findByRole("button", { name: "Adjust Amount" });
     expect((adjust as HTMLButtonElement).disabled).toBe(false);
-    expect(adjust.compareDocumentPosition(document.getElementById("status-banner")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("trade-primary-action").compareDocumentPosition(adjust) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(adjust);
     const amount = screen.getByLabelText(method === "Cardless ATM Withdrawal" ? "New withdrawal amount (ILS)" : "Correct USDT amount");
-    expect(amount.compareDocumentPosition(screen.getByTestId("trade-details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expectHeaderTradeDetails();
+    expect(document.getElementById("action-required")!.contains(amount)).toBe(true);
     expect(screen.getByRole("button", { name: "Accept Trade" })).toBeTruthy();
   });
 
@@ -994,7 +1622,9 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
     render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={seller} />);
     const cancel = await screen.findByRole("button", { name: locale === "ar" ? "إلغاء الصفقة" : "Cancel Trade" });
     expect((cancel as HTMLButtonElement).disabled).toBe(false);
-    expect(document.getElementById("action-required")!.contains(cancel)).toBe(true);
+    const details = expectHeaderTradeDetails();
+    expect(details.contains(cancel)).toBe(true);
+    fireEvent.click(details.querySelector("summary")!);
     fireEvent.click(cancel);
     fireEvent.click(cancel);
     await answerActionDialog();
@@ -1068,7 +1698,7 @@ it("proposes a new cardless cash amount once and shows the pending total while p
   render(<TradeRoomPage locale="en" requestId="feedback-request" actor={seller} />);
   fireEvent.click(await screen.findByRole("button", { name: "Adjust Amount" }));
   fireEvent.change(screen.getByLabelText("New withdrawal amount (ILS)"), { target: { value: "200" } });
-  expect(screen.getByTestId("trade-adjustment-preview").textContent).toContain("62.5 USDT");
+  expect(screen.getByTestId("trade-adjustment-preview").textContent).toContain("62.50 USDT");
   expect(within(screen.getByTestId("trade-adjustment-preview")).getByTestId("trade-financial-breakdown").closest("details")).toBeNull();
   const adjust = screen.getByRole("button", { name: "Propose corrected amount" });
   fireEvent.click(adjust); fireEvent.click(adjust);
@@ -1082,9 +1712,11 @@ it("proposes a new cardless cash amount once and shows the pending total while p
   expect(paymentTotal).toContain("Wait for buyer approval before payment, sharing a withdrawal code, or sending USDT.");
   const terms = screen.getByRole("region", { name: "Trade terms" }).textContent;
   expect(terms).toContain("Current → Proposed");
-  expect(terms).toContain("125 → 62.5 USDT");
+  expect(terms).toContain("125.00 → 62.50 USDT");
   expect(terms).toContain("ILS 400.00 → ILS 200.00");
-  expect((screen.getByTestId("trade-header-financial-details") as HTMLDetailsElement).open).toBe(false);
+  const headerDetails = expectHeaderTradeDetails();
+  expect(headerDetails.open).toBe(false);
+  expect(within(headerDetails).getByTestId("trade-financial-breakdown").closest("details")).toBe(headerDetails);
   expect(within(screen.getByRole("region", { name: "Trade terms" })).getByTestId("trade-financial-breakdown").closest("details")).toBeNull();
   expect(await screen.findByRole("button", { name: "Withdraw proposal" })).toBeTruthy();
 });
@@ -1112,17 +1744,141 @@ it.each([
 });
 
 
-it("places bank details below upload controls and above cancellation", async () => {
+it.each([
+  ["en", "pending"], ["ar", "pending"], ["en", "payment_sent"], ["ar", "payment_sent"],
+] as const)("keeps explicitly revealed bank details open after loading for %s %s", async (locale, status) => {
+  const current = room("Bank Transfer", status);
+  Object.assign(current.request, { sellerBankAccountId: "bank-1" });
+  const bankDetails = {
+    requestId: current.request.id, tradeId: current.request.tradeId, bankAccountId: "bank-1",
+    accountHolderName: "", bankName: "Bank Leumi", branchNumber: "123", accountNumber: "00012345", accountLast4: "2345",
+  };
+  const response = deferredResponse();
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => url.endsWith("/bank-details") ? response.promise : Promise.resolve(Response.json(current)));
+  vi.stubGlobal("fetch", fetchMock);
+  render(<TradeRoomPage locale={locale} requestId="feedback-request" actor={buyer} />);
+  const disclosure = await screen.findByTestId("trade-bank-details-disclosure") as HTMLDetailsElement;
+  expect(disclosure.open).toBe(false);
+  expect(screen.queryByText(bankDetails.accountNumber)).toBeNull();
+  fireEvent.click(disclosure.querySelector("summary")!);
+  expect(disclosure.open).toBe(true);
+  const reveal = within(disclosure).getByRole("button", { name: locale === "ar" ? "إظهار تفاصيل البنك" : "Reveal Bank Details" });
+  fireEvent.click(reveal);
+  await answerActionDialog(false);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  expect(screen.queryByText(bankDetails.accountNumber)).toBeNull();
+  fireEvent.click(reveal);
+  await answerActionDialog();
+  expect(disclosure.open).toBe(true);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  Object.assign(current.request, { sensitivePaymentKind: "bank_details", sensitivePaymentSharedAt: "2026-09-22T00:00:01.000Z" });
+  await act(async () => response.resolve(Response.json({ bankDetails })));
+  const number = await screen.findByText(bankDetails.accountNumber, { exact: true });
+  // Checking the native open state catches successful data rendered inside a
+  // collapsed disclosure, even in DOM test environments without layout.
+  expect(disclosure.open).toBe(true);
+  expect(number.closest("details:not([open])")).toBeNull();
+  expect(disclosure.textContent).not.toContain(locale === "ar" ? "اسم صاحب الحساب" : "Account holder");
+  expect(screen.queryByTestId("trade-evidence-picker")).toBeNull();
+  expect((within(screen.getByTestId("trade-cancel-action")).getByRole("button") as HTMLButtonElement).disabled).toBe(true);
+  // A successful explicit disclosure stays user-collapsible without another POST.
+  fireEvent.click(disclosure.querySelector("summary")!);
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  expect(disclosure.open).toBe(true);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  // Changing the trade's payment account clears previously disclosed data.
+  Object.assign(current.request, { sellerBankAccountId: "bank-2", updatedAt: "2026-09-22T00:00:02.000Z" });
+  await act(async () => RoomStream.instances[0].snapshot(current));
+  expect(screen.queryByText(bankDetails.accountNumber)).toBeNull();
+  expect(disclosure.open).toBe(false);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it.each(["Saved Seller", ""])("guides bank disclosure without inventing a redacted account holder (%s)", async accountHolderName => {
   const current = room("Bank Transfer", "accepted");
   Object.assign(current.request, { sellerBankAccountId: "bank-1" });
-  vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(current))));
+  const details = {
+    requestId: current.request.id, tradeId: current.request.tradeId, bankAccountId: "bank-1",
+    accountHolderName, bankName: "Bank Leumi", branchNumber: "123", accountNumber: "00012345", accountLast4: "2345",
+  };
+  const disclosure = deferredResponse();
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => url.endsWith("/bank-details") ? disclosure.promise : Promise.resolve(Response.json(current)));
+  vi.stubGlobal("fetch", fetchMock);
   render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
-  const reveal = await screen.findByRole("button", { name: "Reveal Bank Details" });
-  const upload = screen.getByTestId("trade-evidence-picker");
+  const reveal = await screen.findByRole("button", { name: "Show payment details" });
+  expect(screen.getAllByRole("button", { name: "Show payment details" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Reveal Bank Details" })).toBeNull();
+  expect(screen.queryByTestId("trade-evidence-picker")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Check the payment details first" })).toBeTruthy();
   const cancel = screen.getByTestId("trade-cancel-action");
-  expect(upload.compareDocumentPosition(reveal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(reveal.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(expectHeaderTradeDetails().contains(cancel)).toBe(true);
+  expect(document.getElementById("action-required")!.contains(reveal)).toBe(true);
   expect(screen.queryByRole("button", { name: "Adjust Amount" })).toBeNull();
+  fireEvent.click(reveal);
+  expect(screen.getByRole("dialog").textContent).toContain("locks your cancellation option");
+  await answerActionDialog(false);
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  fireEvent.click(reveal);
+  await answerActionDialog();
+  expect(screen.queryByTestId("trade-evidence-picker")).toBeNull();
+  expect((screen.getByRole("button", { name: "Processing..." }) as HTMLButtonElement).disabled).toBe(true);
+  Object.assign(current.request, { sensitivePaymentKind: "bank_details", sensitivePaymentSharedAt: "2026-09-22T00:00:01.000Z" });
+  await act(async () => disclosure.resolve(Response.json({ bankDetails: details })));
+  expect(await screen.findByRole("button", { name: "Choose Payment Receipt" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Pay once, then upload your receipt" })).toBeTruthy();
+  const record = document.getElementById("trade-bank-payment-details")!;
+  if (accountHolderName) expect(record.textContent).toContain(accountHolderName);
+  else {
+    expect(record.textContent).not.toContain("Account holder");
+    expect(record.textContent).not.toContain("Not available");
+  }
+  expect(screen.getByTestId("trade-evidence-picker")).toBeTruthy();
+  expect((within(cancel).getByRole("button", { name: "Cancel Trade" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("keeps failed bank disclosure at the same primary step without exposing upload controls", async () => {
+  const current = room("Bank Transfer", "accepted");
+  Object.assign(current.request, { sellerBankAccountId: "bank-1" });
+  vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(url.endsWith("/bank-details")
+    ? Response.json({ error: "Bank details unavailable" }, { status: 503 }) : Response.json(current))));
+  render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Show payment details" }));
+  await answerActionDialog();
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Bank details unavailable"));
+  expect(screen.getAllByRole("button", { name: "Show payment details" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByTestId("trade-evidence-picker")).toBeNull();
+});
+
+it("keeps primary bank disclosure disabled while the canonical state is unknown or disputed", async () => {
+  const current = room("Bank Transfer", "accepted");
+  Object.assign(current.request, { sellerBankAccountId: "bank-1" });
+  writeTradeRoomCache("feedback-request", buyer.id, current);
+  const pending = deferredResponse();
+  const fetchMock = vi.fn(() => pending.promise);
+  vi.stubGlobal("fetch", fetchMock);
+  render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+  const reveal = await screen.findByRole("button", { name: "Show payment details" }) as HTMLButtonElement;
+  expect(reveal.disabled).toBe(true);
+  fireEvent.click(reveal);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => pending.resolve(Response.json({ ...current, hasOpenDispute: true })));
+  expect(reveal.disabled).toBe(true);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(screen.queryByTestId("trade-evidence-picker")).toBeNull();
+});
+
+it("preserves an existing payment recovery action without forcing another bank disclosure", async () => {
+  const current = room("Bank Transfer", "accepted");
+  Object.assign(current.request, { sellerBankAccountId: "bank-1", buyerEvidence: savedEvidence() });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+  render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+  await screen.findByTestId("trade-primary-action");
+  expect(screen.queryByRole("button", { name: "Show payment details" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Reveal Bank Details" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Check the recorded payment" })).toBeTruthy();
 });
 
 
@@ -1255,7 +2011,7 @@ describe("meeting location release: supported Trade Room URL aliases", () => {
     expect(posts[1].body.location).toEqual({ version: 1, latitude: 32.123456, longitude: 35.654321, source: "meeting_point" });
     expect(current.request.status).toBe("accepted"); expect(current.request.usdtAmount).toBe("100");
   });
-  it("refuses to send a stale room's draft after the route switches to an unrelated trade", async () => {
+  it("refuses to display or message a response belonging to an unrelated trade", async () => {
     const current = room("Face-to-Face", "accepted");
     const posts: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -1263,9 +2019,9 @@ describe("meeting location release: supported Trade Room URL aliases", () => {
       return Response.json(current);
     }));
     render(<TradeRoomPage locale="en" requestId="unrelated-trade" actor={buyer} />);
-    await screen.findByTestId("trade-chat-messages");
-    fireEvent.change(screen.getByPlaceholderText("Type a message..."), { target: { value: "Do not send to another trade." } });
-    fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+    await screen.findByRole("heading", { name: "Unable to open Trade Room" });
+    expect(screen.queryByTestId("trade-chat-messages")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send Message" })).toBeNull();
     expect(posts).toHaveLength(0);
   });
 });

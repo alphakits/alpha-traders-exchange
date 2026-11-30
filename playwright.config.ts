@@ -10,6 +10,7 @@ export default defineConfig({
     "**/phone-verification-gate.spec.ts",
     "**/wise-usd-draft.spec.ts",
     "**/wise-usd-layout.spec.ts",
+    "**/smart-trade-room.spec.ts",
   ],
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,

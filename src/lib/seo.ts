@@ -9,6 +9,7 @@ import {
   BRAND_SUPPORT_EMAIL,
 } from "@/lib/brand";
 import { getPublicTrustFaqs } from "@/lib/public-trust";
+import { splitAccentText } from "@/lib/accent-text";
 
 const siteUrl = getSiteUrl();
 const DEFAULT_OG_IMAGE = `${siteUrl}/images/hero/hero-trading-office.png`;
@@ -141,6 +142,11 @@ export function buildSiteIdentitySchemas() {
 }
 
 
+/** Match currencyText's visible wording while keeping JSON-LD free of markup. */
+function faqDisplayText(value: string): string {
+  return splitAccentText(value, { groupQuantities: true })?.map(part => part.text).join("") ?? value;
+}
+
 export function buildFaqSchema({
   locale,
   path,
@@ -157,10 +163,10 @@ export function buildFaqSchema({
     inLanguage: locale,
     mainEntity: faqs.map((faq) => ({
       "@type": "Question",
-      name: faq.question,
+      name: faqDisplayText(faq.question),
       acceptedAnswer: {
         "@type": "Answer",
-        text: faq.answer,
+        text: faqDisplayText(faq.answer),
       },
     })),
   };
@@ -174,10 +180,10 @@ export function buildTrustFaqSchema(locale: AppLocale) {
     inLanguage: locale,
     mainEntity: getPublicTrustFaqs(locale).map((faq) => ({
       "@type": "Question",
-      name: faq.question,
+      name: faqDisplayText(faq.question),
       acceptedAnswer: {
         "@type": "Answer",
-        text: faq.answer,
+        text: faqDisplayText(faq.answer),
       },
     })),
   };

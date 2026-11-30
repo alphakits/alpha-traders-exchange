@@ -8,7 +8,7 @@ const NOTIFICATION_STREAM_RECONNECT_MAX_MS = 30_000;
 
 type Options = {
   enabled?: boolean;
-  onNotifications: (event: Event) => void;
+  onNotifications: (event: Event, firstSnapshot?: boolean) => void;
 };
 
 export function getNotificationStreamReconnectDelayMs(attempt: number) {
@@ -64,9 +64,11 @@ export function useAuthenticatedNotificationStream({ enabled = true, onNotificat
     let disposed = false;
     let reconnectTimeout: number | null = null;
     const stream = new EventSource("/api/alpha-exchange/notifications/stream");
+    let firstSnapshot = true;
     const handleNotifications = (event: Event) => {
       reconnectAttemptsRef.current = 0;
-      onNotificationsRef.current(event);
+      onNotificationsRef.current(event, firstSnapshot);
+      firstSnapshot = false;
     };
     const onError = (event: Event) => {
       if (!active) return;

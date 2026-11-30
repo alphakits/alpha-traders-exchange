@@ -23,7 +23,7 @@ describe("canonical push delivery under publication bursts", () => {
       create table alpha_exchange.notifications (id text primary key, user_id text, is_read boolean, payload jsonb,
         category text default 'trade', created_at timestamptz default now());
       create table alpha_exchange.users (id text primary key, payload jsonb);
-      create table alpha_exchange.sessions (token_hash text primary key, user_id text, expires_at timestamptz);`);
+      create table alpha_exchange.sessions (token_hash text primary key, user_id text, expires_at timestamptz, created_at timestamptz default now());`);
     const query = async (sql: string, args?: unknown[]) => {
       queries.push(sql);
       if (/select notification_id, subscription_id, ticket_id/.test(sql)) {
@@ -61,7 +61,7 @@ describe("canonical push delivery under publication bursts", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [{ status: "ok", id: "synthetic-ticket" }] })));
   });
   async function subscribe(id: string, expires = "1 hour", active = true, userId = "buyer") {
-    await db.query("insert into alpha_exchange.sessions values ($1,$2,now()+$3::interval)", [id, userId, expires]);
+    await db.query("insert into alpha_exchange.sessions values ($1,$2,now()+$3::interval,now()-interval '1 hour')", [id, userId, expires]);
     await db.query(`insert into alpha_exchange.mobile_push_subscriptions
       (id,user_id,session_token_hash,installation_id_hash,expo_push_token,platform,locale,app_version,active,created_at)
       values ($1,$2,$1,$1,$3,'ios','en','test',$4,now()-interval '1 hour')`, [id, userId, `ExpoPushToken[${id}abcdefghijk]`, active]);
@@ -130,7 +130,13 @@ describe("canonical push delivery under publication bursts", () => {
   };
   const sessionHash = (token: string) => createHash("sha256").update(token).digest("hex");
   async function registerSession(userId: string, token: string, expires = "1 hour") {
-    await db.query("insert into alpha_exchange.sessions values($1,$2,now()+$3::interval)", [sessionHash(token), userId, expires]);
+    await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at) values($1,$2,now()+$3::interval)", [sessionHash(token), userId, expires]);
+  }
+
+  async function backdateBinding(id: string) {
+    await db.query("update alpha_exchange.mobile_push_subscriptions set created_at=now()-interval '1 hour' where id=$1", [id]);
+    await db.query(`update alpha_exchange.sessions set created_at=now()-interval '2 hours'
+      where token_hash=(select session_token_hash from alpha_exchange.mobile_push_subscriptions where id=$1)`, [id]);
   }
 
   it("registers and refreshes a device only for its live canonical session", async () => {
@@ -141,6 +147,129 @@ describe("canonical push delivery under publication bursts", () => {
     expect(refreshed.id).toBe(first.id);
     expect((await db.query("select user_id,locale,active,expo_push_token from alpha_exchange.mobile_push_subscriptions")).rows)
       .toEqual([{ user_id: "buyer", locale: "ar", active: true, expo_push_token: "ExpoPushToken[rotatedabcdefgh]" }]);
+  });
+
+  it.each(["direct", "recovery"] as const)("starts %s delivery at registration and still sends a fresh revision once", async mode => {
+    await registerSession("buyer", registration.sessionToken);
+    await registerMobilePushSubscription(registration);
+    const deliver = () => mode === "direct" ? deliverMobilePushNotification(notification) : runMobilePushDeliverySweep();
+    await deliver();
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await db.query("select * from alpha_exchange.mobile_push_deliveries")).rows).toEqual([]);
+
+    const revised = { ...notification, updatedAt: new Date(Date.now() + 10).toISOString() };
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(revised)]);
+    await deliver();
+    await deliver();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await db.query("select notification_id,status from alpha_exchange.mobile_push_deliveries")).rows)
+      .toEqual([{ notification_id: mobilePushDeliveryKey(revised), status: "sent" }]);
+    expect((await db.query("select is_read from alpha_exchange.notifications")).rows).toEqual([{ is_read: false }]);
+  });
+
+  it.each(["direct", "recovery"] as const)("protects an already-rebound session immediately for %s delivery without another registration", async mode => {
+    await subscribe("valid");
+    await db.exec("update alpha_exchange.sessions set created_at=now()");
+    const deliver = () => mode === "direct" ? deliverMobilePushNotification(notification) : runMobilePushDeliverySweep();
+    await deliver();
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await db.query("select * from alpha_exchange.mobile_push_deliveries")).rows).toEqual([]);
+    const revised = { ...notification, updatedAt: new Date(Date.now() + 10).toISOString() };
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(revised)]);
+    await deliver();
+    await deliver();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await db.query("select notification_id from alpha_exchange.mobile_push_deliveries")).rows)
+      .toEqual([{ notification_id: mobilePushDeliveryKey(revised) }]);
+  });
+
+  it.each(["new session", "reactivation"] as const)("resets the delivery boundary after %s without replaying a failed old alert", async reason => {
+    await registerSession("buyer", registration.sessionToken);
+    const first = await registerMobilePushSubscription(registration);
+    await backdateBinding(first.id);
+    await db.query(`insert into alpha_exchange.mobile_push_deliveries(notification_id,subscription_id,status,updated_at)
+      values($1,$2,'failed',now()-interval '1 minute')`, [mobilePushDeliveryKey(notification), first.id]);
+    let next = registration;
+    if (reason === "new session") {
+      await registerSession("buyer", "mock-new-session");
+      next = { ...registration, sessionToken: "mock-new-session" };
+    } else {
+      await db.query("update alpha_exchange.mobile_push_subscriptions set active=false where id=$1", [first.id]);
+    }
+    expect((await registerMobilePushSubscription(next)).id).toBe(first.id);
+    expect((await db.query("select created_at > now()-interval '5 seconds' as rebound from alpha_exchange.mobile_push_subscriptions")).rows)
+      .toEqual([{ rebound: true }]);
+    await deliverMobilePushNotification(notification);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify({
+      ...notification, updatedAt: new Date(Date.now() + 10).toISOString(),
+    })]);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 1, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("preserves same-session recovery on refresh (token rotated: %s)", async rotateToken => {
+    await registerSession("buyer", registration.sessionToken);
+    const first = await registerMobilePushSubscription(registration);
+    await backdateBinding(first.id);
+    const before = (await db.query("select created_at::text as bound from alpha_exchange.mobile_push_subscriptions")).rows;
+    await db.query(`insert into alpha_exchange.mobile_push_deliveries(notification_id,subscription_id,status,updated_at)
+      values($1,$2,'failed',now()-interval '1 minute')`, [mobilePushDeliveryKey(notification), first.id]);
+    const refreshed = { ...registration, locale: "ar" as const,
+      expoPushToken: rotateToken ? "ExpoPushToken[rotatedabcdefgh]" : registration.expoPushToken };
+    await registerMobilePushSubscription(refreshed);
+    expect((await db.query("select created_at::text as bound from alpha_exchange.mobile_push_subscriptions")).rows).toEqual(before);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 1, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))[0].to).toBe(refreshed.expoPushToken);
+    expect((await db.query("select status,attempt_count from alpha_exchange.mobile_push_deliveries")).rows)
+      .toEqual([{ status: "sent", attempt_count: 2 }]);
+  });
+
+  it.each(["account", "installation"] as const)("resets an existing same-session subscription when the token returns from another %s", async source => {
+    await registerSession("buyer", registration.sessionToken);
+    const target = await registerMobilePushSubscription({ ...registration, expoPushToken: "ExpoPushToken[olderabcdefghijk]" });
+    await backdateBinding(target.id);
+    if (source === "account") await registerSession("other", "mock-other-session");
+    await registerMobilePushSubscription({ ...registration,
+      ...(source === "account" ? { userId: "other", sessionToken: "mock-other-session" }
+        : { installationId: "test-device-installation-2" }) });
+    expect((await registerMobilePushSubscription(registration)).id).toBe(target.id);
+    expect((await db.query("select user_id,created_at > now()-interval '5 seconds' as rebound from alpha_exchange.mobile_push_subscriptions")).rows)
+      .toEqual([{ user_id: "buyer", rebound: true }]);
+    await deliverMobilePushNotification(notification);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("cannot recover an old claim after the session changes between claim and send", async () => {
+    await registerSession("buyer", registration.sessionToken);
+    const first = await registerMobilePushSubscription(registration);
+    await backdateBinding(first.id);
+    await registerSession("buyer", "mock-rebound-session");
+    afterClaim = async () => { await registerMobilePushSubscription({ ...registration, sessionToken: "mock-rebound-session" }); };
+    await deliverMobilePushNotification(notification);
+    await db.exec("update alpha_exchange.mobile_push_deliveries set updated_at=now()-interval '1 minute'");
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("cannot retry or recover a prebinding alert after signing in during provider backoff", async () => {
+    await registerSession("buyer", registration.sessionToken);
+    const first = await registerMobilePushSubscription(registration);
+    await backdateBinding(first.id);
+    await registerSession("buyer", "mock-retry-session");
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      await registerMobilePushSubscription({ ...registration, sessionToken: "mock-retry-session" });
+      return Response.json({}, { status: 503 });
+    });
+    await deliverMobilePushNotification(notification);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await db.exec("update alpha_exchange.mobile_push_deliveries set updated_at=now()-interval '1 minute'");
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("moves a shared physical token to the current account without retaining the previous delivery ownership", async () => {

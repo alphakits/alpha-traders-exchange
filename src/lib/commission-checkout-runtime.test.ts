@@ -2,6 +2,10 @@
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 import { commissionHistoryTestPool } from "@/test/commission-history-pool";
+vi.mock("./commission-checkout-destination", async importOriginal => ({
+  ...await importOriginal<typeof import("./commission-checkout-destination")>(),
+  approvedTronCheckoutRecipient: (address: unknown) => address === "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB",
+}));
 const mocks = vi.hoisted(() => ({ pool: vi.fn(), binance: vi.fn(), tron: vi.fn(), bep20: vi.fn(), scanBinance: vi.fn(), scanTron: vi.fn(), scanBsc: vi.fn() }));
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: mocks.pool }));
 vi.mock("@/lib/commission-deposit-discovery", () => ({ verifyBinanceInternalCommissionDeposit: mocks.binance,
@@ -40,6 +44,72 @@ beforeEach(async () => {
   for (const scan of [mocks.scanBinance, mocks.scanTron, mocks.scanBsc]) scan.mockResolvedValue({ configured: true, complete: true, pages: 1, deposits: [] });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+it("retries an issued on-chain checkout at its original recipient and credits only one confirmed transfer", async () => {
+  const recipient = "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB"; // Synthetic Base58Check fixture.
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const route = { version: 2 as const, network: "TRC20" as const, recipient };
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_RECEIVE_ADDRESS", recipient);
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_ACTIVATED_AT", new Date(now - 180_000).toISOString());
+  const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+  for (const row of snapshot.commissionRecords) {
+    row.source = "trade";
+    row.onchainRoute = route;
+  }
+  const service = await getCommissionCheckoutRuntime();
+  const checkout = await service.issue({ sellerId: "seller", network: "TRC20" });
+  expect(checkout.onchainRoute).toEqual(route);
+
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_RECEIVE_ADDRESS", "");
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_ACTIVATED_AT", "");
+  const restarted = await getCommissionCheckoutRuntime();
+  const payment = { signature: "e".repeat(64), network: "TRC20", recipient, payer: "synthetic",
+    amountMicros: checkout.expectedMicros, timestamp: Date.parse(checkout.createdAt) };
+  const scan = () => restarted.scan(now + 60_000);
+  mocks.scanTron.mockRejectedValueOnce(new Error("tron_http_503"));
+  expect(await scan()).toMatchObject({ complete: false, verified: 0 });
+  expect(mocks.tron).not.toHaveBeenCalled();
+  mocks.scanTron.mockResolvedValue({ configured: true, complete: true, pages: 1, deposits: [
+    { ...payment, recipient: undefined }, { ...payment, signature: "binance-deposit:123456" },
+  ] });
+  expect(await scan()).toMatchObject({ complete: true, verified: 0 });
+  expect(mocks.tron).not.toHaveBeenCalled();
+  mocks.scanTron.mockResolvedValue({ configured: true, complete: true, pages: 1, deposits: [payment] });
+  mocks.tron.mockResolvedValueOnce({ verified: false, pending: true }).mockResolvedValueOnce({ verified: true });
+  expect(await scan()).toMatchObject({ complete: true, verified: 0, pending: 1 });
+  expect(await scan()).toMatchObject({ complete: true, verified: 1 });
+  expect(mocks.tron).toHaveBeenLastCalledWith(expect.objectContaining({ signature: payment.signature }), expect.any(Number), recipient);
+  expect(mocks.scanTron).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({ until: now }), recipient);
+  expect(mocks.binance).not.toHaveBeenCalled();
+  expect(mocks.scanBinance).not.toHaveBeenCalled();
+  expect(mocks.scanBsc).not.toHaveBeenCalled();
+  expect(await scan()).toMatchObject({ pendingCheckouts: 0, verified: 0 });
+  const stored = await (await getAlphaExchangeRepository()).loadSnapshot();
+  expect(stored.commissionRecords.every(row => row.recipientWalletAddress === recipient && row.paymentStatus === "paid")).toBe(true);
+});
+it("a missing recipient guard blocks a previously issued on-chain checkout after restart but still serves historical fees", async () => {
+  const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+  const route = { version: 2 as const, network: "TRC20" as const, recipient: "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB" };
+  for (const row of snapshot.commissionRecords) {
+    row.source = "trade";
+    row.onchainRoute = route;
+  }
+  const service = await getCommissionCheckoutRuntime();
+  await service.issue({ sellerId: "seller", network: "TRC20" });
+  const pool = commissionHistoryTestPool();
+  mocks.pool.mockReturnValue({ query: async (sql: string, values?: unknown[]) => sql.includes("commission_deposit_scan_progress_route_scope")
+    ? { rows: [{ ready: false }] } : pool.query(sql, values) });
+  const restarted = await getCommissionCheckoutRuntime();
+  await expect(restarted.state("seller")).rejects.toThrow("Recipient-bound checkout storage is unavailable");
+  await expect(restarted.issue({ sellerId: "seller", network: "TRC20" })).rejects.toThrow("Recipient-bound checkout storage is unavailable");
+  expect(await restarted.scan(Date.now() + 60_000)).toMatchObject({ complete: false, verified: 0, incompleteNetworks: ["TRC20"] });
+  expect(mocks.scanTron).not.toHaveBeenCalled();
+  expect(mocks.scanBinance).not.toHaveBeenCalled();
+  const saved = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+  saved.users.push({ ...saved.users[0], id: "legacy", email: "legacy@example.test" });
+  saved.commissionRecords.push({ ...saved.commissionRecords[0], id: "old", sellerId: "legacy", onchainRoute: undefined });
+  expect((await restarted.issue({ sellerId: "legacy", network: "BEP20" })).onchainRoute).toBeUndefined();
+});
 async function prepared() {
   const service = await getCommissionCheckoutRuntime(); const checkout = await service.issue({ sellerId: "seller", network: "BEP20", desiredAmount: "38" });
   const payment = { signature, network: "BEP20" as const, amountMicros: checkout.expectedMicros, timestamp: Date.parse(checkout.createdAt) };

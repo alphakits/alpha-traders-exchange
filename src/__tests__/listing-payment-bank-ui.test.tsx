@@ -66,7 +66,7 @@ beforeEach(() => {
     });
     if (url.includes("/api/alpha-exchange/listings") && init?.method === "POST") {
       submittedListing = JSON.parse(String(init.body));
-      return json({ listing: { id: "listing-submitted", ...submittedListing, status: "draft", approvalStatus: "pending" } }, 201);
+      return json({ listing: { id: "listing-submitted", sellerId: seller.id, ...submittedListing, status: "draft", approvalStatus: "pending", updatedAt: new Date().toISOString() } }, 201);
     }
     if (url.includes("/api/alpha-exchange/listings")) return json({ listings: [] });
     if (url.includes("/purchase-requests")) return json({ requests: [] });

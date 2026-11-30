@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isCommissionRecipientCutoverActive } from "@/lib/commission-tron-storage";
 import { getCommissionQaModeStatus, getCommissionQaResetStatus, getSellerListingWorkspaceData } from "@/lib/alpha-exchange-store";
 import { requireApiSellerWorkspaceActor } from "@/lib/api-auth";
 import { getCommissionWalletConfiguration } from "@/lib/commission-config";
@@ -15,11 +16,20 @@ export async function GET(request: NextRequest) {
     status,
     commissionId,
   });
+  const walletConfiguration = getCommissionWalletConfiguration();
+  const legacyPaymentInstructionsRetired = await isCommissionRecipientCutoverActive();
+  if (legacyPaymentInstructionsRetired || commissionStatus.payableRecords.some(record => record.onchainCheckoutRequired)) {
+    // Older web clients share this network list across every selectable invoice.
+    for (const rail of Object.values(walletConfiguration)) {
+      rail.available = false;
+      rail.error = "Open Seller Commission Checkout for this invoice’s payment instructions.";
+    }
+  }
   return NextResponse.json({
     listings,
     summary,
-    commissionStatus,
-    commissionWalletConfiguration: getCommissionWalletConfiguration(),
+    commissionStatus: { ...commissionStatus, legacyPaymentInstructionsRetired },
+    commissionWalletConfiguration: walletConfiguration,
     qaCommissionModeEnabled: getCommissionQaModeStatus(),
     qaCommissionResetEnabled: getCommissionQaResetStatus(),
   }, { headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });

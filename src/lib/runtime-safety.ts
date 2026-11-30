@@ -1,3 +1,5 @@
+import { isRailwayEnvironment } from "./deployment-environment";
+
 /**
  * Production security boundaries must not depend on a mutable feature flag.
  *
@@ -12,6 +14,7 @@ export function isExplicitLocalProductionE2eRuntime() {
     && process.env.ALPHA_E2E_LOOPBACK_ONLY === "1"
     && !process.env.VERCEL
     && !process.env.VERCEL_ENV
+    && !isRailwayEnvironment()
     // Copying local markers into a persistent deployment must not downgrade
     // authentication, fixture-route, or diagnostic security boundaries.
     && !process.env.SUPABASE_DB_URL

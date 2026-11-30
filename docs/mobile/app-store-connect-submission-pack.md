@@ -150,10 +150,11 @@ The app does not request App Tracking Transparency permission and has no ad SDK.
 | Apple data category | Current Alpha Traders use | Linked to user | Tracking |
 | --- | --- | --- | --- |
 | Contact info | Name, email, verified phone/WhatsApp number where supplied | Yes | No |
-| Coarse location | User-entered country and city; no device-location permission | Yes | No |
+| Coarse location | User-entered country and city | Yes | No |
+| Precise location | Optional confirmed Face-to-Face meeting coordinates, including device-derived coordinates when requested, stored in account-linked trade messages | Yes | No |
 | Financial info | Seller bank details and buyer receiving-wallet address needed for a trade | Yes; stage- and role-restricted | No |
 | Purchase history | Listings, P2P trade requests, amounts, states, commissions, and dispute history | Yes | No |
-| User content | Profile image/bio, listings, Trade Room messages, receipt evidence, reviews, reports, and support messages | Yes | No |
+| User content | Profile image/bio, listings, Trade Room messages, receipt evidence, uploaded trading-journal chart images, reviews, reports, and support messages | Yes | No |
 | Sensitive information / photos or videos | Government-ID and live identity-video material for seller applicants when collected through the designated review channel; raw media stays outside the Exchange account record, but the collection, channel, retention, and deletion practice must still be declared exactly | Yes, seller applicants only | No |
 | Identifiers | Account ID, random installation/device ID, session records, and Expo push token | Yes | No |
 | Usage data | Notification state/preferences, marketplace and Trade Room state changes | Yes | No |
@@ -226,7 +227,7 @@ rating for marketing reasons.
   Alpha Traders production origin and a bounded Discord authentication flow.
 - Financial/crypto activity: yes; describe the non-custodial P2P USDT workflow
   and provide the licensing/territory evidence below.
-- Camera/photo access: optional and used only for active-trade evidence.
+- Camera/photo access: optional; used for trading-journal chart images and payment or transfer evidence selected or captured by the user.
 - Encryption export compliance: the app declares no non-exempt encryption.
 
 ## Licensing and territory gate

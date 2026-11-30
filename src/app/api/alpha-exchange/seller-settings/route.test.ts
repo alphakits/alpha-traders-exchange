@@ -71,11 +71,35 @@ describe("seller settings approval boundary", () => {
     mocks.addSellerBankAccount.mockResolvedValue({ id: "bank-2" });
   });
 
+  it.each(["GET", "PATCH"])("rejects a queued %s for a previous account before accessing seller settings", async method => {
+    const request = method === "GET" ? new NextRequest("https://example.test/api/alpha-exchange/seller-settings")
+      : patchRequest({ action: "delete_bank_account", bankAccountId: "bank-1" });
+    request.headers.set("x-alpha-expected-user-id", "previous-account");
+    const response = method === "GET" ? await GET(request) : await PATCH(request);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toContain("private, no-store");
+    expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+    expect(mocks.canPublishListings).not.toHaveBeenCalled();
+    expect(mocks.getSellerBankAccountsForUser).not.toHaveBeenCalled();
+    expect(mocks.deleteSellerBankAccount).not.toHaveBeenCalled();
+  });
+
+  it.each(["GET", "PATCH"])("accepts matching-account %s with the canonical session as authority", async method => {
+    mocks.canPublishListings.mockReturnValue(true);
+    const request = method === "GET" ? new NextRequest("https://example.test/api/alpha-exchange/seller-settings?userId=other")
+      : patchRequest({ action: "delete_bank_account", bankAccountId: "bank-1", userId: "other" });
+    request.headers.set("x-alpha-expected-user-id", user.id);
+    const response = method === "GET" ? await GET(request) : await PATCH(request);
+    expect(response.status).toBe(200);
+    expect(mocks.getSellerBankAccountsForUser).toHaveBeenCalledWith(user.id);
+    if (method === "PATCH") expect(mocks.deleteSellerBankAccount).toHaveBeenCalledExactlyOnceWith({ sellerId: user.id, actorUserId: user.id, bankAccountId: "bank-1" });
+  });
+
   it("does not expose bank accounts when the seller is suspended", async () => {
     mocks.canPublishListings.mockReturnValue(false);
     mocks.requireApiSellerWorkspaceActor.mockResolvedValue({ user: { ...user, sellerStatus: "suspended" }, unauthorized: null });
 
-    const response = await GET();
+    const response = await GET(new NextRequest("https://example.test/api/alpha-exchange/seller-settings"));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -106,7 +130,7 @@ describe("seller settings approval boundary", () => {
 
   it("returns the approved seller compatibility flag without requiring new identity metadata", async () => {
     mocks.canPublishListings.mockReturnValue(true);
-    const response = await GET();
+    const response = await GET(new NextRequest("https://example.test/api/alpha-exchange/seller-settings"));
     await expect(response.json()).resolves.toMatchObject({ bankAccounts: [{ id: "bank-1" }], sellerApprovalVerified: true });
     expect(mocks.getSellerBankAccountsForUser).toHaveBeenCalledWith(user.id);
     expect(response.headers.get("cache-control")).toContain("private, no-store");

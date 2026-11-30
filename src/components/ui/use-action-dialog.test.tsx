@@ -2,15 +2,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useActionDialog } from "./use-action-dialog";
 
-function Harness({ done, isArabic = false, mode = "confirm", scope }: {
+function Harness({ done, isArabic = false, mode = "confirm", scope, message }: {
   done: (answer: unknown) => void;
   isArabic?: boolean;
   mode?: "confirm" | "sequence" | "duplicate";
   scope?: string;
+  message?: string;
 }) {
   const { actionDialog, confirmAction, promptAction } = useActionDialog(isArabic, scope);
   return <>{actionDialog}<button onClick={async () => {
-    const question = isArabic ? "هل تريد قبول الصفقة؟" : "Accept this trade?";
+    const question = message ?? (isArabic ? "هل تريد قبول الصفقة؟" : "Accept this trade?");
     if (mode === "duplicate") {
       const first = confirmAction(question);
       const second = confirmAction("A second request must not replace the first.");
@@ -53,6 +54,17 @@ it("requires an in-page confirmation when browser-native prompts are unavailable
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(window.confirm).not.toHaveBeenCalled();
   expect(window.prompt).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("preserves the exact payment amount in a confirmation, Arabic=%s", async isArabic => {
+  const done = vi.fn();
+  const message = isArabic ? "سترسل 250.123456 USDT. هل توافق؟" : "You will send 250.123456 USDT. Accept?";
+  render(<Harness done={done} isArabic={isArabic} message={message} />);
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  const dialog = await screen.findByRole("dialog", { name: message });
+  expect(within(dialog).getByRole("heading").textContent).toBe(message);
+  fireEvent.click(within(dialog).getByRole("button", { name: isArabic ? "تأكيد" : "Confirm" }));
+  await waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(true));
 });
 
 it("supports a confirmation followed by an editable prompt without losing the second question", async () => {

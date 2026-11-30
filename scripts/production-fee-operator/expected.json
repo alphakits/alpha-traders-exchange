@@ -1,0 +1,30 @@
+{
+  "transactionSha256": "c2122de1ba71371296d76a0000946f831b733dc231d0df39fb49cd3f80c6f747",
+  "versions": [
+    {
+      "version": "20261127000100",
+      "name": "recipient_bound_commission_scan_scope",
+      "sha256": "a2c0508c3d8578ee3c9cd474162a029b74e366f01bd97de021d7f59ca51c6cda"
+    },
+    {
+      "version": "20261127020000",
+      "name": "onchain_checkout_recipient_guard",
+      "sha256": "a4c9c2285846ddec4669d5c767f6936d2d549486628f4c2fc3d43b4647ef0be2"
+    },
+    {
+      "version": "20261127020100",
+      "name": "retire_legacy_commission_instructions",
+      "sha256": "19929d4d9aef616fb991120eded1b8096e6d647ba576ed0a9c0ef6416f8ee4b7"
+    },
+    {
+      "version": "20261127025900",
+      "name": "evm_commission_scan_progress",
+      "sha256": "3e04dbab06bf95efdb8c39bc102ce19663130326520d459cd726343b48a484d7"
+    },
+    {
+      "version": "20261127030000",
+      "name": "owner_wallet_evm_checkout_policy",
+      "sha256": "a5cf76f05cd1cf4b8bf82dbcd743c84457ac873e9270a0c2a01f16189f79d280"
+    }
+  ]
+}

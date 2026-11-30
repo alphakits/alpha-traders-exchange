@@ -1,3 +1,4 @@
+import { isRailwayEnvironment } from "./deployment-environment";
 /**
  * Environment variable validation.
  * Called once at module load time in production to fail fast on missing config.
@@ -383,7 +384,8 @@ export function runEnvValidation(): void {
   if (errors.length > 0) {
     const isLocalBuild = process.env.NEXT_PHASE === "phase-production-build"
       && !process.env.VERCEL
-      && !process.env.VERCEL_ENV;
+      && !process.env.VERCEL_ENV
+      && !isRailwayEnvironment();
     const shouldFailRuntime = isProductionSecurityRuntime() && !isLocalBuild;
 
     for (const error of errors) {

@@ -62,7 +62,7 @@ describe("monetary text in mail and printed receipts", () => {
       ctaUrl: url,
     }));
     const doc = parse(message.html);
-    expect(colored(doc, moneyColors.onDark)).toEqual(expect.arrayContaining(["15,000 USDT", "$15,000.00"]));
+    expect(colored(doc, moneyColors.onDark)).toEqual(expect.arrayContaining(["15,000.00 USDT", "$15,000.00"]));
     expect(Array.from(doc.querySelectorAll("a[href]")).some(el => el.getAttribute("href") === url)).toBe(true);
     expect(message.text).toContain(`Amount (${url})`);
     expect(message.text).toContain("$15,000.00");

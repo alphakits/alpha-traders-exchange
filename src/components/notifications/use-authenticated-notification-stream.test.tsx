@@ -48,8 +48,8 @@ const seller: ClientSessionUser = {
   createdAt: "2026-01-01",
 };
 
-function StreamProbe() {
-  useAuthenticatedNotificationStream({ onNotifications: () => undefined });
+function StreamProbe({ onNotifications = () => undefined }: { onNotifications?: (event: Event, firstSnapshot?: boolean) => void }) {
+  useAuthenticatedNotificationStream({ onNotifications });
   return null;
 }
 
@@ -59,6 +59,23 @@ describe("useAuthenticatedNotificationStream", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("marks only the first snapshot after each foreground connection", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const onNotifications = vi.fn();
+    render(<StreamProbe onNotifications={onNotifications} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const snapshot = new MessageEvent("notifications", { data: "{}" });
+    act(() => { MockEventSource.instances[0].emit("notifications", snapshot); MockEventSource.instances[0].emit("notifications", snapshot); });
+    expect(onNotifications.mock.calls.map(call => call[1])).toEqual([true, false]);
+    act(() => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
+    expect(MockEventSource.instances[0].close).toHaveBeenCalled();
+    act(() => { visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
+    act(() => { MockEventSource.instances[1].emit("notifications", snapshot); });
+    expect(onNotifications.mock.calls.map(call => call[1])).toEqual([true, false, true]);
   });
 
   it("uses capped exponential backoff for stream recovery", () => {

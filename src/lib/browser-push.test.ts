@@ -4,7 +4,7 @@ import webpush from "web-push";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ pool: null as unknown }));
 vi.mock("./postgres-runtime", () => ({ getRuntimePostgresPool: () => state.pool }));
-import { browserPushCategoryEnabled, browserPushConfiguration, browserPushPayload, deliverBrowserPushNotification, drainBrowserPush, parseBrowserPushSubscription, pushHash, saveBrowserPush } from "./browser-push";
+import { browserPushCategoryEnabled, browserPushConfiguration, mayRotateBrowserPush, browserPushPayload, deliverBrowserPushNotification, drainBrowserPush, parseBrowserPushSubscription, pushHash, saveBrowserPush } from "./browser-push";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
 let db: PGlite;
 const keys = webpush.generateVAPIDKeys();
@@ -14,10 +14,10 @@ beforeEach(async () => {
   db = new PGlite();
   await db.exec(`create schema alpha_exchange;
     create table alpha_exchange.users(id text primary key,payload jsonb);
-    create table alpha_exchange.sessions(token_hash text primary key,user_id text,expires_at timestamptz);
+    create table alpha_exchange.sessions(token_hash text primary key,user_id text,expires_at timestamptz,created_at timestamptz not null default now());
     create table alpha_exchange.notifications(id text primary key,user_id text,is_read boolean,created_at timestamptz,payload jsonb);
     insert into alpha_exchange.users values('user','{"notificationPreferences":{"browserPush":true,"inApp":true}}');`);
-  await db.query("insert into alpha_exchange.sessions values($1,'user',now()+interval '1 day')", [pushHash("session")]);
+  await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at) values($1,'user',now()+interval '1 day')", [pushHash("session")]);
   state.pool = { query: async (sql: string, args?: unknown[]) => {
     if (!args && sql.includes("create table")) { await db.exec(sql); return { rows: [], rowCount: 0 }; }
     const result = await db.query(sql, args);
@@ -37,7 +37,7 @@ describe("browser push delivery", () => {
   it("targets exactly one committed notice and recipient without draining other work", async () => {
     await notice("selected"); await notice("unrelated");
     await db.exec(`insert into alpha_exchange.users values('other','{"notificationPreferences":{"browserPush":true,"inApp":true}}')`);
-    await db.query("insert into alpha_exchange.sessions values($1,'other',now()+interval '1 day')", [pushHash("other-session")]);
+    await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at) values($1,'other',now()+interval '1 day')", [pushHash("other-session")]);
     await saveBrowserPush({ userId: "other", sessionToken: "other-session", subscription: { ...subscription, endpoint: `${subscription.endpoint}-other` }, locale: "en" });
     await db.query("insert into alpha_exchange.notifications values('other-notice','other',false,now(),$1)", [JSON.stringify({ ...await notice("template"), id: "other-notice", userId: "other" })]);
     expect(await deliverBrowserPushNotification({ userId: "other", notificationId: "selected" })).toEqual({ sent: 0 });
@@ -151,6 +151,43 @@ describe("browser push delivery", () => {
     await notice("after-repair");
     expect((await drainBrowserPush()).sent).toBe(1);
     expect(send.mock.calls[1][0]).toEqual(replacement);
+  });
+  it.each(["reactivation", "session-transfer"])("starts a fresh delivery boundary on %s without deleting genuine unread history", async reason => {
+    await db.exec("update alpha_exchange.sessions set created_at=now()-interval '2 hours'; update alpha_exchange.browser_push_subscriptions set created_at=now()-interval '2 hours'");
+    if (reason === "reactivation") await db.exec("update alpha_exchange.browser_push_subscriptions set active=false,updated_at=now()-interval '1 hour'");
+    else await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at,created_at) values($1,'user',now()+interval '1 day',now()-interval '1 hour')", [pushHash("existing-other-session")]);
+    const old = await notice("before-reactivation");
+    const oldRevision = new Date(Date.now() - 30 * 60_000).toISOString();
+    await db.query("update alpha_exchange.notifications set created_at=$1::timestamptz,payload=payload||$2::jsonb where id=$3", [oldRevision, JSON.stringify({ createdAt: oldRevision }), old.id]);
+    const replacement = reason === "reactivation"
+      ? { ...subscription, keys: { ...subscription.keys, auth: Buffer.alloc(16, 2).toString("base64url") } } : subscription;
+    expect(await saveBrowserPush({ userId: "user", sessionToken: reason === "reactivation" ? "session" : "existing-other-session", subscription: replacement, locale: "en" })).toBe(true);
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect((await db.query<{ is_read: boolean }>("select is_read from alpha_exchange.notifications where id=$1", [old.id])).rows).toEqual([{ is_read: false }]);
+    await notice("after-reactivation");
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    expect(JSON.parse(send.mock.calls[0][1]).notificationId).toBe("after-reactivation");
+  });
+  it("rechecks a reactivation during the delivery claim before sending to replacement keys", async () => {
+    await db.exec("update alpha_exchange.sessions set created_at=now()-interval '2 hours'; update alpha_exchange.browser_push_subscriptions set created_at=now()-interval '2 hours'");
+    await notice();
+    const oldRevision = new Date(Date.now() - 30 * 60_000).toISOString();
+    await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ createdAt: oldRevision })]);
+    const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
+    const original = pool.query;
+    pool.query = async (sql, args) => {
+      const result = await original(sql, args);
+      if (sql.includes("insert into alpha_exchange.browser_push_deliveries")) {
+        await db.exec("update alpha_exchange.browser_push_subscriptions set active=false");
+        await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: {
+          ...subscription, keys: { ...subscription.keys, auth: Buffer.alloc(16, 2).toString("base64url") },
+        }, locale: "en" });
+      }
+      return result;
+    };
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).not.toHaveBeenCalled();
   });
   it("rejects expired registrations and external destinations",async()=>{
     await expect(saveBrowserPush({userId:"user",sessionToken:"expired",subscription,locale:"en"})).rejects.toThrow("Session ended");
@@ -271,4 +308,89 @@ describe("browser push delivery", () => {
   it.each(["https://127.0.0.1/push","https://fcm.googleapis.com.evil.test/push","http://fcm.googleapis.com/push","https://name:pass@fcm.googleapis.com/push","https://fcm.googleapis.com:8443/push"])("blocks untrusted endpoint %s",endpoint=>{
     expect(parseBrowserPushSubscription({...subscription,endpoint})).toBeNull();
   });
+});
+
+describe("VAPID key rotation", () => {
+  it("refuses renewal after the original device has been disabled, including a preference change after preparation",async()=>{
+    vi.stubEnv("WEB_PUSH_VAPID_PREVIOUS_PUBLIC_KEY",webpush.generateVAPIDKeys().publicKey);
+    const next={...subscription,endpoint:subscription.endpoint+"-rotated"};
+    expect(await mayRotateBrowserPush("user",subscription)).toBe(true);
+    await db.query("update alpha_exchange.browser_push_subscriptions set active=false where endpoint_hash=$1",[pushHash(subscription.endpoint)]);
+    expect(await mayRotateBrowserPush("user",subscription)).toBe(false);
+    expect(await saveBrowserPush({userId:"user",sessionToken:"session",subscription:next,locale:"en",previous:subscription,applicationServerKey:keys.publicKey})).toBe(false);
+    expect((await db.query("select count(*)::int as count from alpha_exchange.browser_push_subscriptions")).rows).toEqual([{count:1}]);
+  });
+  it("keeps the old endpoint and receipts intact and sends only to the verified replacement", async () => {
+    const previousKey = webpush.generateVAPIDKeys().publicKey;
+    vi.stubEnv("WEB_PUSH_VAPID_PREVIOUS_PUBLIC_KEY", previousKey);
+    const next = { ...subscription, endpoint: subscription.endpoint + "-rotated" };
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription, locale: "en", applicationServerKey: keys.publicKey })).toBe(false);
+    expect(await mayRotateBrowserPush("user", subscription)).toBe(true);
+    expect(await mayRotateBrowserPush("other", subscription)).toBe(false);
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: next, locale: "en", applicationServerKey: keys.publicKey, requireExisting: true })).toBe(false);
+    await notice("before");
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: next,
+      locale: "en", applicationServerKey: keys.publicKey, previous: subscription })).toBe(true);
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: next,
+      locale: "en", applicationServerKey: keys.publicKey, requireExisting: true })).toBe(true);
+    await notice("after");
+    expect(await deliverBrowserPushNotification({ userId: "user", notificationId: "after" })).toEqual({ sent: 1 });
+    expect(await deliverBrowserPushNotification({ userId: "user", notificationId: "after" })).toEqual({ sent: 0 });
+    expect(send.mock.calls.every((call: Parameters<typeof webpush.sendNotification>) => call[0].endpoint === next.endpoint)).toBe(true);
+    expect((await db.query("select active from alpha_exchange.browser_push_subscriptions where endpoint_hash=$1",[pushHash(subscription.endpoint)])).rows).toEqual([{ active: true }]);
+    const unknown = { ...subscription, endpoint: subscription.endpoint + "-unknown" };
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: { ...next, endpoint: next.endpoint+"-2" }, locale: "en", applicationServerKey: keys.publicKey, previous: unknown })).toBe(false);
+    await db.query("update alpha_exchange.users set payload=jsonb_set(payload,'{notificationPreferences,browserPush}','false') where id='user'");
+    expect(await mayRotateBrowserPush("user", subscription)).toBe(false);
+    expect(await saveBrowserPush({ userId: "user", sessionToken: "session", subscription: next, locale: "en", applicationServerKey: keys.publicKey, previous: subscription })).toBe(false);
+  });
+});
+
+
+describe("sign-in recovery boundary", () => {
+  it("does not replay pre-login unread notices after rebinding the same endpoint to a new session", async () => {
+    const older = new Date(Date.now() - 3600_000).toISOString();
+    const login = new Date(Date.now() - 60_000).toISOString();
+    await notice("old-notice");
+    await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb where id='old-notice'", [JSON.stringify({ createdAt: older })]);
+    await db.exec("update alpha_exchange.browser_push_subscriptions set created_at=now()-interval '2 hours'");
+    await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at,created_at) values($1,'user',now()+interval '1 day',$2)", [pushHash("new-session"), login]);
+    await saveBrowserPush({ userId: "user", sessionToken: "new-session", subscription, locale: "en", requireExisting: true });
+    await notice("after-login");
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    expect(JSON.parse(send.mock.calls[0][1]).notificationId).toBe("after-login");
+    expect((await db.query<{is_read:boolean}>("select is_read from alpha_exchange.notifications where id='old-notice'")).rows[0].is_read).toBe(false);
+  });
+  it("preserves genuine pending messages during an ordinary same-session registration refresh", async () => {
+    await notice("genuine");
+    await saveBrowserPush({ userId: "user", sessionToken: "session", subscription, locale: "en", requireExisting: true });
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    expect(JSON.parse(send.mock.calls[0][1]).notificationId).toBe("genuine");
+  });
+  it("rechecks a new login after the delivery claim but before provider send", async () => {
+    await notice("before-login");
+    const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
+    const original = pool.query;
+    pool.query = async (sql, args) => {
+      const result = await original(sql, args);
+      if (sql.includes("insert into alpha_exchange.browser_push_deliveries")) {
+        await db.query("insert into alpha_exchange.sessions(token_hash,user_id,expires_at,created_at) values($1,'user',now()+interval '1 day',now()+interval '1 second')", [pushHash("new-session")]);
+        await saveBrowserPush({ userId: "user", sessionToken: "new-session", subscription, locale: "en", requireExisting: true });
+      }
+      return result;
+    };
+    expect(await drainBrowserPush()).toEqual({ sent: 0 }); expect(send).not.toHaveBeenCalled();
+  });
+});
+
+it("applies the current-session cutoff immediately to already-bound subscriptions after deploy", async () => {
+  await notice("pre-login-unread");
+  const older = new Date(Date.now() - 3600_000).toISOString();
+  await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ createdAt: older })]);
+  await db.exec("update alpha_exchange.browser_push_subscriptions set created_at=now()-interval '2 days'");
+  // No saveBrowserPush/re-registration call: this is the already-running state.
+  expect(await drainBrowserPush()).toEqual({ sent: 0 });
+  expect((await db.query<{is_read:boolean}>("select is_read from alpha_exchange.notifications")).rows[0].is_read).toBe(false);
+  expect(send).not.toHaveBeenCalled();
 });

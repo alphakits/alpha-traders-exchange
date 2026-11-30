@@ -346,7 +346,10 @@ describe("compact Exchange home", () => {
     const isAr = locale === "ar";
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode="buyer" />);
     await screen.findByText(isAr ? "مشتري ذهبي" : "Gold Buyer");
-    expect(screen.getByText(isAr ? "التقدم نحو الرتبة التالية" : "Progress to next rank")).toBeTruthy();
+    const progress = screen.getByRole("progressbar", { name: isAr ? "تقدم رتبة المشتري" : "Buyer rank progress" });
+    // 52,500 USDT is Gold, 2.5% into the 50,000–150,000 segment; the visible progress rounds to 3%.
+    expect(progress.getAttribute("aria-valuenow")).toBe("3");
+    expect(progress.closest("details")).toBeNull();
     const browse = screen.getByRole("link", { name: isAr ? "تصفح البائعين" : "Browse Sellers" });
     expect(browse.getAttribute("href")).toBe("/usdt-exchange#marketplace");
     expect(screen.queryByText("AT ID")).toBeNull();
@@ -378,8 +381,8 @@ describe("compact Exchange home", () => {
     expect(screen.queryByText("Become an Approved Seller")).toBeNull();
     await screen.findAllByRole("heading", { name: "Silver Seller" });
     const welcome = document.querySelector('[data-account-role="approved_seller"]')!;
-    expect(welcome.textContent).toContain("38,000 USDT");
-    expect(welcome.textContent).toContain("12,000 USDT");
+    expect(within(welcome as HTMLElement).getByText("38,000.00", { exact: true })).toBeTruthy();
+    expect(within(welcome as HTMLElement).getByText("12,000.00 USDT", { exact: true })).toBeTruthy();
     expect(within(welcome as HTMLElement).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("66");
     await waitFor(() => expect(document.getElementById("my-listings-section")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "View and Manage Listings" }));
@@ -397,7 +400,9 @@ describe("compact Exchange home", () => {
   it("keeps the marketplace welcome and workspace without the redundant discovery card", async () => {
     viewportWidth = 390;
     const { container } = render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
-    expect(screen.getByText("AT ID")).toBeTruthy();
+    const welcome = within(container.querySelector('[data-account-role="buyer"]') as HTMLElement);
+    expect(welcome.getByRole("link", { name: /^AT-\d{6}$/ }).getAttribute("href")).toBe("/profile");
+    expect(welcome.getByRole("button", { name: "Copy AT ID" })).toBeTruthy();
     expect(within(container.querySelector("#workspace-summary")! as HTMLElement).getAllByRole("button")).toHaveLength(6);
     await screen.findByText("Become an Approved Seller");
     expect(screen.queryByText("Find an Approved Seller")).toBeNull();
@@ -518,9 +523,10 @@ describe("compact Exchange home", () => {
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode={mode} />);
     await waitFor(() => expect(document.getElementById("purchase-requests-section")).toBeTruthy());
     const welcome = container.querySelector('[data-account-role="approved_seller"]') as HTMLElement;
-    expect(welcome.querySelector(".account-welcome__workspace-layout")).toBeNull();
+    expect(welcome.querySelector(".exchange-welcome-signature__workspace")).toBeNull();
     expect(welcome.querySelector("#workspace-summary")).toBeNull();
-    expect(welcome.querySelector(".account-welcome__content > .account-welcome__identity")).toBeTruthy();
+    expect(within(welcome).getByRole("link", { name: /^AT-\d{6}$/ }).getAttribute("href")).toBe("/profile");
+    expect(within(welcome).getByRole("button", { name: isAr ? "نسخ معرّف AT" : "Copy AT ID" })).toBeTruthy();
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
     const workspace = within(container.querySelector("#workspace-summary") as HTMLElement);
     expect(workspace.getAllByRole("button")).toHaveLength(7);
@@ -654,7 +660,8 @@ describe("compact Exchange home", () => {
   it("does not reload profile totals when an unchanged trade poll completes", async () => {
     viewportWidth = 390;
     render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
-    await screen.findByRole("heading", { name: "Gold Buyer" });
+    const welcome = screen.getByRole("region", { name: "Welcome back, Home Buyer" });
+    await within(welcome).findByText("Gold Buyer", { exact: true });
     await waitFor(() => expect(screen.getByRole("button", { name: /^Active Trades:/ }).textContent).toContain("1"));
     await act(async () => {});
     const callsTo = (path: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(path)).length;
@@ -690,17 +697,25 @@ describe("compact Exchange home", () => {
 });
 
 describe("desktop buyer workspace", () => {
-  it("keeps fractional USDT in recent purchases, completed history and the combined trading total", async () => {
+  it("rounds completed-purchase summaries only after combining fractional USDT", async () => {
     requests = [
-      { ...trade, id: "fractional-first", status: "completed", usdtAmount: "1234.567890", fiatAmount: "3900.00", currency: "ILS" },
+      { ...trade, id: "fractional-first", status: "completed", usdtAmount: "1234.564999", fiatAmount: "3900.00", currency: "ILS" },
       { ...trade, id: "fractional-last", status: "completed", usdtAmount: "0.000002", fiatAmount: "0.01", currency: "ILS" },
     ];
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/auth/profile")
+      ? Promise.resolve(Response.json({ profile: { id: user.id }, stats: { kind: "buyer", lifetimeCompletedVolumeUsdt: 1234.565001, activeTrades: 0, completedTrades: 2, reviewsGiven: 0 } }))
+      : fallback(input, init));
     render(<UsdtExchangePage locale="en" initialSessionUser={user} workspaceMode="buyer" />);
     const totalLabel = await screen.findByText("Trading Summary");
-    await waitFor(() => expect(totalLabel.parentElement?.textContent).toContain("1,234.567892 USDT"));
-    const exact = screen.getAllByText("1,234.567890 USDT");
-    expect(exact.some(node => node.closest('button[aria-controls="buyer-trade-details-fractional-first"]'))).toBe(true);
-    expect(exact.some(node => node.parentElement?.textContent?.includes("•"))).toBe(true);
+    // The two micro-USDT must cross the display rounding boundary. Rounding each row first would incorrectly produce 1,234.56.
+    await waitFor(() => expect(totalLabel.parentElement?.textContent).toContain("1,234.57 USDT"));
+    const displayed = screen.getAllByText("1,234.56 USDT");
+    expect(displayed.some(node => node.closest('button[aria-controls="buyer-trade-details-fractional-first"]'))).toBe(true);
+    expect(displayed.some(node => node.parentElement?.textContent?.includes("•"))).toBe(true);
+    const welcome = screen.getByRole("region", { name: "Welcome back, Home Buyer" });
+    await within(welcome).findByText("Bronze Buyer", { exact: true });
+    expect(within(welcome).getAllByRole("definition").some(node => node.textContent === "2 completed purchases")).toBe(true);
   });
 
   it("keeps USD and ILS average purchase prices separate", async () => {
@@ -730,7 +745,8 @@ describe("desktop buyer workspace", () => {
       { ...trade, id: "different-buyer", buyerId: "another-buyer" },
     ];
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode={mode} />);
-    await screen.findByRole("heading", { name: isAr ? "مشتري ذهبي" : "Gold Buyer" });
+    const welcomeRegion = screen.getByRole("region", { name: isAr ? "مرحباً بعودتك، Home Buyer" : "Welcome back, Home Buyer" });
+    await within(welcomeRegion).findByText(isAr ? "مشتري ذهبي" : "Gold Buyer", { exact: true });
     const filter = await screen.findByRole("combobox", { name: isAr ? "تصفية صفقات المشتري" : "Filter buyer trades" }) as HTMLSelectElement;
     await screen.findByText(isAr ? "انضم كبائع معتمد" : "Become an Approved Seller");
     expect(screen.queryByText(isAr ? "ابحث عن بائع معتمد" : "Find an Approved Seller")).toBeNull();

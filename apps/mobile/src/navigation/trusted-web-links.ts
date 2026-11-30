@@ -9,6 +9,7 @@ const trustedRoutes = {
   privacyPolicy: "privacy-policy",
   terms: "terms",
   support: "support",
+  commissionCheckout: "seller/commission-checkout",
   sellerApplication: "usdt-exchange",
   sellerWorkspace: "usdt-exchange#my-listings-section",
 } as const;

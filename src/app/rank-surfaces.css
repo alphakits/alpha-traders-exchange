@@ -1,0 +1,82 @@
+/* Current-account presentation. Earned rank and account authority are supplied separately. */
+.account-rank-card {
+  --account-rank-accent: #9eacbf;
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-inline-size: 0;
+  min-block-size: 4.0625rem;
+  padding: .6875rem;
+  border: 1px solid #3a424f;
+  border-color: color-mix(in srgb, var(--account-rank-accent) 29%, #29313c);
+  border-radius: .875rem;
+  background: #20232a;
+  background: radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--account-rank-accent) 13%, transparent), transparent 68%),
+    linear-gradient(118deg, color-mix(in srgb, var(--account-rank-accent) 12%, #171c25), color-mix(in srgb, var(--account-rank-accent) 5%, #171c25));
+  color: #f3f6fb;
+  box-shadow: inset 0 1px 0 #ffffff0d, 0 3px 12px #0000001c;
+  text-align: start;
+  white-space: normal;
+  text-decoration: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.account-rank-card:hover { border-color: color-mix(in srgb, var(--account-rank-accent) 49%, #29313c); }
+.account-rank-card:focus-visible { outline: 2px solid #a7d8f4; outline-offset: 3px; }
+.account-rank-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 2.3125rem;
+  block-size: 2.3125rem;
+  border-radius: .75rem;
+  border: 1px solid #53606f;
+  border-color: color-mix(in srgb, var(--account-rank-accent) 43%, #303846);
+  background: #303844;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--account-rank-accent) 27%, #222833), color-mix(in srgb, var(--account-rank-accent) 11%, #222833));
+  color: #e6eaf0;
+  color: color-mix(in srgb, var(--account-rank-accent) 70%, white);
+  box-shadow: inset 0 1px 0 #ffffff1a, 0 4px 14px #00000021;
+  font-size: .8125rem;
+  font-weight: 750;
+}
+.account-rank-avatar svg { inline-size: 1.125rem; block-size: 1.125rem; }
+.account-rank-card__identity { flex: 1 1 auto; min-inline-size: 0; }
+.account-rank-card .account-rank-card__id { color: #f5f6fa; font-size: 1rem; font-weight: 700; letter-spacing: .025em; white-space: nowrap; }
+.account-rank-card__caption { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-block-start: .25rem; color: #bdc5d1; font-size: .8125rem; line-height: 1.4; }
+.account-rank-card .account-rank-card__badge { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: color-mix(in srgb, var(--account-rank-accent) 80%, white); font-size: .8125rem; line-height: 1.4; gap: .25rem; white-space: normal; }
+.account-rank-card__badge .rank-emblem { inline-size: 1rem; block-size: 1rem; padding: 0; border: 0; background: none; box-shadow: none; }
+.account-rank-card__badge .rank-emblem__icon { inline-size: .8125rem; block-size: .8125rem; }
+.account-rank-card__badge .rank-emblem::before,.account-rank-card__badge .rank-emblem::after { display: none; }
+.account-rank-card__status { flex-basis: 100%; color: #b4bdca; font-size: .75rem; }
+.account-rank-card__tail { display: flex; align-items: center; gap: .125rem; flex: 0 0 auto; font-size: .75rem; color: #aeb9ca; }
+.account-rank-card__tail svg { inline-size: 1rem; block-size: 1rem; }
+[dir="rtl"] .account-rank-card__tail svg { transform: rotate(180deg); }
+.account-rank-card--compact { min-block-size: 2.75rem; padding: .375rem .625rem; gap: .5rem; border-radius: 999px; }
+.account-rank-card--compact .account-rank-avatar { inline-size: 1.75rem; block-size: 1.75rem; border-radius: 50%; font-size: .6875rem; }
+.account-rank-card--compact .account-rank-card__id { font-size: .8125rem; letter-spacing: .015em; }
+
+.account-rank-profile {
+  --account-rank-accent: #9eacbf;
+  background: #151b24;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--account-rank-accent) 9%, #141a23), #141a23 80%);
+}
+.account-rank-profile .account-rank-profile__cover {
+  background: #1c2430;
+  background: radial-gradient(ellipse at 35% 0%, color-mix(in srgb, var(--account-rank-accent) 25%, transparent), transparent 76%),
+    linear-gradient(135deg, color-mix(in srgb, var(--account-rank-accent) 13%, #181e28), color-mix(in srgb, var(--account-rank-accent) 5%, #141a23));
+  border-color: color-mix(in srgb, var(--account-rank-accent) 20%, #29313c);
+}
+.account-rank-profile .account-rank-profile__cover::before { opacity: .35; }
+.account-rank-profile .account-rank-profile__shade { background: linear-gradient(to bottom, #0000000d, transparent 45%, #141a2359); }
+.account-rank-profile .profile-header-body { background: radial-gradient(ellipse at 30% 0%, color-mix(in srgb, var(--account-rank-accent) 7%, transparent), transparent 75%); }
+.account-rank-profile .profile-avatar {
+  border-color: color-mix(in srgb, var(--account-rank-accent) 44%, #394554);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--account-rank-accent) 24%, #222833), color-mix(in srgb, var(--account-rank-accent) 10%, #222833));
+}
+.profile-workspace .account-rank-profile.profile-compact-header .profile-avatar {
+  box-shadow: 0 0 0 4px #151b24, 0 0 0 5px color-mix(in srgb, var(--account-rank-accent) 26%, transparent), 0 5px 18px #00000021;
+}
+.account-rank-profile .account-rank-profile__avatar-fallback { color: color-mix(in srgb, var(--account-rank-accent) 72%, white); }
+.account-rank-profile .rank-radiance { display: none; }
+@media(max-width:359px) { .account-rank-card { gap: .4375rem; padding: .625rem .5625rem; } .account-rank-card__tail > span { display: none; } }
+@media(prefers-reduced-motion:reduce) { .account-rank-card { transition: none; } }

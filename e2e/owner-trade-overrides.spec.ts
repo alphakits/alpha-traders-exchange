@@ -91,7 +91,7 @@ test.describe("Owner payment-stage overrides", () => {
       await actions.getByRole("button", { name: locale === "ar" ? "تأكيد الإجراء" : "Confirm action", exact: true }).click();
       expect((await saved).ok()).toBe(true);
       await expect(cancel).toBeDisabled();
-      await expect(actions.getByRole("status")).toContainText(locale === "ar" ? "تم حفظ الإجراء والتحقق" : "Current trade state verified");
+      await expect(actions.getByRole("status")).toContainText(locale === "ar" ? "✅ تم حفظ الإجراء." : "✅ Action saved.");
       const after = await readFixture(page.request);
       expect(after.purchaseRequests.find(item => item.id === requestId)).toMatchObject({
         status: "cancelled", closeReason: reason, closedByUserId: "e2e-global-owner",

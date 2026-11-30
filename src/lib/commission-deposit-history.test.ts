@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discoverCommissionHistory, postgresCommissionHistoryStore } from "./commission-deposit-history";
+import { readTronFeeStorageReady } from "./commission-tron-storage";
 import { scanBep20CommissionDeposits, scanTronCommissionDeposits, type CommissionDeposit, type DepositScanProgress } from "./commission-deposit-discovery";
 import { CANONICAL_TRC20_COMMISSION_WALLET, OFFICIAL_TRON_USDT_CONTRACT } from "./commission-config";
 
@@ -14,10 +15,44 @@ const unavailable = async () => ({ configured: false, complete: false, pages: 0,
 const empty = async () => ({ configured: true, complete: true, pages: 1, deposits: [] });
 const receipt = (extra = {}): CommissionDeposit => ({ network: "TRC20", signature: "a".repeat(64), payer: "synthetic", amountMicros: 100_000_000, timestamp: 100_000, ...extra });
 const store = () => postgresCommissionHistoryStore(db as unknown as Pick<Pool, "query">);
-beforeEach(async () => { db = new PGlite(); await db.exec("CREATE SCHEMA alpha_exchange"); await db.exec(migration); });
+beforeEach(async () => { db = new PGlite(); await db.exec("CREATE SCHEMA alpha_exchange"); await db.exec(migration); }, 30_000);
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db.close(); });
 
 describe("durable receiving history", () => {
+  it("requires all route migrations and enforced recipient triggers for a new-route checkout", async () => {
+    const pool = db as unknown as Pick<Pool, "query">;
+    expect(await readTronFeeStorageReady(pool)).toBe(false);
+    await db.exec(readFileSync(resolve("supabase/migrations/20261127000100_recipient_bound_commission_scan_scope.sql"), "utf8"));
+    expect(await readTronFeeStorageReady(pool)).toBe(false);
+    await db.exec("CREATE TABLE alpha_exchange.commissions(id text PRIMARY KEY, payload jsonb); CREATE TABLE alpha_exchange.audit_logs(id text PRIMARY KEY, payload jsonb)");
+    await db.exec(readFileSync(resolve("supabase/migrations/20261127020000_onchain_checkout_recipient_guard.sql"), "utf8"));
+    expect(await readTronFeeStorageReady(pool)).toBe(false);
+    await db.exec(readFileSync(resolve("supabase/migrations/20261127020100_retire_legacy_commission_instructions.sql"), "utf8"));
+    expect(await readTronFeeStorageReady(pool)).toBe(true);
+    await db.exec("ALTER TABLE alpha_exchange.commissions DISABLE TRIGGER check_onchain_fee_settlement");
+    expect(await readTronFeeStorageReady(pool)).toBe(false);
+  });
+  it("isolates recipient-bound progress from incomplete legacy receiving history", async () => {
+    await db.exec(readFileSync(resolve("supabase/migrations/20261127000100_recipient_bound_commission_scan_scope.sql"), "utf8"));
+    const recipient = "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB";
+    const scope = `checkout:tron-v2:${recipient}` as const;
+    const bounds = { since: 1, now: 200_000, networks: ["TRC20" as const], store: store() };
+    const legacyTron = vi.fn(async () => ({ ...await empty(), deposits: [receipt()] }));
+    const binance = vi.fn(async () => { throw Error("binance_http_401"); });
+    const legacy = await discoverCommissionHistory({ ...bounds, scope: "checkout",
+      scanners: { TRC20: legacyTron, BEP20: unavailable, BINANCE_DEPOSITS: binance } });
+    expect(legacy.complete).toBe(false);
+    expect(legacy.deposits).toEqual([]);
+    const boundReceipt = receipt({ recipient });
+    const newTron = vi.fn(async () => ({ ...await empty(), deposits: [boundReceipt] }));
+    const chain = await discoverCommissionHistory({ ...bounds, scope,
+      scanners: { TRC20: newTron, BEP20: unavailable, BINANCE_DEPOSITS: binance } });
+    expect(chain.complete).toBe(true);
+    expect(chain.deposits).toEqual([boundReceipt]);
+    expect(binance).toHaveBeenCalledTimes(1);
+    expect((await bounds.store.load("checkout"))?.state.consumed).toBe(false);
+    expect((await bounds.store.load(scope))?.state.consumed).toBe(true);
+  });
   it("retains rejection diagnostics when a complete provider response contains no eligible deposits", async () => {
     const diagnostics = { observedAt: 200_000, recentWindowMs: 900_000,
       observedRows: 1, acceptedRows: 0, rejectedRows: 1,
@@ -127,5 +162,86 @@ describe("durable receiving history", () => {
     expect(rls.rows[0].relrowsecurity).toBe(true);
     await db.exec("CREATE ROLE history_reader; GRANT USAGE ON SCHEMA alpha_exchange TO history_reader; SET ROLE history_reader");
     await expect(db.query("SELECT * FROM alpha_exchange.commission_deposit_scan_progress")).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("independent legacy network windows", () => {
+  it("discovers later TRC20 receipts while missing BEP20 remains degraded", async () => {
+    const tron = vi.fn(async (_since: number, progress?: DepositScanProgress) => ({
+      configured: true, complete: true, pages: 1, deposits: [receipt(),
+        ...(progress!.until >= 300_000 ? [receipt({ signature: "b".repeat(64), timestamp: 250_000 })] : [])] }));
+    const run = (now: number) => discoverCommissionHistory({ scope: "legacy", since: 1, now,
+      networks: ["TRC20", "BEP20"], store: store(),
+      scanners: { TRC20: tron, BEP20: unavailable, BINANCE_DEPOSITS: unavailable } });
+    expect(await run(200_000)).toMatchObject({ complete: false, incompleteNetworks: ["BEP20"], deposits: [receipt()] });
+    const next = await run(300_000);
+    expect(next.incompleteNetworks).toEqual(["BEP20"]);
+    expect(next.deposits.map(item => item.signature)).toContain("b".repeat(64));
+    expect(tron).toHaveBeenCalledTimes(2);
+    expect(tron.mock.calls[1]).toEqual([1, { until: 300_000 }]);
+    const saved = await store().load("legacy");
+    expect(saved?.state).toMatchObject({ consumed: true, deposits: [], providers: {} });
+    expect(saved?.state.networkWindows?.TRC20?.consumed).toBe(true);
+    expect(saved?.state.networkWindows?.BEP20?.consumed).toBe(false);
+  });
+  it("upgrades a frozen shared checkpoint and requires fresh catch-up before releasing old receipts", async () => {
+    const historyStore = store();
+    await historyStore.save("legacy", null, { schema: 1, since: 1, scanSince: 1, until: 200_000,
+      consumed: false, deposits: [receipt()], providers: {
+        TRC20: { configured: true, complete: true }, BEP20: { configured: false, complete: false },
+        BINANCE_DEPOSITS: { configured: false, complete: false } } });
+    const later = receipt({ signature: "b".repeat(64), timestamp: 201_500 });
+    const tron = vi.fn(async () => ({ configured: true, complete: true, pages: 1, deposits: [later] }));
+    const run = (now: number) => discoverCommissionHistory({ scope: "legacy", since: 1, now,
+      networks: ["TRC20", "BEP20"], store: historyStore,
+      scanners: { TRC20: tron, BEP20: unavailable, BINANCE_DEPOSITS: unavailable } });
+    expect(await run(201_000)).toMatchObject({ complete: false, deposits: [] });
+    expect(tron).not.toHaveBeenCalled();
+    const next = await run(202_000);
+    expect(next.incompleteNetworks).toEqual(["BEP20"]);
+    expect(next.deposits).toEqual([receipt(), later]);
+    expect(tron).toHaveBeenCalledWith(199_000, { until: 202_000 });
+    const saved = await historyStore.load("legacy");
+    expect(saved?.state.networkWindows?.TRC20?.since).toBe(1);
+    expect(saved?.state.networkWindows?.BEP20?.until).toBe(200_000);
+  });
+  it("preserves an incomplete BEP20 cursor while healthy TRC20 continues", async () => {
+    const historyStore = store();
+    const bepReceipt = receipt({ network: "BEP20", signature: "0x" + "c".repeat(64) });
+    const bep = vi.fn(async (_since: number, progress?: DepositScanProgress) => ({
+      configured: true, complete: false, pages: 5, deposits: [bepReceipt],
+      continuation: { until: progress!.until, page: (progress?.page ?? 1) + 5, endBlock: "123" } }));
+    const tron = vi.fn(async () => ({ configured: true, complete: true, pages: 1, deposits: [receipt()] }));
+    const run = (now: number) => discoverCommissionHistory({ scope: "legacy", since: 1, now,
+      networks: ["TRC20", "BEP20"], store: historyStore,
+      scanners: { TRC20: tron, BEP20: bep, BINANCE_DEPOSITS: unavailable } });
+    expect((await run(200_000)).deposits).toEqual([receipt()]);
+    expect((await run(300_000)).deposits).toEqual([receipt()]);
+    expect(bep.mock.calls[1]).toEqual([1, { until: 200_000, page: 6, endBlock: "123" }]);
+    expect((await historyStore.load("legacy"))?.state.networkWindows?.BEP20?.providers.BEP20?.progress)
+      .toEqual({ until: 200_000, page: 11, endBlock: "123" });
+    expect(tron).toHaveBeenCalledTimes(2);
+  });
+  it("keeps configured incomplete Binance history fail-closed for both networks", async () => {
+    const binance = vi.fn(async (_since: number, progress?: DepositScanProgress) => ({
+      configured: true, complete: false, pages: 5, deposits: [],
+      continuation: { until: progress!.until, offset: (progress?.offset ?? 0) + 1000 } }));
+    const run = (now: number) => discoverCommissionHistory({ scope: "legacy", since: 1, now,
+      networks: ["TRC20", "BEP20"], store: store(), scanners: {
+        TRC20: async () => ({ configured: true, complete: true, pages: 1, deposits: [receipt()] }),
+        BEP20: empty, BINANCE_DEPOSITS: binance } });
+    expect(await run(200_000)).toMatchObject({ complete: false, deposits: [], incompleteNetworks: ["TRC20", "BEP20"] });
+    expect(await run(300_000)).toMatchObject({ complete: false, deposits: [], incompleteNetworks: ["TRC20", "BEP20"] });
+    expect(binance).toHaveBeenCalledTimes(2);
+  });
+  it("withholds every receipt when the outer checkpoint commit loses a concurrent race", async () => {
+    const save = vi.fn(async () => false);
+    const result = await discoverCommissionHistory({ scope: "legacy", since: 1, now: 200_000,
+      networks: ["TRC20", "BEP20"], store: { load: async () => null, save }, scanners: {
+        TRC20: async () => ({ configured: true, complete: true, pages: 1, deposits: [receipt()] }),
+        BEP20: empty, BINANCE_DEPOSITS: unavailable } });
+    expect(result).toMatchObject({ complete: false, deposits: [], checkpointConflict: true,
+      incompleteNetworks: ["TRC20", "BEP20"] });
+    expect(save).toHaveBeenCalledTimes(1);
   });
 });

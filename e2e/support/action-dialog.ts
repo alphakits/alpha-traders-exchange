@@ -10,7 +10,7 @@ export async function clickConfirmedTradeAction(page: Page, button: Locator, exp
     const heading = dialog.getByRole("heading");
     if (expectedMessage) await expect(heading).toContainText(expectedMessage);
     messages.push(await heading.innerText());
-    await dialog.getByRole("button", { name: /^(Confirm|تأكيد)$/ }).click();
+    await dialog.getByRole("button", { name: /^(Confirm|تأكيد|אישור)$/ }).click();
   }
   return messages;
 }

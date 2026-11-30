@@ -70,6 +70,19 @@ const currentExactMessages = [
 ] as const;
 
 describe("localizeTradeRoomSystemMessage", () => {
+  it.each(currentExactMessages)("renders Hebrew for recognized message %s without losing original stored content", source => {
+    const localized = localizeTradeRoomSystemMessage(source, "he");
+    expect(localized.matched).toBe(true);
+    expect(localized.dir).toBe("rtl");
+    expect(localized.text).toMatch(/[\u0590-\u05ff]/);
+    expect(source).toMatch(/[A-Za-z]/);
+  });
+  it("isolates Hebrew financial values and preserves unknown records byte-for-byte", () => {
+    const localized = localizeTradeRoomSystemMessage("Commission due was created for the seller (2.469136 USDT).", "he");
+    expect(localized.segments).toContainEqual({ value: "2.469136", isolate: true });
+    const original = "Historical note: keep 123.456789 USDT unchanged.";
+    expect(localizeTradeRoomSystemMessage(original, "he")).toMatchObject({ text: original, matched: false, dir: "auto" });
+  });
   it("localizes a negotiated price acceptance without losing the exact ILS price", () => {
     const localized = localizeTradeRoomSystemMessage(
       "Seller accepted the price offer of ₪2.95 per USDT. Buyer can now upload the payment receipt.",

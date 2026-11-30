@@ -56,7 +56,7 @@ describe("seller compliance payment route", () => {
   it("submits payment on POST submit_payment", async () => {
     const request = new NextRequest("http://localhost/api/alpha-exchange/seller/compliance-payment", {
       method: "POST",
-      body: JSON.stringify({ action: "submit_payment", note: "I have paid." }),
+      body: JSON.stringify({ action: "submit_payment", caseId: "case-1", previousTransferReference: "historical-receipt-1" }),
       headers: { "Content-Type": "application/json" },
     });
 
@@ -67,7 +67,7 @@ describe("seller compliance payment route", () => {
     expect(payload.enforcement.restricted).toBe(true);
     expect(mocks.submitMarketplaceEnforcementPaymentBySeller).toHaveBeenCalledWith({
       sellerId: "seller-1",
-      note: "I have paid.",
+      caseId: "case-1", previousTransferReference: "historical-receipt-1",
     });
   });
 

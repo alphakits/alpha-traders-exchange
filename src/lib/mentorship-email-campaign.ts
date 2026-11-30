@@ -1,3 +1,4 @@
+import { getDeploymentEnvironment } from "@/lib/deployment-environment";
 import "server-only";
 import {
   declineMarketingEmail,
@@ -55,7 +56,7 @@ export async function getMentorshipEmailStatus(user: CampaignUser) {
 }
 
 export async function requestMentorshipEmail(user: CampaignUser, locale: "en" | "ar", consentVersion: string) {
-  if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== "production") throw new Error("Campaign unavailable outside production");
+  if (getDeploymentEnvironment() && getDeploymentEnvironment() !== "production") throw new Error("Campaign unavailable outside production");
   if (!isMentorshipEmailRequestEnabled() || !isMentorshipEmailCampaignOpen()) throw new Error("Campaign unavailable");
   if (user.disabled || user.emailVerified !== true) throw new Error("Verified account required");
   if (consentVersion !== MENTORSHIP_EMAIL_CONSENT_VERSION) throw new Error("Consent version changed");

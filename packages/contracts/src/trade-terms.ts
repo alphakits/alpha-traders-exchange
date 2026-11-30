@@ -58,6 +58,7 @@ export function tradeTermsQuoteValidationIssue(
   if (trade.paymentMethod !== "Cardless ATM Withdrawal") return null;
   if (trade.currency === "ILS" && parseCardlessCashAmount(quote.fiatAmount)) return null;
   const total = Number(quote.fiatAmount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (locale === "he") return `הסכום החדש הוא ${total} ש״ח. משיכת מזומן חייבת להיות 100–10,000 ש״ח בכפולות של 100. בחרו סכום נתמך ובדקו את כמות USDT המעודכנת לפני השליחה.`;
   return locale === "ar"
     ? "الإجمالي الجديد ₪" + total + ". يتطلب السحب مبلغاً من 100 إلى 10,000 شيكل بمضاعفات 100. اختر مبلغ سحب صالحاً وراجع كمية USDT الجديدة قبل إرسال العرض."
     : "The new total is ₪" + total + ". ATM cash must be ₪100–₪10,000 in ₪100 steps. Select a supported cash amount and review the revised USDT quantity before sending.";
@@ -88,10 +89,12 @@ export function tradeCounterPriceIssue(trade: {
   const raw = canonicalizeTradeAmount(value) || "";
   if (!isSellerCounterPrice(trade.pricePerUsdt, quotedCeiling, raw, ceiling)) {
     const cardless = trade.paymentMethod === "Cardless ATM Withdrawal";
+    if (locale === "he") return `הזינו מחיר מעל ${trade.pricePerUsdt} ש״ח ועד ${max} ש״ח.${cardless ? "" : " כמות USDT קבועה."}`;
     return locale === "ar" ? `السعر لازم يكون أعلى من ₪${trade.pricePerUsdt} ولحدّ ₪${max}.${cardless ? "" : " كمية USDT ثابتة."}`
       : `Enter a rate above ₪${trade.pricePerUsdt} and up to ₪${max}.${cardless ? "" : " The USDT quantity is fixed."}`;
   }
   if (submittedCounterPrices(trade).some(previous => Number(previous) === Number(raw))) {
+    if (locale === "he") return "המחיר הזה כבר הוצע.";
     return locale === "ar" ? "سبق وأرسلت هذا السعر." : "You already proposed this rate.";
   }
   return null;

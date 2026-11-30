@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { Calculator, CheckCircle2, CircleAlert, Info } from "lucide-react";
-import { formatMoneyNumber } from "@/lib/accent-text";
+import { formatMoneyAmount, formatMoneyNumber } from "@/lib/accent-text";
 import { currencyText } from "@/components/ui/currency-text";
 import { calculatePayout, type PayoutInputs } from "@/lib/prop-firms/calculator";
 import { usd, type AccountTier, type FirmProgram, type PropFirm } from "@/lib/prop-firms/types";
@@ -26,7 +26,7 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
       {currencyText(label)}
       <span className={s.quantityInput} data-money={key !== "days" && key !== "payoutNumber"}>
         <input id={`payout-${key}`} type="number" inputMode={key === "days" || key === "payoutNumber" ? "numeric" : "decimal"} min={key === "payoutNumber" ? 1 : 0} max={key === "days" || key === "payoutNumber" ? 10000 : 1e9} step={key === "days" || key === "payoutNumber" ? 1 : ".01"} dir="ltr" required value={values[key]} onChange={e => { setValues(v => ({ ...v, [key]: e.target.value })); setResult(null); setError(""); }} />
-        <span aria-hidden="true" dir="ltr">{formatMoneyNumber(values[key])}</span>
+        <span aria-hidden="true" dir="ltr">{key === "days" || key === "payoutNumber" || !values[key] ? formatMoneyNumber(values[key]) : formatMoneyAmount(values[key])}</span>
       </span>
       {hint && <small>{currencyText(hint)}</small>}
     </label>;

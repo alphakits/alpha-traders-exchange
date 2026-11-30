@@ -7,18 +7,19 @@ afterEach(cleanup);
 const summaryFor = (volume: number) => deriveBuyerRankSummary({ lifetimeCompletedVolumeUsdt: volume, completedTrades: 1, activeTrades: 0, reviewsGiven: 1 });
 
 describe("buyer rank card", () => {
-  it("shows the final micro-USDT remaining before the Silver threshold", () => {
+  it("keeps the earned rank when the two-decimal display rounds at the Silver boundary", () => {
     const { container } = render(<BuyerRankCard locale="en" summary={summaryFor(14_999.999999)} />);
     expect(screen.getByRole("heading", { name: "Bronze Buyer" })).toBeTruthy();
-    expect(container.textContent).toContain("14,999.999999 USDT");
-    expect(container.textContent).toContain("0.000001 USDT");
+    expect(container.textContent).toContain("15,000.00 USDT");
+    expect(container.textContent).toContain("0.00 USDT");
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("99");
   });
 
   it.each(["en", "ar"] as const)("shows earned Silver Buyer progress at 15,000 USDT in %s", locale => {
     const { container } = render(<BuyerRankCard locale={locale} summary={summaryFor(15_000)} />);
     expect(screen.getByRole("heading", { name: locale === "ar" ? "مشتري فضي" : "Silver Buyer" })).toBeTruthy();
-    expect(container.textContent).toContain("15,000 USDT");
-    expect(container.textContent).toContain("35,000 USDT");
+    expect(container.textContent).toContain("15,000.00 USDT");
+    expect(container.textContent).toContain("35,000.00 USDT");
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
   });
 
@@ -26,7 +27,7 @@ describe("buyer rank card", () => {
     const { container, rerender } = render(<BuyerRankCard locale="en" />);
     expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
     expect(screen.queryByText("Bronze Buyer")).toBeNull();
-    expect(container.textContent).not.toContain("0 USDT");
+    expect(container.textContent).not.toContain("0.00 USDT");
     expect(screen.queryByRole("progressbar")).toBeNull();
     rerender(<BuyerRankCard locale="en" error />);
     expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("false");

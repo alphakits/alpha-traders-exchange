@@ -766,6 +766,7 @@ export type MobileAdminReviewRequest =
 export type MobileCommissionNetwork = "TRC20" | "BEP20";
 
 export interface MobileSellerCommissionRecord {
+  onchainCheckoutRequired?: boolean;
     feePolicyVersion?: "buyer_seller_1pct_v1";
     sellerFeeAmount?: number;
     buyerFeeCollectedAmount?: number;
@@ -790,6 +791,7 @@ export interface MobileSellerCommissionRecord {
 }
 
 export interface MobileSellerCommissionsResponse {
+  legacyPaymentInstructionsRetired?: boolean;
   status: "clear" | "pending" | "overdue";
   pendingCount: number;
   totalAmountDue: number;
