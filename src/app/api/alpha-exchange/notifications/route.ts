@@ -48,6 +48,10 @@ export async function GET(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const rate = await checkSharedRateLimit({ headers: request.headers, key: "exchange:notifications-mark-all-read", identifier: user.id, maxRequests: 12, windowMs: 60_000 });
   if (!rate.allowed) return createRateLimitResponse(rate.retryAfterSeconds);
 

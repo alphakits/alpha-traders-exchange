@@ -126,19 +126,23 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // Evidence, lifecycle state, in-app notifications, and realtime updates
       // are already committed. Provider preparation must not turn that durable
       // success into a misleading upload failure and a duplicate user retry.
-      logEvent("error", {
-        event: "trade_lifecycle_email_schedule",
-        actorUserId: user.id,
-        actorRole: user.role,
-        resourceId: uploaded.request.id,
-        outcome: "failed",
-        reason: "evidence_post_commit_schedule_failed",
-        metadata: {
-          autoAdvancedToPaymentSent: uploaded.metrics.autoAdvancedToPaymentSent,
-          autoAdvancedToUsdtSent: uploaded.metrics.autoAdvancedToUsdtSent,
-          errorType: emailScheduleError instanceof Error ? emailScheduleError.name : typeof emailScheduleError,
-        },
-      });
+      try {
+        logEvent("error", {
+          event: "trade_lifecycle_email_schedule",
+          actorUserId: user.id,
+          actorRole: user.role,
+          resourceId: uploaded.request.id,
+          outcome: "failed",
+          reason: "evidence_post_commit_schedule_failed",
+          metadata: {
+            autoAdvancedToPaymentSent: uploaded.metrics.autoAdvancedToPaymentSent,
+            autoAdvancedToUsdtSent: uploaded.metrics.autoAdvancedToUsdtSent,
+            errorType: emailScheduleError instanceof Error ? emailScheduleError.name : typeof emailScheduleError,
+          },
+        });
+      } catch {
+        // Diagnostics cannot turn a committed evidence upload into a failure.
+      }
     }
     const routeMs = Date.now() - routeStartedAt;
     if (allowsRuntimeDiagnostics() && process.env.ALPHA_EXCHANGE_DEBUG_TRADE_ROOM === "1") {

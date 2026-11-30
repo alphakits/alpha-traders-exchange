@@ -19,13 +19,8 @@ import {
   marketplacePaymentMethodLabelsForLocale,
   spokenLanguageLabelForLocale,
 } from "@/lib/marketplace-display-localization";
-import type { MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
-
-type Payload = {
-  pendingListings: MarketplaceListing[];
-  allListings: MarketplaceListing[];
-  purchaseRequests: PurchaseRequest[];
-};
+import type { MarketplaceListing } from "@/types/alpha-exchange";
+import type { OwnerPendingListingsDashboardData as Payload } from "@/lib/owner-pending-listings-read-model";
 
 export function OwnerPendingListingsDashboard({ locale = "en" }: { locale?: "ar" | "en" }) {
   const isArabic = locale === "ar";

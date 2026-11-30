@@ -25,6 +25,17 @@ describe("OwnerPendingListingsDashboard actions", () => {
     expect(screen.queryByRole("heading", { name: "Pending Listings (Owner Review)" })).toBeNull();
   });
 
+  it("retains seller history counts when requests contain only the approval summary fields", async () => {
+    const purchaseRequests = ["completed", "completed", "pending", "pending", "accepted", "locked", "review_open"]
+      .map((status, index) => ({ id: `own-${index}`, sellerId: "seller-1", status }));
+    purchaseRequests.push({ id: "other-completed", sellerId: "other-seller", status: "completed" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...queue(), purchaseRequests })));
+    render(<OwnerPendingListingsDashboard />);
+    fireEvent.click(await screen.findByRole("button", { name: "View Seller History" }));
+    expect(screen.getByText(/^Completed Trades:/).textContent).toBe("Completed Trades: 2");
+    expect(screen.getByText(/^Pending Requests:/).textContent).toBe("Pending Requests: 2");
+  });
+
   it("applies a canonical approval immediately when the later refresh fails", async () => {
     let reads = 0;
     const fetcher = vi.fn(async (_url, init?: RequestInit) => {

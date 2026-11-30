@@ -2,7 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb, AlphaExchangeUser, TradeEvidenceFile } from "@/types/alpha-exchange";
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
-vi.mock("@/lib/realtime", () => ({ publishRealtimeEvent: vi.fn() }));
+const realtime = vi.hoisted(() => ({ publish: vi.fn() }));
+vi.mock("@/lib/realtime", () => ({
+  publishRealtimeEvent: realtime.publish,
+  publishIsolatedRealtimeEvent: (event: unknown) => { realtime.publish(event); return true; },
+}));
 import { archiveReadNotifications, deleteNotification, getAuditLogsForAdmin, invalidateAlphaExchangeStoreCache, markAllNotificationsRead, markNotificationReadState, updateNotificationState } from "@/lib/alpha-exchange-store";
 import { getAlphaExchangeRepository, type SnapshotTableName } from "@/lib/alpha-exchange-repository";
 import { publishRealtimeEvent } from "@/lib/realtime";

@@ -1,4 +1,6 @@
 import { commissionIsResolved } from "./commission-owner-resolution";
+import { assertWritableExchangeSnapshot, markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
+import { normalizeRolesForUser } from "@/lib/roles";
 import { withLegacySellerReviews } from "@/lib/seller-activity-metrics";
 import { USDT_DEMAND_DECIMAL_UPGRADE_SQL, USDT_DEMAND_SCHEMA_SQL } from "@/lib/usdt-demand-schema";
 import { readUsdtDemandSchemaReadiness } from "@/lib/usdt-demand-schema-readiness";
@@ -687,6 +689,52 @@ const ADMIN_DASHBOARD_TABLE_LIMITS: Partial<Record<SnapshotTableName, number>> =
   activity_logs: 250,
   marketplace_enforcement_audit_log: 250,
 };
+
+// This view needs the same listing/reputation inputs as canonical reads, but
+// never authenticates sessions, mutates records, or displays trade messages.
+const OWNER_PENDING_LISTINGS_TABLES = [
+  "users", "seller_applications", "listings", "purchase_requests", "commissions",
+  "audit_logs", "marketplace_enforcement_records",
+] as const satisfies readonly SnapshotTableName[];
+
+// Keep financial facts, reviews, timeline and historic seller-proposal messages.
+// Only rows with image fields expand their message array. This also preserves
+// malformed legacy entries for the ordinary store normalizer to handle.
+const OWNER_PENDING_LISTINGS_REQUEST_SQL = `select coalesce(json_agg(
+  case when jsonb_typeof(payload->'messages') = 'array'
+    and jsonb_path_exists(payload->'messages', '$[*] ? (exists(@.imageUrl) || exists(@.imageMimeType) || exists(@.imageName))')
+  then (payload - 'messages') || jsonb_build_object('messages', coalesce((
+    select jsonb_agg(case when jsonb_typeof(message) = 'object'
+      then message - 'imageUrl' - 'imageMimeType' - 'imageName' else message end order by message_index)
+    from jsonb_array_elements(payload->'messages') with ordinality as items(message, message_index)
+  ), '[]'::jsonb))
+  else payload end order by sort_index asc), '[]'::json) as purchase_requests
+  from alpha_exchange.purchase_requests`;
+
+function pendingListingsMemoryReadModel(source: AlphaExchangeDb): OwnerPendingListingsReadModel {
+  const requests = source.purchaseRequests.map(request => ({
+    ...request,
+    ...(Array.isArray(request.messages) ? { messages: request.messages.map(message => {
+      if (!message || typeof message !== "object" || Array.isArray(message)) return message;
+      const projected = { ...message };
+      delete projected.imageUrl;
+      delete projected.imageMimeType;
+      delete projected.imageName;
+      return projected;
+    }) } : {}),
+  }));
+  return markOwnerPendingListingsReadModel({
+    ...emptySnapshotCollections(),
+    users: source.users,
+    sellerApplications: source.sellerApplications,
+    marketplaceListings: source.marketplaceListings,
+    purchaseRequests: requests,
+    commissionRecords: source.commissionRecords,
+    auditLogs: source.auditLogs,
+    marketplaceEnforcementRecords: source.marketplaceEnforcementRecords ?? [],
+    sellerReviews: source.sellerReviews ?? [],
+  });
+}
 
 function shouldLogRepoVersionFlow() {
   return allowsRuntimeDiagnostics() && process.env.ALPHA_EXCHANGE_REPO_TRACE === "1";
@@ -3989,6 +4037,81 @@ export class AlphaExchangeRepository {
     throw new Error("Admin dashboard snapshot retry exhausted.");
   }
 
+  /**
+   * A separate, noncanonical approval read. It never uses the full snapshot
+   * loader or process cache, and saveSnapshot rejects its persistent marker.
+   */
+  async loadOwnerPendingListingsReadModel(viewerUserId?: string): Promise<OwnerPendingListingsReadModel> {
+    await this.ensureReady();
+    const requireOwner = (users: AlphaExchangeUser[]) => {
+      const viewer = users.find(user => user.id === viewerUserId);
+      // Match the existing server normalization for the configured owner, even
+      // when a legacy persisted role array has not yet been repaired.
+      const normalizedViewer = viewer ? { ...viewer, roles: normalizeRolesForUser({
+        ...viewer, roles: Array.isArray(viewer.roles) ? viewer.roles : [],
+      }) } : undefined;
+      if (!isPublicOwnerIdentity(normalizedViewer)) {
+        throw new Error("Owner access is required for pending listing approvals.");
+      }
+    };
+    const readMemory = () => {
+      const source = getLatestAvailableFallbackSnapshot();
+      requireOwner(source.users);
+      return pendingListingsMemoryReadModel(source);
+    };
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return readMemory();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let client: PoolClient | null = null;
+      try {
+        client = await pool.connect();
+        await client.query("begin transaction isolation level repeatable read read only");
+        // Authorize against canonical identities in this same database view
+        // before loading any trade history or private approval fields.
+        const users = await client.query<AggregatedSnapshotRow>(buildAggregatedSnapshotSql(["users", "seller_applications"]));
+        const aggregateRow: AggregatedSnapshotRow = { ...users.rows[0] };
+        requireOwner((aggregateRow.users ?? []) as AlphaExchangeUser[]);
+        const supporting = await client.query<AggregatedSnapshotRow>(buildAggregatedSnapshotSql([
+          "listings", "commissions", "audit_logs", "marketplace_enforcement_records",
+        ]));
+        Object.assign(aggregateRow, supporting.rows[0]);
+        const requests = await client.query<AggregatedSnapshotRow>(OWNER_PENDING_LISTINGS_REQUEST_SQL);
+        Object.assign(aggregateRow, requests.rows[0]);
+        await client.query("commit");
+        client.release();
+        client = null;
+        // Do not attach __runtimeVersion: this projection cannot participate
+        // in canonical snapshot merges, writes, or cache replacement.
+        return markOwnerPendingListingsReadModel(snapshotFromAggregatedRow(aggregateRow, OWNER_PENDING_LISTINGS_TABLES));
+      } catch (error) {
+        if (client) {
+          if (!(error instanceof Error && /query read timeout/i.test(error.message))) {
+            try { await client.query("rollback"); } catch { /* discard the failed checkout */ }
+          }
+          client.release(true);
+        }
+        if (error instanceof Error && error.message === "Owner access is required for pending listing approvals.") throw error;
+        if (attempt === 0 && isTransientReadError(error)) {
+          logEvent("warn", { event: "alpha_exchange_repository_read_retry", outcome: "failed",
+            reason: "transient_database_read_failure", metadata: { operation: "owner_pending_listings_read_model",
+              attempt: attempt + 1, ...databaseErrorMetadata(error) } });
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        if (isProductionSecurityRuntime()) {
+          logEvent("error", { event: "alpha_exchange_repository_pending_listings_load", outcome: "failed",
+            reason: "durable_persistence_unavailable", metadata: databaseErrorMetadata(error) });
+          throw new Error("Durable Alpha Exchange persistence is unavailable.");
+        }
+        logEvent("warn", { event: "alpha_exchange_repository_pending_listings_load", outcome: "failed",
+          reason: "local_memory_fallback_enabled", metadata: databaseErrorMetadata(error) });
+        return readMemory();
+      }
+    }
+    throw new Error("Pending listings read retry exhausted.");
+  }
+
   async loadSnapshot(): Promise<SnapshotWithVersion> {
     const perf = createRepoPerf("loadSnapshot");
     await this.ensureReady();
@@ -4102,7 +4225,7 @@ export class AlphaExchangeRepository {
   }
 
   async saveSnapshot(
-    db: AlphaExchangeDb,
+    db: WritableExchangeSnapshot,
     options?: {
       evidenceOverrides?: EvidenceWriteMap;
       skipReadyCheck?: boolean;
@@ -4133,6 +4256,7 @@ export class AlphaExchangeRepository {
       rebaseTables?: readonly SnapshotTableName[];
     },
   ) {
+    assertWritableExchangeSnapshot(db);
     if (options?.traceTag && allowsRuntimeDiagnostics()) {
       console.log("[usdt-sent-trace] repository entry", { traceId: options.traceTag });
     }
@@ -4154,6 +4278,7 @@ export class AlphaExchangeRepository {
         const nextSnapshot = options?.rebaseOnLatest
           ? pruneOrphanAuthSessions(await options.rebaseOnLatest(cloneSnapshot(latestSnapshot)))
           : pruneOrphanAuthSessions(cloneSnapshot(db));
+        assertWritableExchangeSnapshot(nextSnapshot);
         const mergedSnapshot = options?.rebaseOnLatest
           ? nextSnapshot
           : mergeSnapshotWithLatest(latestSnapshot, nextSnapshot);
@@ -4294,6 +4419,7 @@ export class AlphaExchangeRepository {
             const incomingSnapshot = options?.rebaseOnLatest
               ? pruneOrphanAuthSessions(await rebaseSnapshotUsingClient(options.rebaseOnLatest, cloneSnapshot(latestSnapshot), client))
               : pruneOrphanAuthSessions(db);
+            assertWritableExchangeSnapshot(incomingSnapshot);
             const mergedSnapshot = options?.rebaseOnLatest
               ? incomingSnapshot
               : mergeSnapshotWithLatest(latestSnapshot, incomingSnapshot);

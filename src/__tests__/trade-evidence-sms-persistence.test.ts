@@ -9,7 +9,11 @@ import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, updatePu
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
-vi.mock("@/lib/realtime", () => ({ publishRealtimeEvent: vi.fn() }));
+const realtime = vi.hoisted(() => ({ publish: vi.fn() }));
+vi.mock("@/lib/realtime", () => ({
+  publishRealtimeEvent: realtime.publish,
+  publishIsolatedRealtimeEvent: (event: unknown) => { realtime.publish(event); return true; },
+}));
 vi.mock("@/lib/notification-platform", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/notification-platform")>(),
   isTwilioSendEnabled: () => true,

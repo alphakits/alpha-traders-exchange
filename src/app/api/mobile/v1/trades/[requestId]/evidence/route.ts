@@ -171,14 +171,18 @@ export async function POST(request: NextRequest, context: RouteContext) {
         after(deliver);
       }
     } catch (emailError) {
-      logEvent("error", {
-        event: "mobile_trade_email_schedule",
-        actorUserId: auth.user.id,
-        resourceId: params.requestId,
-        outcome: "failed",
-        reason: "evidence_post_commit_schedule_failed",
-        metadata: { errorType: emailError instanceof Error ? emailError.name : typeof emailError },
-      });
+      try {
+        logEvent("error", {
+          event: "mobile_trade_email_schedule",
+          actorUserId: auth.user.id,
+          resourceId: params.requestId,
+          outcome: "failed",
+          reason: "evidence_post_commit_schedule_failed",
+          metadata: { errorType: emailError instanceof Error ? emailError.name : typeof emailError },
+        });
+      } catch {
+        // Diagnostics cannot turn a committed evidence upload into a failure.
+      }
     }
 
     return mobileJson({ trade: toMobileTradeSummary(uploaded.request, auth.user.id) }, requestId);

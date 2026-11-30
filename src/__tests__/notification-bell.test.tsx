@@ -36,7 +36,9 @@ describe("Notification bell conversation navigation", () => {
       relatedListingId: "listing-public", actionHref: "/dashboard/seller", actionLabel: "Manage Listing",
       isRead: false, state: "unread", createdAt: new Date().toISOString(),
     };
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ notifications: [notice], unreadCount: 1 }), { status: 200 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(init?.method === "PATCH"
+      ? { notification: { ...notice, isRead: true, state: "read", updatedAt: new Date().toISOString() } }
+      : { notifications: [notice], unreadCount: 1 }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     render(<NotificationBell locale={locale} />);
     fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "الإشعارات" : "Notifications" }));
@@ -56,7 +58,9 @@ describe("Notification bell conversation navigation", () => {
       title: "🟢 New USDT Listing Available", message: "A seller published 700 USDT.",
       relatedListingId: "listing-public", isRead: false, createdAt: new Date().toISOString(),
     };
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ notifications: [notice], unreadCount: 1 }), { status: 200 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(init?.method === "PATCH"
+      ? { notification: { ...notice, isRead: true, state: "read", updatedAt: new Date().toISOString() } }
+      : { notifications: [notice], unreadCount: 1 }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     render(<NotificationBell locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
@@ -79,7 +83,9 @@ describe("Notification bell conversation navigation", () => {
     let finishRefresh!: (response: Response) => void;
     let reads = 0;
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "PATCH") return Promise.resolve(new Response("{}", { status: 200 }));
+      if (init?.method === "PATCH") return Promise.resolve(new Response(JSON.stringify(action === "all"
+        ? { success: true, userId: notice.userId, updatedAt: new Date().toISOString(), notificationIds: [notice.id] }
+        : { notification: { ...notice, isRead: true, state: "read", updatedAt: new Date().toISOString() } }), { status: 200 }));
       reads += 1;
       if (reads === 1) return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
       return new Promise<Response>((resolve) => { finishRefresh = resolve; });
@@ -121,7 +127,9 @@ describe("Notification bell conversation navigation", () => {
     vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "PATCH") {
         serverRead = true;
-        return new Response(JSON.stringify({}), { status: 200 });
+        return new Response(JSON.stringify(action === "all"
+          ? { success: true, userId: notice.userId, updatedAt: new Date().toISOString(), notificationIds: [notice.id] }
+          : { notification: { ...notice, isRead: true, state: action === "dismiss" ? "archived" : "read", updatedAt: new Date().toISOString() } }), { status: 200 });
       }
       return new Response(JSON.stringify(serverRead ? { notifications: [], unreadCount: 0 } : payload), { status: 200 });
     }));
@@ -154,8 +162,11 @@ describe("Notification bell conversation navigation", () => {
       isRead: false, createdAt: new Date().toISOString(),
     }));
     const payload = { notifications, unreadCount: 37 };
+    const allIds = [...notifications.map(item => item.id), ...Array.from({ length: 34 }, (_, index) => "unloaded-" + index)];
     vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-      new Response(JSON.stringify(init?.method === "PATCH" ? {} : payload), { status: 200 })));
+      new Response(JSON.stringify(init?.method === "PATCH"
+        ? { success: true, userId: "buyer-1", updatedAt: new Date().toISOString(), notificationIds: allIds, visibleNotificationIds: allIds, affectedUnreadCount: 37 }
+        : payload), { status: 200 })));
     render(<NotificationBell locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
     await screen.findByText("37 unread");
@@ -226,7 +237,7 @@ describe("Notification bell conversation navigation", () => {
       if (init?.method === "PATCH") {
         saved = true;
         return new Response(JSON.stringify(action === "all"
-          ? { updatedAt: readAt, notificationIds: [notice.id] }
+          ? { success: true, userId: notice.userId, updatedAt: readAt, notificationIds: [notice.id] }
           : { notification: { ...notice, isRead: true, updatedAt: readAt } }), { status: 200 });
       }
       return new Response(JSON.stringify({
@@ -258,8 +269,8 @@ describe("Notification bell conversation navigation", () => {
     const payload = { notifications: [notice], unreadCount: 1 };
     vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(
       JSON.stringify(init?.method === "PATCH"
-        ? action === "all" ? { updatedAt: "2026-11-28T06:01:00.000Z", notificationIds: [notice.id] }
-          : { notification: { ...notice, updatedAt: "2026-11-28T06:01:00.000Z" } }
+        ? action === "all" ? { success: true, userId: notice.userId, updatedAt: "2026-11-28T06:01:00.000Z", notificationIds: [notice.id] }
+          : { notification: { ...notice, isRead: true, state: "read", updatedAt: "2026-11-28T06:01:00.000Z" } }
         : payload), { status: 200 },
     )));
     render(<NotificationBell locale="en" />);

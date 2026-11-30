@@ -176,22 +176,64 @@ export class NotificationReadReconciler {
   }
 }
 
+type NotificationReadAction = { isRead?: boolean; action?: string };
+type NotificationReadScope = { userId: string; isCurrent?: () => boolean };
+
+function record(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function validRevision(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) > 0;
+}
+
+function exactNotificationIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(id => typeof id === "string" && id.length > 0 && id.length <= 512)
+    && new Set(value).size === value.length;
+}
+
+function matchesReadReceipt(payload: unknown, url: string, body: NotificationReadAction, userId: string): payload is NotificationReadReceipt {
+  if (!record(payload)) return false;
+  if (body.action === "mark_all_read") {
+    if (url !== "/api/alpha-exchange/notifications" || payload.success !== true || payload.userId !== userId
+      || !validRevision(payload.updatedAt) || !exactNotificationIds(payload.notificationIds)) return false;
+    const ids = new Set(payload.notificationIds);
+    if (payload.visibleNotificationIds !== undefined && (!exactNotificationIds(payload.visibleNotificationIds)
+      || payload.visibleNotificationIds.some(id => !ids.has(id)))) return false;
+    if (payload.affectedUnreadCount !== undefined && (typeof payload.affectedUnreadCount !== "number"
+      || !Number.isSafeInteger(payload.affectedUnreadCount) || payload.affectedUnreadCount < 0
+      || payload.affectedUnreadCount > ids.size
+      || (Array.isArray(payload.visibleNotificationIds) && payload.affectedUnreadCount !== payload.visibleNotificationIds.length))) return false;
+    return true;
+  }
+  const path = /^\/api\/alpha-exchange\/notifications\/([^/?#]+)$/.exec(url);
+  const notification = payload.notification;
+  if (!path || !record(notification) || notification.userId !== userId
+    || !validRevision(notification.updatedAt ?? notification.createdAt)
+    || (notification.createdAt !== undefined && !validRevision(notification.createdAt))) return false;
+  try { if (notification.id !== decodeURIComponent(path[1])) return false; } catch { return false; }
+  if (body.action === "dismiss") return notification.isRead === true && notification.state === "archived";
+  return body.isRead === true && notification.isRead === true
+    && (notification.state === undefined || notification.state === "read");
+}
+
 /** Never retry a write automatically: a timeout may follow a committed save. */
-export async function saveNotificationReadAction(url: string, body: { isRead?: boolean; action?: string }, scope?: { userId: string; isCurrent?: () => boolean }) {
+export async function saveNotificationReadAction(url: string, body: NotificationReadAction, scope: NotificationReadScope) {
+  const current = () => Boolean(scope.userId) && scope.isCurrent?.() !== false;
+  if (!current()) throw new Error("notification_account_changed");
   return runClientRequest(new AbortController(), 15_000, async (signal) => {
     const response = await fetch(url, {
-      method: "PATCH", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "PATCH", signal,
+      headers: { "Content-Type": "application/json", "X-Alpha-Expected-User-Id": scope.userId },
+      body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error("notification_save_failed");
-    // Older servers return success without a receipt; preserve compatibility
-    // while preferring the current server's exact acknowledgement revision.
-    if (typeof response.json !== "function") return null;
-    try {
-      const receipt = await response.json() as NotificationReadReceipt;
-      if (scope && (body.isRead === true || body.action === "dismiss" || body.action === "mark_all_read")) {
-        void dismissConfirmedBrowserNotifications(receipt, scope);
-      }
-      return receipt;
-    } catch { return null; }
+    const receipt: unknown = await response.json();
+    // Neither an HTTP success nor another account's receipt confirms this save.
+    // Late body parsing also cannot authorize reconciliation after a deadline.
+    if (signal.aborted || !current()) throw new Error("notification_account_changed");
+    if (!matchesReadReceipt(receipt, url, body, scope.userId)) throw new Error("notification_save_unconfirmed");
+    void dismissConfirmedBrowserNotifications(receipt, scope);
+    return receipt;
   });
 }

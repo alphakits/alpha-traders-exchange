@@ -1,3 +1,4 @@
+import type { OwnerPendingListingsDashboardData } from "@/lib/owner-pending-listings-read-model";
 import { applyOwnerCommissionResolution, commissionIsResolved, OwnerCommissionValidationError, requireOwnerCommissionOperationId } from "./commission-owner-resolution";
 import { assertOwnerCommissionStorageReady } from "./commission-owner-resolution-runtime";
 import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
@@ -4147,11 +4148,14 @@ function archiveSatisfiedTradeActionReminders(
   return archived;
 }
 
-function publishArchivedTradeActionReminders(notifications: AlphaExchangeNotification[]) {
+function publishArchivedTradeActionReminders(
+  notifications: AlphaExchangeNotification[],
+  publish: (event: Extract<RealtimeEvent, { type: "notification.updated" }>) => void = publishRealtimeEvent,
+) {
   for (const notification of notifications) {
     // Reconcile open notification centers, but do not create a mobile alert for
     // a state-only archive update after the user already completed the action.
-    publishRealtimeEvent({
+    publish({
       type: "notification.updated",
       payload: { notification },
     });
@@ -5500,6 +5504,13 @@ function publishOrDeferNotification(db: AlphaExchangeDb, publication: DeferredNo
 }
 
 function publishNotificationPublication(publication: DeferredNotificationPublication | null | undefined) {
+  publishNotificationPublicationWithRealtime(publication, publishRealtimeEvent);
+}
+
+function publishNotificationPublicationWithRealtime(
+  publication: DeferredNotificationPublication | null | undefined,
+  publish: (event: Extract<RealtimeEvent, { type: "notification.created" | "notification.updated" }>) => void,
+) {
   if (!publication) return;
   // Persistence owns the operation's outcome. One failed delivery channel
   // must not turn an already committed payment/trade into an apparent failure
@@ -5522,7 +5533,7 @@ function publishNotificationPublication(publication: DeferredNotificationPublica
     }
   };
   if (publication.notification.whatsappChannelOnly !== true) {
-    deliver("realtime", () => publishRealtimeEvent({
+    deliver("realtime", () => publish({
       type: publication.type,
       payload: { notification: sanitizeNotificationForClient(publication.notification) },
     }));
@@ -13689,6 +13700,19 @@ type UploadTradeEvidenceResult = {
   };
 };
 
+function publishCommittedEvidenceEvent(event: Extract<RealtimeEvent, { type: "notification.created" | "notification.updated" | "trade.status_changed" }>) {
+  try {
+    if (publishIsolatedRealtimeEvent(event)) return;
+  } catch {
+    // Evidence bytes and the lifecycle transition have already committed.
+  }
+  try {
+    logEvent("warn", { event: "trade_evidence_realtime_publication", outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
+  } catch {
+    // Diagnostics cannot turn a committed receipt into an apparent failure.
+  }
+}
+
 export async function uploadTradeEvidence(input: UploadTradeEvidenceInput): Promise<UploadTradeEvidenceResult> {
   const startedAt = Date.now();
   const repository = await getAlphaExchangeRepository();
@@ -14076,9 +14100,9 @@ async function uploadTradeEvidenceAttempt(
   }
   const dbWriteMs = Date.now() - dbWriteStartedAt;
   const storageMs = Date.now() - storageStartedAt;
-  for (const publication of notificationPublications) publishNotificationPublication(publication);
-  publishArchivedTradeActionReminders(archivedActionReminders);
-  publishRealtimeEvent({
+  for (const publication of notificationPublications) publishNotificationPublicationWithRealtime(publication, publishCommittedEvidenceEvent);
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedEvidenceEvent);
+  publishCommittedEvidenceEvent({
     type: "trade.status_changed",
     payload: {
       requestId: nextRequest.id,
@@ -19144,7 +19168,20 @@ export async function getNotificationsForUser(input: {
   };
 }
 
-export async function markNotificationReadState(input: { userId: string; notificationId: string; isRead: boolean }) {
+function publishCommittedNotificationStateEvent(event: Extract<RealtimeEvent, { type: "notification.updated" | "notification.deleted" }>) {
+  try {
+    if (publishIsolatedRealtimeEvent(event)) return;
+  } catch {
+    // Delivery cannot change a notification state that is already persisted.
+  }
+  try {
+    logEvent("warn", { event: "notification_state_realtime_publication", outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
+  } catch {
+    // Diagnostics are best effort and contain no recipient or message values.
+  }
+}
+
+export async function markNotificationReadState(input: { userId: string; notificationId: string; isRead: boolean }): Promise<AlphaExchangeNotification> {
   const { db } = await readDbForCriticalTradeMutation(NOTIFICATION_READ_TABLES);
   const state: NotificationState = input.isRead ? "read" : "unread";
   const updatedAt = nowIso();
@@ -19158,6 +19195,9 @@ export async function markNotificationReadState(input: { userId: string; notific
     snapshot.notifications = snapshot.notifications.map(item => {
       if (item.userId !== input.userId || item.deletedAt
         || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return item;
+      if (item.id === target.id) committedNotification = item;
+      if (item.isRead === input.isRead && item.state === state && !item.archivedAt
+        && (input.isRead ? Boolean(item.acknowledgedAt) : !item.acknowledgedAt)) return item;
       const acknowledgedAt = nowIsoAfter(item.updatedAt ?? item.createdAt, updatedAt);
       const updated = enrichNotification(snapshot, {
         ...item, isRead: input.isRead, state, archivedAt: undefined,
@@ -19170,16 +19210,18 @@ export async function markNotificationReadState(input: { userId: string; notific
     return snapshot;
   };
   applyReadStateToCanonicalSnapshot(db);
-  await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false, rebaseOnLatest: applyReadStateToCanonicalSnapshot,
-  });
+  if (committedNotifications.length) {
+    await writeDb(db, {
+      selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+      cacheResult: false, rebaseOnLatest: applyReadStateToCanonicalSnapshot,
+    });
+  }
   if (!committedNotification) throw new Error("Notification update failed.");
-  for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
+  for (const notification of committedNotifications) publishCommittedNotificationStateEvent({ type: "notification.updated", payload: { notification } });
   return committedNotification;
 }
 
-export async function updateNotificationState(input: { userId: string; notificationId: string; state: NotificationState }) {
+export async function updateNotificationState(input: { userId: string; notificationId: string; state: NotificationState }): Promise<AlphaExchangeNotification> {
   const { db } = await readDbForCriticalTradeMutation(NOTIFICATION_READ_TABLES);
   const now = nowIso();
   let committedNotification: AlphaExchangeNotification | null = null;
@@ -19193,6 +19235,10 @@ export async function updateNotificationState(input: { userId: string; notificat
     snapshot.notifications = snapshot.notifications.map(item => {
       if (item.userId !== input.userId || item.deletedAt
         || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return item;
+      if (item.id === target.id) committedNotification = item;
+      if (item.state === state && item.isRead === (state !== "unread")
+        && (state === "archived" ? Boolean(item.archivedAt) : !item.archivedAt)
+        && (state !== "unread" ? Boolean(item.acknowledgedAt) : !item.acknowledgedAt)) return item;
       const acknowledgedAt = nowIsoAfter(item.updatedAt ?? item.createdAt, now);
       const updated = enrichNotification(snapshot, {
         ...item, state, isRead: state !== "unread", archivedAt: state === "archived" ? acknowledgedAt : undefined,
@@ -19205,12 +19251,14 @@ export async function updateNotificationState(input: { userId: string; notificat
     return snapshot;
   };
   applyStateToCanonicalSnapshot(db);
-  await writeDb(db, {
-    selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
-    cacheResult: false, rebaseOnLatest: applyStateToCanonicalSnapshot,
-  });
+  if (committedNotifications.length) {
+    await writeDb(db, {
+      selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
+      cacheResult: false, rebaseOnLatest: applyStateToCanonicalSnapshot,
+    });
+  }
   if (!committedNotification) throw new Error("Notification update failed.");
-  for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
+  for (const notification of committedNotifications) publishCommittedNotificationStateEvent({ type: "notification.updated", payload: { notification } });
   return committedNotification;
 }
 
@@ -19252,7 +19300,7 @@ export async function markAllNotificationsRead(userId: string) {
       selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
       cacheResult: false, rebaseOnLatest: applyMarkAllToCanonicalSnapshot,
     });
-    for (const notification of committedNotifications) publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
+    for (const notification of committedNotifications) publishCommittedNotificationStateEvent({ type: "notification.updated", payload: { notification } });
   }
   return {
     updatedAt: now,
@@ -19285,7 +19333,7 @@ export async function archiveReadNotifications(userId: string) {
     rebaseOnLatest: applyArchiveToCanonicalSnapshot,
   });
   for (const notification of committedNotifications) {
-    publishRealtimeEvent({ type: "notification.updated", payload: { notification } });
+    publishCommittedNotificationStateEvent({ type: "notification.updated", payload: { notification } });
   }
 }
 
@@ -19299,7 +19347,8 @@ export async function deleteNotification(input: { userId: string; notificationId
     const episode = ownerNotificationEpisode(target);
     deletedIds = [];
     snapshot.notifications = snapshot.notifications.flatMap(item => {
-      if (item.userId !== input.userId || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return [item];
+      if (item.userId !== input.userId || item.deletedAt
+        || (item.id !== target.id && (!episode || ownerNotificationEpisode(item) !== episode))) return [item];
       deletedIds.push(item.id);
       // Keep the event acknowledgement, not a visible inbox/history entry.
       return episode ? [{ ...item, state: "archived" as const, isRead: true, archivedAt: now, deletedAt: now, acknowledgedAt: now, updatedAt: now }] : [];
@@ -19307,11 +19356,12 @@ export async function deleteNotification(input: { userId: string; notificationId
     return snapshot;
   };
   applyDeleteToCanonicalSnapshot(db);
+  if (!deletedIds.length) return;
   await writeDb(db, {
     selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: NOTIFICATION_READ_TABLES,
     cacheResult: false, rebaseOnLatest: applyDeleteToCanonicalSnapshot,
   });
-  for (const notificationId of deletedIds) publishRealtimeEvent({
+  for (const notificationId of deletedIds) publishCommittedNotificationStateEvent({
     type: "notification.deleted", payload: { notificationId, userId: input.userId },
   });
 }
@@ -20766,17 +20816,18 @@ export async function getAdminPrepDashboardData(viewerUserId?: string) {
   };
 }
 
-export async function getOwnerPendingListingsDashboardData(viewerUserId?: string) {
-  const db = await readDb();
-  const [pendingListings, allListings, purchaseRequests] = await Promise.all([
+export async function getOwnerPendingListingsDashboardData(viewerUserId?: string): Promise<OwnerPendingListingsDashboardData> {
+  const repository = await getAlphaExchangeRepository();
+  // The read model stays detached: no readDb cache, trust initialization writes,
+  // full-trade response sanitization, or canonical snapshot publication.
+  const db = normalizeDb(await repository.loadOwnerPendingListingsReadModel(viewerUserId));
+  const [pendingListings, allListings] = await Promise.all([
     getPendingMarketplaceListingsForOwner(db, viewerUserId),
     getMarketplaceListingsForAdmin(db, viewerUserId),
-    getPurchaseRequestsForAdmin(db, viewerUserId),
   ]);
-
   return {
     pendingListings,
     allListings,
-    purchaseRequests,
+    purchaseRequests: db.purchaseRequests.map(({ id, sellerId, status }) => ({ id, sellerId, status })),
   };
 }

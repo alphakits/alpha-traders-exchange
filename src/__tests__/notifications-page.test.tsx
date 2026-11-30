@@ -179,6 +179,35 @@ describe("NotificationsPage mobile hierarchy", () => {
     expect(screen.getByText("1 unread")).toBeTruthy();
   });
 
+  it.each([
+    ["Mark as read", "Failed to update notification.", "malformed"],
+    ["Mark as read", "Failed to update notification.", "foreign"],
+    ["Mark all as read", "Failed to update notifications.", "malformed"],
+    ["Mark all as read", "Failed to update notifications.", "foreign"],
+  ])("retains unread state after an unconfirmed %s receipt (%s, %s)", async (label, error, kind) => {
+    const item = notification({ id: "receipt-unconfirmed", createdAt: "2026-08-27T11:50:00.000Z" });
+    const receipt = kind === "malformed" ? {} : label === "Mark all as read"
+      ? { success: true, userId: "another-account", updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [item.id] }
+      : { notification: { ...item, userId: "another-account", isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" } };
+    const fetcher = vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH"
+      ? Promise.resolve({ ok: true, json: async () => receipt }) : Promise.resolve(notificationsResponse([item])));
+    vi.stubGlobal("fetch", fetcher);
+    const confirmedRead = vi.fn();
+    window.addEventListener("alpha:notification-read-confirmed", confirmedRead);
+    try {
+      render(<NotificationsPage locale="en" userId="user-1" />);
+      await screen.findByText("Your account has a new update.");
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      await screen.findByText(error);
+      expect(screen.getByText("1 unread")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Mark as read" })).toBeTruthy();
+      expect(confirmedRead).not.toHaveBeenCalled();
+      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    } finally {
+      window.removeEventListener("alpha:notification-read-confirmed", confirmedRead);
+    }
+  });
+
   it.each(["fetch", "body"])("recovers from a stalled notification %s without showing an empty inbox or accepting its late result", async (phase) => {
     let finish!: (value: unknown) => void;
     const pending = new Promise((resolve) => { finish = resolve; });
@@ -219,7 +248,9 @@ describe("NotificationsPage mobile hierarchy", () => {
     await screen.findByText("Your account has a new update.");
     fireEvent.click(await screen.findByRole("button", { name: label }));
     await act(async () => { eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [{ ...old, isRead: true }, fresh], unreadCount: 1 })); });
-    await act(async () => { finish({ ok: true }); });
+    await act(async () => { finish({ ok: true, json: async () => label === "Mark all as read"
+      ? { success: true, userId: old.userId, updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [old.id] }
+      : { notification: { ...old, isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" } } }); });
     expect(screen.getByText("Arrived during save")).toBeTruthy();
     expect(screen.getByText("1 unread")).toBeTruthy();
   });
@@ -418,7 +449,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     ));
     expect(routerPush).toHaveBeenCalledWith("/usdt-exchange?listing=listing-1#my-listings");
     await act(async () => {
-      confirmRead?.({ ok: true, status: 200, json: async () => ({}) });
+      confirmRead?.({ ok: true, status: 200, json: async () => ({ notification: { ...item, isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" } }) });
       await readResponse;
     });
   });
@@ -442,7 +473,7 @@ describe("NotificationsPage mobile hierarchy", () => {
       }
       if (url.endsWith("/api/alpha-exchange/notifications/seller-application-later") && init?.method === "PATCH") {
         dismissed = true;
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ notification: { ...item, isRead: true, state: "archived", updatedAt: "2026-08-27T12:00:00.000Z" } }) });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -479,7 +510,7 @@ describe("NotificationsPage mobile hierarchy", () => {
         return Promise.resolve(notificationsResponse([item]));
       }
       if (url.endsWith("/api/alpha-exchange/notifications/seller-application-action") && init?.method === "PATCH") {
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ notification: { ...item, isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" } }) });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -512,7 +543,7 @@ describe("NotificationsPage mobile hierarchy", () => {
         return Promise.resolve(notificationsResponse([]));
       }
       if (url.endsWith("/api/alpha-exchange/notifications") && init?.method === "PATCH") {
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, userId: streamedItem.userId, updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [streamedItem.id] }) });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -565,7 +596,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     });
     vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => init?.method === "PATCH"
       ? Promise.resolve({ ok: true, json: async () => label === "Mark all as read"
-        ? { updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [item.id] }
+        ? { success: true, userId: item.userId, updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [item.id] }
         : { notification: { ...item, isRead: true, state: label === "Later" ? "archived" : "read", updatedAt: "2026-08-27T12:00:00.000Z" } } })
       : Promise.resolve(notificationsResponse([item]))));
     render(<NotificationsPage locale="en" userId="user-1" />);
@@ -595,7 +626,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
     await act(async () => { window.dispatchEvent(new Event("online")); });
     expect(reads).toBe(2);
-    await act(async () => { finishWrite({ ok: true, json: async () => ({ notification: { ...item, updatedAt: "2026-08-27T12:00:00.000Z" } }) }); });
+    await act(async () => { finishWrite({ ok: true, json: async () => ({ notification: { ...item, isRead: true, state: "read", updatedAt: "2026-08-27T12:00:00.000Z" } }) }); });
     await act(async () => { finishRead(notificationsResponse([item])); });
     expect(screen.getByRole("button", { name: "Show unread notifications: 0" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
@@ -611,7 +642,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     await screen.findByRole("button", { name: "Mark as read" });
     fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
     await act(async () => { eventSourceInstances[0].emit("notifications", JSON.stringify({ notifications: [old, fresh], unreadCount: 2 })); });
-    await act(async () => { finish({ ok: true, json: async () => ({ updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [old.id] }) }); });
+    await act(async () => { finish({ ok: true, json: async () => ({ success: true, userId: old.userId, updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: [old.id] }) }); });
     expect(screen.getByText("New event during save")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Show unread notifications: 1" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Mark as read" })).toHaveLength(1);
@@ -728,7 +759,7 @@ describe("NotificationsPage mobile hierarchy", () => {
     }));
     vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => init?.method === "PATCH"
       ? Promise.resolve({ ok: true, json: async () => ({
-        updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: allIds,
+        success: true, userId: "user-1", updatedAt: "2026-08-27T12:00:00.000Z", notificationIds: allIds,
         visibleNotificationIds: allIds, affectedUnreadCount: 100,
       }) })
       : Promise.resolve({ ok: true, json: async () => ({ notifications: loaded, total: 100, unreadCount: 100 }) })));

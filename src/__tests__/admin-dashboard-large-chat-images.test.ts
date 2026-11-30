@@ -86,7 +86,7 @@ afterEach(() => {
 describe("admin dashboards with historical image attachments", () => {
   it("keeps listings and seller approvals readable with a valid 6 MiB historical image", async () => {
     const imageUrl = `data:image/png;base64,${pngBytes(6 * MIB).toString("base64")}`;
-    install(imageUrl);
+    const db = install(imageUrl);
     const dashboard = await getAdminPrepDashboardData("owner");
     expect(dashboard.listings.map(row => row.id)).toContain("pending-listing");
     expect(dashboard.approvedSellers.map(row => row.id)).toContain("seller");
@@ -101,7 +101,10 @@ describe("admin dashboards with historical image attachments", () => {
     expect(room.messages[0]?.imageUrl).toBe(imageUrl);
     const pending = await getOwnerPendingListingsDashboardData("owner");
     expect(pending.allListings.map(row => row.id)).toContain("pending-listing");
-    expect(pending.purchaseRequests[0]?.messages?.[0]?.imageUrl).toBe(imageUrl);
+    expect(Buffer.byteLength(JSON.stringify(pending))).toBeLessThan(100_000);
+    expect(pending.purchaseRequests).toEqual([{ id: "history-request", sellerId: "seller", status: "completed" }]);
+    expect(db.purchaseRequests[0]!.messages![0]!.imageUrl).toBe(imageUrl);
+    expect((await getOwnerDashboardChatAttachment({ requestId: "history-request", messageId: "receipt-message", actorUserId: "owner" })).buffer.toString("base64")).toBe(imageUrl.split(",")[1]);
     for (const [id, role] of [["buyer", "buyer"], ["seller", "approved_seller"]] as const) {
       const requests = await getMyPurchaseRequests(id, role);
       expect(requests[0]?.messages?.[0]?.imageUrl?.length).toBe(imageUrl.length);
@@ -116,6 +119,9 @@ describe("admin dashboards with historical image attachments", () => {
     expect(Buffer.byteLength(JSON.stringify(dashboard))).toBeLessThan(100_000);
     expect(dashboard.listings).toHaveLength(1);
     expect(dashboard.approvedSellers).toHaveLength(1);
+    const pending = await getOwnerPendingListingsDashboardData("owner");
+    expect(Buffer.byteLength(JSON.stringify(pending))).toBeLessThan(100_000);
+    expect(pending.purchaseRequests).toEqual([{ id: "history-request", sellerId: "seller", status: "completed" }]);
   });
 
   it.each(["oversize", "invalid-base64", "wrong-signature"] as const)("rejects the %s historical attachment while keeping approvals available", async kind => {
