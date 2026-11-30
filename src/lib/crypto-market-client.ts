@@ -27,6 +27,8 @@ export function createCryptoMarketStore() {
   const staleSymbols = new Set<string>();
   const listeners = new Set<() => void>();
   let active = false;
+  let suspended = false;
+  let sessionStartedAt = 0;
   let generation = 0;
   let attempted = false;
   let transportTrouble = false;
@@ -35,12 +37,13 @@ export function createCryptoMarketStore() {
   let freshStreamAt = 0;
   let retryMs = 1_000;
   let pending: AbortController | null = null;
+  let pendingStartedAt = 0;
   let poll: ReturnType<typeof setTimeout> | undefined;
   let pollDueAt = 0;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setInterval> | undefined;
 
-  const available = () => listeners.size > 0 && typeof document !== "undefined"
+  const available = () => !suspended && listeners.size > 0 && typeof document !== "undefined"
     && typeof window !== "undefined" && document.visibilityState !== "hidden"
     && navigator.onLine !== false;
   const completeFresh = (now: number) => MARKET_ASSETS.every(({ symbol }) => {
@@ -98,6 +101,7 @@ export function createCryptoMarketStore() {
     const currentGeneration = generation;
     const controller = new AbortController();
     pending = controller;
+    pendingStartedAt = Date.now();
     const current = () => pending === controller && generation === currentGeneration && active && available();
     try {
       const snapshot = await runClientRequest(controller, REQUEST_MS, async (signal) => {
@@ -120,6 +124,7 @@ export function createCryptoMarketStore() {
     } finally {
       if (pending === controller && generation === currentGeneration) {
         pending = null;
+        pendingStartedAt = 0;
         schedulePoll(healthyStream() ? HEALTHY_POLL_MS : POLL_MS);
       }
     }
@@ -192,7 +197,7 @@ export function createCryptoMarketStore() {
     clearTimeout(poll); poll = undefined;
     clearTimeout(reconnect); reconnect = undefined;
     clearInterval(watchdog); watchdog = undefined;
-    const request = pending; pending = null; request?.abort();
+    const request = pending; pending = null; pendingStartedAt = 0; request?.abort();
     const previous = socket; socket = null;
     if (previous) {
       previous.onmessage = null; previous.onclose = null; previous.onerror = null;
@@ -211,6 +216,7 @@ export function createCryptoMarketStore() {
       return;
     }
     generation += 1;
+    sessionStartedAt = Date.now();
     retryMs = 1_000;
     attempted = Object.keys(quotes).length > 0;
     transportTrouble = true;
@@ -225,15 +231,52 @@ export function createCryptoMarketStore() {
     }, WATCHDOG_MS);
   }
 
+  function suspend() {
+    // pagehide/freeze may arrive without a prior visibility change.
+    suspended = true;
+    sync();
+  }
+
+  function resume() {
+    suspended = false;
+    const wasActive = active;
+    sync();
+    if (!active || !wasActive) return;
+
+    // OS sleep and history restoration can leave visibility/online unchanged.
+    // Revalidate immediately, before the next throttled watchdog is delivered.
+    const now = Date.now();
+    const staleSession = now - sessionStartedAt >= MARKET_FRESH_MS && !completeFresh(now);
+    const stalledSocket = socket && now - (freshStreamAt || socketCreatedAt) >= MARKET_FRESH_MS;
+    const overdueRequest = pending && now - pendingStartedAt >= REQUEST_MS;
+    publish();
+    if (!staleSession && !stalledSocket && !overdueRequest) return;
+    active = false;
+    stop();
+    sync();
+  }
+
+  function visibilityChanged() {
+    if (document.visibilityState === "hidden") sync();
+    else resume();
+  }
+
   return {
     getSnapshot: () => state,
     getServerSnapshot: () => EMPTY,
     refresh,
     subscribe(listener: () => void) {
-      listeners.add(listener);
+      // Separate registrations must remain independent even for one callback.
+      const registration = () => listener();
+      listeners.add(registration);
       if (listeners.size === 1 && typeof document !== "undefined" && typeof window !== "undefined") {
-        document.addEventListener("visibilitychange", sync);
-        window.addEventListener("online", sync);
+        document.addEventListener("visibilitychange", visibilityChanged);
+        document.addEventListener("freeze", suspend);
+        document.addEventListener("resume", resume);
+        window.addEventListener("pagehide", suspend);
+        window.addEventListener("pageshow", resume);
+        window.addEventListener("focus", resume);
+        window.addEventListener("online", resume);
         window.addEventListener("offline", sync);
         sync();
       }
@@ -241,15 +284,20 @@ export function createCryptoMarketStore() {
       return () => {
         if (!subscribed) return;
         subscribed = false;
-        listeners.delete(listener);
+        listeners.delete(registration);
         if (listeners.size) return;
         active = false;
         stop();
         quotes = {}; staleSymbols.clear(); state = EMPTY;
-        attempted = false; transportTrouble = false;
+        attempted = false; transportTrouble = false; suspended = false; sessionStartedAt = 0;
         if (typeof document !== "undefined" && typeof window !== "undefined") {
-          document.removeEventListener("visibilitychange", sync);
-          window.removeEventListener("online", sync);
+          document.removeEventListener("visibilitychange", visibilityChanged);
+          document.removeEventListener("freeze", suspend);
+          document.removeEventListener("resume", resume);
+          window.removeEventListener("pagehide", suspend);
+          window.removeEventListener("pageshow", resume);
+          window.removeEventListener("focus", resume);
+          window.removeEventListener("online", resume);
           window.removeEventListener("offline", sync);
         }
       };

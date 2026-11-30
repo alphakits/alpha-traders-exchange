@@ -4,6 +4,13 @@ import { MARKET_ASSETS, MARKET_FRESH_MS, MARKET_MAX_AGE_MS, type MarketSnapshot 
 
 const now = Date.parse("2026-11-30T21:00:00Z");
 const stops: (() => void)[] = [];
+const wakeEvents = [
+  ["window", "pageshow"], ["window", "focus"], ["window", "online"],
+  ["document", "resume"], ["document", "visibilitychange"],
+] as const;
+function dispatchLifecycle(target: "window" | "document", type: string) {
+  (target === "window" ? window : document).dispatchEvent(new Event(type));
+}
 
 function snapshot(at = Date.now() - 1_000): MarketSnapshot {
   return {
@@ -66,8 +73,31 @@ describe("shared crypto market client", () => {
     second();
     expect(Socket.instances[0].close).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
-    window.dispatchEvent(new Event("online"));
+    wakeEvents.forEach(([target, type]) => dispatchLifecycle(target, type));
+    window.dispatchEvent(new Event("pagehide"));
+    document.dispatchEvent(new Event("freeze"));
+    wakeEvents.forEach(([target, type]) => dispatchLifecycle(target, type));
     expect(Socket.instances).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps independent subscriptions alive when they use the same callback", async () => {
+    const store = createCryptoMarketStore();
+    const listener = vi.fn();
+    const first = store.subscribe(listener);
+    const second = store.subscribe(listener);
+    stops.push(first, second);
+    await vi.advanceTimersByTimeAsync(0);
+    listener.mockClear();
+    first(); first();
+    expect(Socket.instances[0].close).not.toHaveBeenCalled();
+    Socket.instances[0].send("BTCUSDT", 350);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().quotes.BTCUSDT.price).toBe(350);
+    second();
+    expect(Socket.instances[0].close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("keeps newer streamed values when an older REST response arrives and ignores malformed or old events", async () => {
@@ -174,6 +204,115 @@ describe("shared crypto market client", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["window", "pagehide", "pageshow"],
+    ["document", "freeze", "resume"],
+  ] as const)("suspends on %s %s without a visibility change and recovers on %s", async (target, suspendEvent, resumeEvent) => {
+    let resolveBody!: (payload: unknown) => void;
+    let signal!: AbortSignal;
+    vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      signal = init?.signal as AbortSignal;
+      return { ok: true, json: () => new Promise((done) => { resolveBody = done; }) } as unknown as Response;
+    });
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    const oldHandler = Socket.instances[0].onmessage;
+    await vi.advanceTimersByTimeAsync(0);
+    dispatchLifecycle(target, suspendEvent);
+    dispatchLifecycle(target, suspendEvent);
+    expect(document.visibilityState).toBe("visible");
+    expect(signal.aborted).toBe(true);
+    expect(Socket.instances[0].close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(fetch).toHaveBeenCalledOnce();
+
+    dispatchLifecycle(target, resumeEvent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Socket.instances).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().status).toBe("live");
+    const late = snapshot(Date.now() + 1); late.quotes[0].price = 999;
+    resolveBody(late);
+    oldHandler?.({ data: JSON.stringify({ e: "24hrTicker", s: "BTCUSDT", c: "888", P: "2", E: Date.now() + 2 }) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().quotes.BTCUSDT.price).toBe(100);
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it.each(wakeEvents)("revalidates immediately on %s %s after sleep with unchanged visibility and connectivity", async (target, type) => {
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].sendAll();
+    let resolve!: (value: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    // Advancing wall time alone simulates OS suspension without delivering timers.
+    vi.setSystemTime(now + MARKET_FRESH_MS + 1_000);
+    dispatchLifecycle(target, type);
+    expect(store.getSnapshot().status).toBe("delayed");
+    expect(Socket.instances[0].close).toHaveBeenCalledOnce();
+    expect(Socket.instances).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    wakeEvents.forEach(([nextTarget, nextType]) => dispatchLifecycle(nextTarget, nextType));
+    expect(Socket.instances).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    resolve(response(snapshot()));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().status).toBe("live");
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it("removes expired retained prices immediately when the page wakes", async () => {
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(now + MARKET_MAX_AGE_MS + 1_000);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(store.getSnapshot().quotes).toEqual({});
+    expect(store.getSnapshot().updatedAt).toBeNull();
+    expect(store.getSnapshot().status).not.toBe("live");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().status).toBe("live");
+    expect(Object.keys(store.getSnapshot().quotes)).toHaveLength(15);
+  });
+
+  it("does not duplicate fresh connections, requests, or polling timers on repeated wake events", async () => {
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    wakeEvents.forEach(([target, type]) => dispatchLifecycle(target, type));
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].sendAll();
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      wakeEvents.forEach(([target, type]) => dispatchLifecycle(target, type));
+    }
+    expect(Socket.instances).toHaveLength(1);
+    expect(Socket.instances[0].close).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().status).toBe("live");
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it("aborts an overdue request on wake even before its suspended deadline timer runs", async () => {
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].sendAll();
+    let signal!: AbortSignal;
+    vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      signal = init?.signal as AbortSignal;
+      return { ok: true, json: () => new Promise(() => {}) } as unknown as Response;
+    });
+    const overdue = store.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(now + 11_000);
+    window.dispatchEvent(new Event("focus"));
+    expect(signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(Socket.instances).toHaveLength(2);
+    await overdue;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().status).toBe("live");
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
   it("backs off reconnects and resets the delay only after valid fresh stream data", async () => {
     const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
     await vi.advanceTimersByTimeAsync(0);
@@ -187,6 +326,21 @@ describe("shared crypto market client", () => {
     Socket.instances[2].onclose?.();
     await vi.advanceTimersByTimeAsync(999); expect(Socket.instances).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(1); expect(Socket.instances).toHaveLength(4);
+  });
+
+  it("recovers after the provider closes a day-old connection", async () => {
+    const store = createCryptoMarketStore(); stops.push(store.subscribe(vi.fn()));
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].sendAll();
+    vi.setSystemTime(now + 24 * 60 * 60 * 1_000);
+    Socket.instances[0].onclose?.();
+    expect(Socket.instances[0].close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(Socket.instances).toHaveLength(2);
+    Socket.instances[1].sendAll();
+    expect(store.getSnapshot().status).toBe("live");
+    expect(Object.keys(store.getSnapshot().quotes)).toHaveLength(15);
+    expect(vi.getTimerCount()).toBe(2);
   });
 
   it("uses slower REST polling while every selected quote continues to receive healthy stream updates", async () => {

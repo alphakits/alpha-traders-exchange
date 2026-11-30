@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppLocale } from "@/i18n/routing";
 import { cryptoMarketStore } from "@/lib/crypto-market-client";
 import { MARKET_ASSETS, formatMarketChange, formatMarketPrice } from "@/lib/crypto-market-data";
+import { marketTickerTimeAfterResize, type MarketTickerLayout } from "@/lib/crypto-market-motion";
 
 // Speed is a distance per second: adding more currencies must not accelerate it.
 export const MARKET_TICKER_SPEED = 32;
@@ -18,6 +19,7 @@ export function CryptoMarketTicker({ locale }: { locale: AppLocale }) {
   const [paused, setPaused] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const group = useRef<HTMLUListElement>(null);
+  const track = useRef<HTMLDivElement>(null);
   const isAr = locale === "ar";
   const statusLabel = status === "live"
     ? (isAr ? "أسعار السوق مباشرة" : "Live market prices")
@@ -34,10 +36,40 @@ export function CryptoMarketTicker({ locale }: { locale: AppLocale }) {
   useEffect(() => {
     const element = group.current;
     const host = root.current;
-    if (!element || !host) return;
+    const moving = track.current;
+    if (!element || !host || !moving) return;
+    let previous: MarketTickerLayout | undefined;
+    let previousViewportWidth = moving.parentElement?.clientWidth ?? 0;
     const measure = () => {
-      const width = element.getBoundingClientRect().width;
-      if (width > 0) host.style.setProperty("--market-ticker-duration", `${width / MARKET_TICKER_SPEED}s`);
+      const bounds = element.getBoundingClientRect();
+      if (bounds.width <= 0) return;
+      const next: MarketTickerLayout = {
+        width: bounds.width,
+        quotes: Array.from(element.children, (quote) => {
+          const box = quote.getBoundingClientRect();
+          return { left: box.left - bounds.left, width: box.width };
+        }),
+      };
+      const before = previous;
+      const viewportWidth = previousViewportWidth;
+      previousViewportWidth = moving.parentElement?.clientWidth ?? 0;
+      if (before && Math.abs(before.width - next.width) < 0.01 && before.quotes.length === next.quotes.length
+        && next.quotes.every((quote, index) => Math.abs(quote.left - before.quotes[index].left) < 0.01
+          && Math.abs(quote.width - before.quotes[index].width) < 0.01)) return;
+
+      const animation = moving.getAnimations?.().find((item) =>
+        (item as CSSAnimation).animationName === "alpha-market-ticker-scroll");
+      const currentTime = animation?.currentTime;
+      const duration = animation?.effect?.getComputedTiming().duration;
+      const nextDuration = next.width / MARKET_TICKER_SPEED * 1_000;
+      const correctedTime = previous && typeof currentTime === "number" && typeof duration === "number"
+        ? marketTickerTimeAfterResize({
+          previous, next, currentTime, duration, nextDuration,
+          viewportWidth,
+        }) : null;
+      host.style.setProperty("--market-ticker-duration", `${nextDuration}ms`);
+      if (animation && correctedTime !== null) animation.currentTime = correctedTime;
+      previous = next;
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -46,6 +78,8 @@ export function CryptoMarketTicker({ locale }: { locale: AppLocale }) {
     }
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    // On wide screens the group can stay the same width while its coin boxes resize.
+    for (const quote of element.children) observer.observe(quote);
     return () => observer.disconnect();
   }, []);
 
@@ -72,7 +106,7 @@ export function CryptoMarketTicker({ locale }: { locale: AppLocale }) {
       </span>
       <div className="alpha-market-ticker__viewport" tabIndex={0}
         aria-label={isAr ? "الأسعار بـ USDT والتغير خلال 24 ساعة. أوقف الحركة لقراءة الأسعار" : "Prices in USDT and 24-hour changes. Pause movement to read prices"}>
-        <div className="alpha-market-ticker__track">
+        <div ref={track} className="alpha-market-ticker__track">
           <ul ref={group} className="alpha-market-ticker__group" aria-live="off">{items()}</ul>
           <ul className="alpha-market-ticker__group" aria-hidden="true">{items(true)}</ul>
         </div>
