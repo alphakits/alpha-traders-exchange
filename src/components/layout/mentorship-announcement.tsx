@@ -96,20 +96,47 @@ export function MentorshipAnnouncement({ locale, initialPhase }: { locale: AppLo
   const action = november ? (isAr ? "انضم" : "Join") : (isAr ? "التفاصيل" : "Details");
 
   return (
-    <aside className={styles.band} data-mentorship-announcement={phase}
+    <aside className={november ? styles.band : `${styles.band} ${styles.december}`} data-mentorship-announcement={phase}
+      lang={locale} dir={isAr ? "rtl" : "ltr"}
       aria-label={isAr ? "إعلان المنتورشيب" : "Mentorship announcement"}>
+      {!november && <span className={styles.edge} aria-hidden="true" />}
       <div className={styles.inner}>
         <div className={styles.copy}>
-          <strong className={styles.title}>{title}</strong>
-          <div className={styles.detail}>
-            <span className={styles.price}>{price}</span>
-            <span aria-hidden="true">·</span>
-            {november ? <Countdown isAr={isAr} /> : <span>{isAr ? "التسجيل حتى 31 ديسمبر" : "Enrol by Dec 31"}</span>}
-          </div>
+          {november ? <>
+            <strong className={styles.title}>{title}</strong>
+            <div className={styles.detail}>
+              <span className={styles.price}>{price}</span>
+              <span aria-hidden="true">·</span>
+              <Countdown isAr={isAr} />
+            </div>
+          </> : <>
+            <div className={styles.heading}>
+              <strong className={styles.title}>{title}</strong>
+              <span className={styles.lastMonth}
+                aria-label={isAr ? "آخر شهر للانضمام" : "Last month to enrol"}>
+                {isAr ? "آخر شهر" : "Last month"}
+              </span>
+            </div>
+            <div className={styles.detail}>
+              <span className={styles.prices}>
+                <del className={styles.oldPrice}
+                  aria-label={isAr ? "انتهى خصم 10%" : "Expired: 10% off"}>
+                  {isAr ? <>خصم <bdi dir="ltr">10%</bdi></> : "10% off"}
+                </del>
+                <span className={styles.price}>{price}</span>
+              </span>
+              <span className={styles.separator} aria-hidden="true">·</span>
+              <span className={styles.deadline}>
+                {isAr ? "التسجيل حتى " : "Enrol by "}
+                <time dateTime="2026-12-31">{isAr ? "31 ديسمبر" : "Dec 31"}</time>
+              </span>
+            </div>
+          </>}
         </div>
         <MentorshipLink locale={locale} href={onOffer ? "/mentorship-offer#offer-details" : "/mentorship-offer"}
           replace={onOffer} className={styles.action}>
-          {action} <span aria-hidden="true">{isAr ? "←" : "→"}</span>
+          {november ? action : <span className={styles.actionLabel}>{action}</span>}
+          <span className={november ? undefined : styles.arrow} aria-hidden="true">{isAr ? "←" : "→"}</span>
         </MentorshipLink>
       </div>
     </aside>

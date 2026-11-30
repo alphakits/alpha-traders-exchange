@@ -75,3 +75,187 @@
 @media (min-width: 60rem) {
   .inner { padding-inline: 1.5rem; }
 }
+
+/* December keeps the original 46px band at the default text size. Rem-based
+   content may grow when a visitor enlarges text, rather than clipping it. */
+.december {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 2.875rem;
+  background:
+    radial-gradient(ellipse at 18% 0%, #b58a3d12, transparent 58%),
+    radial-gradient(ellipse at 72% 0%, #c45b6c09, transparent 52%),
+    linear-gradient(112deg, #201c14 0%, #18150f 56%, #12120e 100%);
+  border-color: #aa874354;
+  box-shadow: inset 0 1px 0 #f3d9a30a, inset 0 -1px 0 #c6a0620a;
+}
+.december .inner { z-index: 1; min-height: 2.75rem; }
+.december .copy { flex: 1; padding-block: .125rem; }
+.heading {
+  display: flex;
+  align-items: center;
+  column-gap: .75rem;
+  min-height: 1.0625rem;
+}
+.december .title {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: #f1e5d0;
+  line-height: 1.0625rem;
+  overflow-wrap: anywhere;
+}
+.lastMonth {
+  flex: 1;
+  min-width: max-content;
+  color: #f299a7;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: .78125rem;
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: .0075rem;
+  line-height: 1.0625rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.lastMonth:lang(ar) {
+  font-family: inherit;
+  font-style: normal;
+  letter-spacing: normal;
+}
+.december .detail {
+  align-items: center;
+  min-height: 1.4375rem;
+  margin-block-start: 0;
+  font-size: .71875rem;
+  line-height: .875rem;
+}
+.prices {
+  display: grid;
+  grid-template-rows: .6875rem .75rem;
+  justify-items: start;
+  white-space: nowrap;
+}
+.oldPrice {
+  color: #c6a998;
+  font-size: .6875rem;
+  line-height: .6875rem;
+  font-weight: 400;
+  text-decoration-line: line-through;
+  text-decoration-color: #000;
+  text-decoration-thickness: 1.5px;
+  text-decoration-skip-ink: none;
+}
+.december .price {
+  color: #78deb1;
+  background: none;
+  font-size: .71875rem;
+  font-weight: 500;
+  line-height: .75rem;
+  animation: none;
+}
+.separator { color: #9e8051; }
+.deadline { color: #baa98a; white-space: nowrap; }
+.deadline time { color: #e4c78d; }
+.december .action { min-width: 3.625rem; line-height: 1.125rem; }
+.december .action:focus-visible { outline-offset: -2px; }
+.actionLabel { position: relative; }
+.actionLabel::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #f4d293a0, transparent);
+  opacity: 0;
+}
+.action:hover .actionLabel::after,
+.action:focus-visible .actionLabel::after { opacity: 1; }
+.arrow { color: #d5b277; }
+.action:hover .arrow { color: #f5deb1; }
+.edge { position: absolute; z-index: 0; inset: 0; overflow: hidden; pointer-events: none; }
+.edge::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #f8e6bf85, transparent);
+  transform: translateX(-110%);
+}
+
+@supports ((background-clip: text) or (-webkit-background-clip: text)) {
+  @media (forced-colors: none) {
+    .december .title {
+      background: linear-gradient(100deg, #eee4cf 8%, #fff5df 38%, #e0cba5 70%, #f2e7d0 100%);
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .lastMonth {
+      background-image: linear-gradient(108deg, #ed8c9d 36%, #f7b7c3 43%, #fff2e9 49%, #fff2e9 51%, #f7b7c3 57%, #ed8c9d 64%);
+      background-size: 320% 100%;
+      background-position: 100% 50%;
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .december .price {
+      background-image: linear-gradient(110deg, #71dca9 35%, #9eeac5 45%, #dcffeb 50%, #9eeac5 55%, #71dca9 65%);
+      background-size: 320% 100%;
+      background-position: 100% 50%;
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .actionLabel {
+      background: linear-gradient(110deg, #d9af66, #f5ddb1 52%, #e7bf7f);
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+  }
+}
+
+@keyframes lastMonthShimmer {
+  0%, 12% { background-position: 100% 50%; }
+  44%, 100% { background-position: 0% 50%; }
+}
+@keyframes decemberPriceShimmer {
+  0%, 40% { background-position: 100% 50%; }
+  68%, 100% { background-position: 0% 50%; }
+}
+@keyframes goldEdge {
+  0%, 18% { transform: translateX(-110%); }
+  62%, 100% { transform: translateX(450%); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .lastMonth { animation: lastMonthShimmer 5.8s linear infinite; }
+  .december .price { animation: decemberPriceShimmer 9.2s linear infinite; }
+  .edge::before { animation: goldEdge 12s ease-in-out infinite; }
+  .actionLabel::after { transition: opacity .25s ease; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .december,
+  .december *,
+  .december *::before,
+  .december *::after { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  .december { color: CanvasText; background: Canvas; border-color: CanvasText; box-shadow: none; }
+  .december * { color: CanvasText; }
+  .december .price { color: CanvasText; }
+  .oldPrice { text-decoration-color: CanvasText; }
+  .edge { display: none; }
+}
+@media (max-width: 21.875rem) {
+  .december .inner {
+    column-gap: .5rem;
+    padding-inline: max(.75rem, env(safe-area-inset-left)) max(.75rem, env(safe-area-inset-right));
+  }
+  .heading { column-gap: .5rem; }
+  .december .title { font-size: .75rem; }
+  .lastMonth { font-size: .71875rem; }
+  .december .action { min-width: 3.125rem; font-size: .75rem; }
+}
