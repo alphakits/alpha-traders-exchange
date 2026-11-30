@@ -20801,7 +20801,8 @@ export async function getAdminPrepDashboardData(viewerUserId?: string) {
     purchaseRequests: isPublicOwnerIdentity(dashboardViewer) ? ownerDashboardPurchaseRequests(purchaseRequests) : purchaseRequests,
     disputes: db.disputes,
     commissionRecords,
-    auditLogs: auditLogs.map(entry => ({ ...entry, details: dashboardText(entry.details), reason: entry.reason ? dashboardText(entry.reason) : entry.reason })),
+    // Historical audit inputs support metrics; the visible activity window remains bounded.
+    auditLogs: auditLogs.slice(0, 250).map(entry => ({ ...entry, details: dashboardText(entry.details), reason: entry.reason ? dashboardText(entry.reason) : entry.reason })),
     notifications,
     activityLog,
     trustEngine,

@@ -50,12 +50,14 @@ describe("dependency security installation boundary", () => {
     const root = await fixture();
     const braces = manifest.packages.find((dependency) => dependency.name === "braces")!;
     const forge = manifest.packages.find((dependency) => dependency.name === "node-forge")!;
+    const webPush = manifest.packages.find((dependency) => dependency.name === "web-push")!;
     await installFixture(path.join(root, "node_modules/@test/consumer/node_modules/braces"), braces);
     await installFixture(path.join(root, "apps/mobile/node_modules/node-forge"), forge);
     await installFixture(path.join(root, "packages/shared/node_modules/braces"), braces);
-    expect(await applyDependencySecurityPatches({ root })).toEqual({ packages: 5, patchedFiles: 15 });
-    expect(await applyDependencySecurityPatches({ root, checkOnly: true })).toEqual({ packages: 5, patchedFiles: 0 });
-    expect(await applyDependencySecurityPatches({ root })).toEqual({ packages: 5, patchedFiles: 0 });
+    await installFixture(path.join(root, "node_modules/@test/consumer/node_modules/web-push"), webPush);
+    expect(await applyDependencySecurityPatches({ root })).toEqual({ packages: 7, patchedFiles: 17 });
+    expect(await applyDependencySecurityPatches({ root, checkOnly: true })).toEqual({ packages: 7, patchedFiles: 0 });
+    expect(await applyDependencySecurityPatches({ root })).toEqual({ packages: 7, patchedFiles: 0 });
   });
 
   it("blocks a release when an installed copy is unpatched", async () => {
@@ -63,34 +65,34 @@ describe("dependency security installation boundary", () => {
     await expect(applyDependencySecurityPatches({ root, checkOnly: true })).rejects.toThrow(/Security guard missing/);
   });
 
-  it("requires review when the dependency version changes", async () => {
+  it.each([{ name: "node-forge", version: "1.4.2" }, { name: "web-push", version: "4.0.0" }])("requires review when $name changes to $version", async ({ name, version }) => {
     const root = await fixture();
-    await writeFile(path.join(root, "node_modules/node-forge/package.json"), JSON.stringify({ name: "node-forge", version: "1.4.2" }));
-    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(/Review the node-forge security backport for version 1.4.2/);
+    await writeFile(path.join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(`Review the ${name} security backport for version ${version}`);
     const bracesFile = manifest.packages[0].files[0];
     expect(hash(await readFile(path.join(root, "node_modules/braces", bracesFile.path), "utf8"))).toBe(bracesFile.originalSha256);
   });
 
-  it("rejects unknown source before changing any validated copy", async () => {
+  it.each(["node-forge/lib/rsa.js", "web-push/src/web-push-lib.js"])("rejects unknown source before changing any validated copy: %s", async target => {
     const root = await fixture();
-    await writeFile(path.join(root, "node_modules/node-forge/lib/rsa.js"), "unexpected source");
-    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(/source changed: node-forge\/lib\/rsa.js/);
+    await writeFile(path.join(root, "node_modules", target), "unexpected source");
+    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(`source changed: ${target}`);
     for (const file of manifest.packages[0].files) {
       expect(hash(await readFile(path.join(root, "node_modules/braces", file.path), "utf8"))).toBe(file.originalSha256);
     }
   });
 
-  it("detects tampering after a successful patch", async () => {
+  it.each(["braces/lib/parse.js", "web-push/src/web-push-lib.js"])("detects tampering after a successful patch: %s", async target => {
     const root = await fixture();
     await applyDependencySecurityPatches({ root });
-    const sourcePath = path.join(root, "node_modules/braces/lib/parse.js");
+    const sourcePath = path.join(root, "node_modules", target);
     await writeFile(sourcePath, `${await readFile(sourcePath, "utf8")}\n// unexpected drift\n`);
-    await expect(applyDependencySecurityPatches({ root, checkOnly: true })).rejects.toThrow(/source changed: braces\/lib\/parse.js/);
+    await expect(applyDependencySecurityPatches({ root, checkOnly: true })).rejects.toThrow(`source changed: ${target}`);
   });
 
-  it("blocks installation if a required guarded dependency is missing", async () => {
+  it.each(["node-forge", "web-push"])("blocks installation if required guarded dependency %s is missing", async name => {
     const root = await fixture();
-    await rm(path.join(root, "node_modules/node-forge"), { recursive: true });
-    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(/Missing guarded dependency: node-forge/);
+    await rm(path.join(root, "node_modules", name), { recursive: true });
+    await expect(applyDependencySecurityPatches({ root })).rejects.toThrow(`Missing guarded dependency: ${name}`);
   });
 });

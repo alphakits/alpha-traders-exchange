@@ -125,6 +125,40 @@
       "upstreamCommit": "936b24d939dc7261ee37982576f9cf2b410084ee",
       "license": "(BSD-3-Clause OR GPL-2.0)",
       "notes": "Upstream canonical DER verification supersedes the local nested-element and NULL-content backport. Version 1.4.3 also fixes GHSA-w4xr-hqv8-ch44, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, and GHSA-6889-vf6x-f3g5. The published package and upstream commit retain the reviewed RSA source hash and malformed-signature regression tests."
+    },
+    {
+      "name": "web-push",
+      "version": "3.6.7",
+      "compatibility": "DEP0169",
+      "source": "https://github.com/web-push-libs/web-push/commit/810773f275557c2f2176488d6033ed66f9328cec",
+      "files": [
+        {
+          "path": "src/web-push-lib.js",
+          "originalSha256": "4a724b5452b0c51143808cdfd4e58efd3876fc5728af152635b8fcb340bbbff3",
+          "edits": [
+            {
+              "before": "'use strict';\n\nconst url = require('url');\n",
+              "after": "'use strict';\n\n"
+            },
+            {
+              "before": "const parsedUrl = url.parse(subscription.endpoint);",
+              "after": "const parsedUrl = new URL(subscription.endpoint);"
+            },
+            {
+              "before": "const urlParts = url.parse(requestDetails.endpoint);",
+              "after": "const urlParts = new URL(requestDetails.endpoint);"
+            },
+            {
+              "before": "httpsOptions.path = urlParts.path;",
+              "after": "httpsOptions.path = urlParts.pathname + urlParts.search;"
+            }
+          ],
+          "patchedSha256": "8d84d1ce755b7acc4d317c9daae319e84cf753158a834462117a5973b3312de5"
+        }
+      ],
+      "upstreamCommit": "810773f275557c2f2176488d6033ed66f9328cec",
+      "license": "MPL-2.0",
+      "notes": "Exact upstream URL-only compatibility backport: use WHATWG URL for the VAPID audience and HTTPS destination, retaining pathname plus search. The patched file is byte-identical to this upstream commit. Preserve the package license notice in patches/licenses/web-push-LICENSE. This is not a new advisory exemption. Retire this guard when a reviewed upgrade adopts the upstream fix; web-push 4 changes to ESM named exports."
     }
   ]
 }

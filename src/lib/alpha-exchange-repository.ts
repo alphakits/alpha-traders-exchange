@@ -690,6 +690,32 @@ const ADMIN_DASHBOARD_TABLE_LIMITS: Partial<Record<SnapshotTableName, number>> =
   marketplace_enforcement_audit_log: 250,
 };
 
+/**
+ * The visible audit feed is recent, but these rows also supply lifetime seller
+ * facts. Retain every relevant historical input, including all recognition
+ * candidates so duplicate/conflicting proofs still fail closed. This query
+ * changes only the broad dashboard read; canonical snapshot reads are intact.
+ */
+function buildAdminDashboardSnapshotSql(tableNames: readonly SnapshotTableName[]) {
+  const sql = buildAggregatedSnapshotSql(tableNames.filter(name => name !== "audit_logs"), ADMIN_DASHBOARD_TABLE_LIMITS);
+  if (!tableNames.includes("audit_logs")) return sql;
+  return `${sql},
+    coalesce((
+      select json_agg(audit.payload order by audit.sort_index asc)
+      from alpha_exchange.audit_logs audit
+      where audit.id in (
+        select id from alpha_exchange.audit_logs
+        order by sort_index asc
+        limit ${ADMIN_DASHBOARD_TABLE_LIMITS.audit_logs}
+      )
+      or audit.payload->>'action' in (
+        'seller_approved', 'listing_edited', 'listing_closed', 'listing_cancelled',
+        'listing_removed', 'listing_paused', 'listing_resumed', 'listing_renewed'
+      )
+      or audit.payload #>> '{newValue,kind}' = 'owner_offline_trade_recognition_v1'
+    ), '[]'::json) as "audit_logs"`;
+}
+
 // This view needs the same listing/reputation inputs as canonical reads, but
 // never authenticates sessions, mutates records, or displays trade messages.
 const OWNER_PENDING_LISTINGS_TABLES = [
@@ -3979,7 +4005,7 @@ export class AlphaExchangeRepository {
           groupIndex = index;
           const group = ADMIN_DASHBOARD_SNAPSHOT_TABLE_GROUPS[index];
           const result = await client.query<AggregatedSnapshotRow>(
-            buildAggregatedSnapshotSql(group, ADMIN_DASHBOARD_TABLE_LIMITS),
+            buildAdminDashboardSnapshotSql(group),
           );
           const row = result.rows[0];
           if (row) Object.assign(aggregateRow, row);
