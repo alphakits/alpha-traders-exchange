@@ -94,6 +94,7 @@
 .december .copy { flex: 1; padding-block: .125rem; }
 .heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   column-gap: .75rem;
   min-height: 1.0625rem;
