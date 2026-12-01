@@ -5,6 +5,7 @@ import type { WhatsAppNotificationEvent } from "@/types/alpha-exchange";
 import { getTwilioWhatsAppConfigurationStatus, sendTwilioWhatsAppTemplate } from "@/lib/twilio-whatsapp";
 import {
   CURRENCY_TRADE_WHATSAPP_TEMPLATES,
+  WHATSAPP_AUTHENTICATION_TEMPLATE_NAME,
   currencyTradeWhatsAppFailure,
   isCurrencyTradeWhatsAppEvent,
   isCurrencyTradeWhatsAppTemplate,
@@ -15,8 +16,8 @@ const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_DELAY_MS = 250;
 
-/** Must match the Meta-approved AUTHENTICATION template in WhatsApp Manager. */
-export const WHATSAPP_AUTHENTICATION_TEMPLATE_NAME = "alpha_phone_verification";
+// Preserve the existing public export without coupling the Twilio helper to this module.
+export { WHATSAPP_AUTHENTICATION_TEMPLATE_NAME };
 
 const configurationKeys = [
   "META_WHATSAPP_WABA_ID",
@@ -537,6 +538,8 @@ async function sendWhatsAppPayload(input: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(input.payload),
+        // Never forward a recipient, OTP or authorization header to a redirect target.
+        redirect: "error",
         signal: controller.signal,
       },
     );
