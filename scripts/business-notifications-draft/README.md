@@ -4,6 +4,8 @@
 
 **Company identity:** Alpha Traders · `alphatraders@alphatraders.co.il`.
 
+The unsent [Meta eligibility review packet](./META_REVIEW_DRAFT.md) describes the actual USDT activity, exact proposed messages, private evidence still required and the official account-preserving route. It does not record a Meta approval or rejection.
+
 The email address is the intended business identity in this draft. This work does not authenticate Google Workspace, migrate the mailbox, change the existing email sender, or prove delivery from that mailbox.
 
 ## Source and isolation

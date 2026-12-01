@@ -38,6 +38,8 @@ The consent channel is unavailable while this restriction applies. The settings 
 
 The official WhatsApp policy prohibits facilitating real or virtual currency exchange. Applying that restriction to Alpha Traders' USDT offer/payment/trade notifications is the basis for this block. Generic text or a template approval does not establish an exception. [Official policy](https://whatsappbusiness.com/policy/).
 
+This is the draft's technical restriction and policy interpretation, not an observed Meta account suspension or account-specific eligibility decision. Meta also publishes financial-service account/security examples. The unsent [Meta eligibility review packet](./META_REVIEW_DRAFT.md) therefore asks about the actual USDT use case and any separately permitted account/security scope. Business documents support identity review; no use-case approval has been established by this work.
+
 ### Non-Twilio SMS OTP draft integration
 
 The provider selector now supports a gated `vonage` path using the application's already-persisted six-digit challenge. All of these must be satisfied: explicit master enablement, explicit provider selection, explicit Vonage send enablement, valid credentials, separate sender/use-case evidence references and an Israeli mobile destination. No values were configured by this work.
@@ -74,6 +76,7 @@ The original rehearsal remains isolated: 62 Node tests and 36 DOM scenario/langu
 - Browser push remains bounded at-least-once delivery. A provider can accept an alert before the server persists its receipt; recovery can retry up to three attempts after the two-minute lease delay. A visible notification tag reduces duplicate alerts but is not an exactly-once guarantee.
 - Send-time checks validate notification, account, session and subscription. They do not reconstruct the current trade/proposal. A delayed older unread row can produce a generic Trade update after the proposal changes. Canonical inbox loading repairs the action state; the push is a prompt to open current details.
 - Offline clients holding older snapshots may show the old action classification until their next canonical refresh.
+- The existing WhatsApp utility payload selects a template and language but does not pass a per-trade URL. Local preview text is not proof of the remote template's body or buttons. Any permitted WhatsApp scope needs account-template inspection and separately tested navigation, including the seller completion/commission destination described in the review packet.
 - Notification permission, OS restrictions, expired subscriptions, offline phones and carrier failures affect external delivery. Actual delivery and opening the correct trade on a physical phone remain unverified here.
 - A browser runtime was unavailable locally. Its download was denied by the environment, and a cloud file-preview attempt was rejected. No workaround was used. No screenshots, browser layout pass or end-to-end phone pass is claimed.
 
@@ -85,7 +88,7 @@ The original rehearsal remains isolated: 62 Node tests and 36 DOM scenario/langu
 | --- | --- | --- |
 | Application logic and regression tests | Draft implementation tested | Review final diff and validation result |
 | Browser alerts | Preferred route without an added SMS/WhatsApp message charge | Isolated staging/browser test, approved recipient device, consent, real delivery, correct trade link, logout/read/revocation checks |
-| WhatsApp trade alerts | Policy blocked | A permitted use case would require a separately reviewed design; neutral wording is insufficient |
+| WhatsApp trade alerts | Blocked by this draft's policy guard; no account-specific Meta decision observed | Submit the exact use case for official eligibility clarification after owner review; any permitted scope needs a separately reviewed design and real delivery tests |
 | SMS OTP | Gated draft; no real messages | Provider business/sender approval, actual price, explicit budget approval, credentials and an authorized delivery/verification test |
 | Workspace email | Project identity confirmed | Sender authentication/delivery test only if email work is separately required |
 | Release | Not approved | Owner approval after concrete staging evidence and a current-release comparison |
