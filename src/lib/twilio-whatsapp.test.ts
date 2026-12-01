@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
+import { sendTwilioWhatsAppTemplate } from "@/lib/twilio-whatsapp";
 import { getWhatsAppAuthenticationReadiness, getWhatsAppCloudReadiness, sendWhatsAppAuthenticationCode, sendWhatsAppTemplate, WHATSAPP_EVENT_TEMPLATES } from "@/lib/whatsapp-platform";
 
 const account = `AC${"a".repeat(32)}`;
@@ -59,14 +60,36 @@ describe("Twilio WhatsApp templates", () => {
     expect(await sendWhatsAppAuthenticationCode({ to: "+15551234567", code: "482901" })).toMatchObject({ ok: false, reason: "not_ready", retryable: false });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("sends utility alerts using fixed templates without private trade content", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ sid: message, status: "queued" }, { status: 201 }));
+  it.each(Object.entries(WHATSAPP_EVENT_TEMPLATES))(
+    "blocks currency-trade event %s through both the wrapper and direct Twilio helper", async (event, definition) => {
+      const fetchMock = vi.fn().mockResolvedValue(Response.json({ sid: message, status: "queued" }, { status: 201 }));
+      vi.stubGlobal("fetch", fetchMock);
+      expect(getWhatsAppCloudReadiness()).toMatchObject({
+        configured: true, readyToSend: false, state: "blocked_by_policy",
+        missingRequirements: ["currency_trade_policy"],
+      });
+      expect(await sendWhatsAppTemplate({
+        to: "+972501234567", event: event as keyof typeof WHATSAPP_EVENT_TEMPLATES, locale: "en",
+      })).toMatchObject({ ok: false, retryable: false, reason: "currency_trade_policy_block" });
+      expect(await sendTwilioWhatsAppTemplate({
+        to: "+972501234567", templateName: definition.name, locale: "en",
+      })).toMatchObject({ ok: false, retryable: false, reason: "currency_trade_policy_block" });
+      // Adding an OTP-shaped argument cannot reclassify a trade template.
+      expect(await sendTwilioWhatsAppTemplate({
+        to: "+972501234567", templateName: definition.name, locale: "ar", code: "482901",
+      })).toMatchObject({ ok: false, retryable: false, reason: "currency_trade_policy_block" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+  it("rejects non-string template names before object-key coercion can bypass the guard", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    await sendWhatsAppTemplate({ to: "+972501234567", event: "new_request", locale: "en" });
-    const payload = new URLSearchParams(String(fetchMock.mock.calls[0][1].body));
-    expect(payload.get("ContentSid")).toBe(enSid);
-    expect(payload.has("Body")).toBe(false);
-    expect(payload.has("ContentVariables")).toBe(false);
+    for (const templateName of [["alpha_new_request"], { toString: () => "alpha_new_request" }]) {
+      expect(await sendTwilioWhatsAppTemplate({
+        to: "+972501234567", templateName: templateName as unknown as string,
+      })).toMatchObject({ ok: false, retryable: false, reason: "invalid_event" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
   it("does not report a failed or incomplete provider response as successful delivery", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ sid: message, status: "failed" }, { status: 201 })));

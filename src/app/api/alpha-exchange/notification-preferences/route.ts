@@ -57,7 +57,9 @@ function traditionalPayload(user: { notificationPreferences?: Partial<Notificati
 async function whatsappPayload(userId: string, locale?: string) {
   const channel = await getWhatsAppChannelStatus(userId);
   const active = channel.currentConsent && channel.active;
-  const status = channel.available
+  const status = channel.providerState === "blocked_by_policy"
+    ? "blocked_by_policy" as const
+    : channel.available
     ? "ready" as const
     : channel.reason === "storage_unavailable"
       ? "storage_unavailable" as const

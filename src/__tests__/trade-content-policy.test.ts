@@ -1,13 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest, UserRole } from "@/types/alpha-exchange";
 
 vi.mock("@/lib/postgres-runtime", () => ({
   getRuntimePostgresPool: () => null,
 }));
 
-vi.mock("@/lib/realtime", () => ({
-  publishRealtimeEvent: vi.fn(),
-}));
 
 import {
   activateBuyerOnboardingWithoutPhone,
@@ -26,7 +23,10 @@ import {
   uploadTradeEvidence,
 } from "@/lib/alpha-exchange-store";
 import { DIRECT_CONTACT_CONTENT_ERROR } from "@/lib/privacy-redaction";
-import { publishRealtimeEvent } from "@/lib/realtime";
+import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
+
+const publishRealtimeEvent = vi.fn<(event: RealtimeEvent) => void>();
+let stopRealtimeObservation: (() => void) | undefined;
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 
 const BUYER_ID = "buyer-content-policy";
@@ -160,10 +160,17 @@ function publishedDisputeNotices() {
 describe("Trade content policy", () => {
   beforeEach(() => {
     vi.mocked(publishRealtimeEvent).mockClear();
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = subscribeRealtimeEvents(publishRealtimeEvent);
     globalThis.__alphaExchangeMemorySnapshot = seedDb() as never;
     globalThis.__alphaExchangeMemoryEvidenceContent = undefined as never;
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
     reloadStoreFromSnapshot();
+  });
+
+  afterEach(() => {
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = undefined;
   });
 
   it("saves buyer and seller feedback without full-snapshot reads or unrelated maintenance", async () => {

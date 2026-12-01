@@ -27,6 +27,7 @@ import {
 } from "../lib/whatsapp-platform";
 
 const ENVIRONMENT_KEYS = [
+  "ALPHA_EXCHANGE_WHATSAPP_PROVIDER",
   "ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED",
   "ALPHA_EXCHANGE_WHATSAPP_AUTH_SEND_ENABLED",
   "ALPHA_EXCHANGE_WHATSAPP_AUTH_TEMPLATE_APPROVED",
@@ -46,6 +47,7 @@ const originalEnvironment = Object.fromEntries(
 
 function setReadyEnvironment(overrides: Partial<NodeJS.ProcessEnv> = {}) {
   Object.assign(process.env, {
+    ALPHA_EXCHANGE_WHATSAPP_PROVIDER: "meta",
     ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED: "true",
     ALPHA_EXCHANGE_WHATSAPP_AUTH_SEND_ENABLED: "true",
     ALPHA_EXCHANGE_WHATSAPP_AUTH_TEMPLATE_APPROVED: "true",
@@ -83,7 +85,7 @@ afterEach(() => {
 });
 
 describe("Meta WhatsApp Cloud readiness", () => {
-  it("requires explicit sending and policy gates plus every credential", () => {
+  it("reports the currency-trade restriction even with every credential and approval flag", () => {
     setReadyEnvironment();
     expect(getWhatsAppCloudReadiness()).toEqual(expect.objectContaining({
       configured: true,
@@ -92,18 +94,18 @@ describe("Meta WhatsApp Cloud readiness", () => {
       sendEnabled: true,
       policyApproved: true,
       approvalReferenceRecorded: true,
-      readyToSend: true,
-      state: "ready",
-      missingRequirements: [],
+      readyToSend: false,
+      state: "blocked_by_policy",
+      missingRequirements: ["currency_trade_policy"],
     }));
-    expect(isWhatsAppSendingEnabled()).toBe(true);
+    expect(isWhatsAppSendingEnabled()).toBe(false);
 
     process.env.ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED = "false";
     expect(getWhatsAppCloudReadiness()).toEqual(expect.objectContaining({
       configured: true,
       policyApproved: false,
       readyToSend: false,
-      state: "awaiting_policy_approval",
+      state: "blocked_by_policy",
       missingRequirements: expect.arrayContaining(["policy_approved"]),
     }));
   });
@@ -150,11 +152,9 @@ describe("Meta WhatsApp Cloud readiness", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await sendWhatsAppTemplateWithRetry({
+    const result = await sendWhatsAppAuthenticationCodeWithRetry({
       to: "+15551234567",
-      event: "new_request",
-      maxAttempts: 3,
-      retryDelayMs: 0,
+      code: "482901",
     });
 
     expect(result).toEqual(expect.objectContaining({
@@ -168,7 +168,7 @@ describe("Meta WhatsApp Cloud readiness", () => {
 });
 
 describe("Meta WhatsApp fixed notification templates", () => {
-  it("uses only fixed, neutral templates without transaction details", () => {
+  it("builds offline fixed-template previews without transaction details", () => {
     const sensitiveTerms = /\b(?:usdt|crypto(?:currency)?|amount|wallet|bank|payment|buyer|seller|buy|sell)\b/i;
     const events = Object.keys(WHATSAPP_EVENT_TEMPLATES) as WhatsAppEventType[];
 
@@ -281,13 +281,44 @@ describe("Meta WhatsApp authentication template", () => {
   });
 });
 
-describe("Meta WhatsApp delivery", () => {
-  it("sends a fixed template to the configured Graph API endpoint", async () => {
+describe("Meta WhatsApp currency-trade delivery restriction", () => {
+  it.each(Object.keys(WHATSAPP_EVENT_TEMPLATES) as WhatsAppEventType[])(
+    "blocks %s before the Meta transport even when every approval flag is enabled",
+    async event => {
+      setReadyEnvironment();
+      const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ messages: [{ id: "wamid.must-not-send" }] }, 200));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await sendWhatsAppTemplateWithRetry({
+        to: "+15551234567", event, locale: "ar", maxAttempts: 3, retryDelayMs: 0,
+      });
+
+      expect(result).toMatchObject({
+        ok: false, reason: "currency_trade_policy_block", retryable: false, attempts: 1,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toMatch(/15551234567|private-access-token|meta-case-reference/);
+    },
+  );
+
+  it("keeps the direct, non-retrying trade sender blocked as well", async () => {
+    setReadyEnvironment();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await sendWhatsAppTemplate({ to: "+15551234567", event: "trade_update" })).toMatchObject({
+      ok: false, reason: "currency_trade_policy_block", retryable: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Meta WhatsApp authentication transport remains separately gated", () => {
+  it("sends an authentication payload to the configured Graph API endpoint", async () => {
     setReadyEnvironment();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ messages: [{ id: "wamid.abc123" }] }, 200));
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await sendWhatsAppTemplate({ to: "+15551234567", event: "trade_room_message" });
+    const result = await sendWhatsAppAuthenticationCode({ to: "+15551234567", code: "482901" });
 
     expect(result).toEqual({ ok: true, messageId: "wamid.abc123", status: "accepted" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -298,90 +329,57 @@ describe("Meta WhatsApp delivery", () => {
       Authorization: "Bearer private-access-token",
       "Content-Type": "application/json",
     }));
-    expect(JSON.parse(String(init.body))).toEqual(buildWhatsAppTemplatePayload({
-      to: "+15551234567",
-      event: "trade_room_message",
+    expect(JSON.parse(String(init.body))).toEqual(buildWhatsAppAuthenticationTemplatePayload({
+      to: "+15551234567", code: "482901",
     }));
   });
 
-  it("retries HTTP 429 and every 5xx class response", async () => {
+  it.each([
+    [429, 4], [503, 2], [599, 2], [400, 130429],
+  ])("reports transient HTTP %s / code %s without automatically resending a code", async (status, code) => {
     setReadyEnvironment();
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ error: { code: 4 } }, 429))
-      .mockResolvedValueOnce(jsonResponse({ error: { code: 2 } }, 599))
-      .mockResolvedValueOnce(jsonResponse({ messages: [{ id: "wamid.retried" }] }, 200));
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, status));
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await sendWhatsAppTemplateWithRetry({
-      to: "+15551234567",
-      event: "trade_update",
-      maxAttempts: 3,
-      retryDelayMs: 0,
+    const result = await sendWhatsAppAuthenticationCodeWithRetry({
+      to: "+15551234567", code: "482901",
     });
 
-    expect(result).toEqual(expect.objectContaining({ ok: true, messageId: "wamid.retried", attempts: 3 }));
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ ok: false, retryable: true, reason: "provider_rejected", httpStatus: status, attempts: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not retry a permanent provider rejection", async () => {
+  it("does not retry a permanent provider rejection or expose its private detail", async () => {
     setReadyEnvironment();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       error: { code: 131026, error_subcode: 2494010, message: "private provider detail" },
     }, 400));
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await sendWhatsAppTemplateWithRetry({
-      to: "+15551234567",
-      event: "request_accepted",
-      maxAttempts: 3,
-      retryDelayMs: 0,
+    const result = await sendWhatsAppAuthenticationCodeWithRetry({
+      to: "+15551234567", code: "482901",
     });
 
     expect(result).toEqual(expect.objectContaining({
-      ok: false,
-      retryable: false,
-      reason: "provider_rejected",
-      httpStatus: 400,
-      providerCode: "131026",
-      providerSubcode: "2494010",
-      attempts: 1,
+      ok: false, retryable: false, reason: "provider_rejected", httpStatus: 400,
+      providerCode: "131026", providerSubcode: "2494010", attempts: 1,
     }));
     expect(JSON.stringify(result)).not.toContain("private provider detail");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("retries Meta rate-limit errors returned inside HTTP 400 responses", async () => {
-    setReadyEnvironment();
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ error: { code: 130429 } }, 400))
-      .mockResolvedValueOnce(jsonResponse({ messages: [{ id: "wamid.after-rate-limit" }] }, 200));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const result = await sendWhatsAppTemplateWithRetry({
-      to: "+15551234567",
-      event: "trade_update",
-      maxAttempts: 2,
-      retryDelayMs: 0,
-    });
-
-    expect(result).toEqual(expect.objectContaining({ ok: true, attempts: 2 }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("aborts a provider request at the configured timeout", async () => {
+  it("aborts a provider request at the configured timeout without resending", async () => {
     setReadyEnvironment();
     const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
     }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await sendWhatsAppTemplate({
-      to: "+15551234567",
-      event: "trade_completed",
-      timeoutMs: 25,
+    const result = await sendWhatsAppAuthenticationCodeWithRetry({
+      to: "+15551234567", code: "482901", timeoutMs: 25,
     });
 
-    expect(result).toEqual(expect.objectContaining({ ok: false, retryable: true, reason: "timeout" }));
+    expect(result).toEqual(expect.objectContaining({ ok: false, retryable: true, reason: "timeout", attempts: 1 }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

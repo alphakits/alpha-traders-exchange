@@ -1,9 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/postgres-runtime", () => ({
   getRuntimePostgresPool: () => null,
 }));
-vi.mock("@/lib/realtime", () => ({ publishRealtimeEvent: vi.fn() }));
 
 import {
   MARKETPLACE_SMOKE_TEST_MARKER,
@@ -15,7 +14,10 @@ import {
   purgeMarketplaceSmokeTestByAdmin,
 } from "@/lib/alpha-exchange-store";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
-import { publishRealtimeEvent } from "@/lib/realtime";
+import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
+
+const publishRealtimeEvent = vi.fn<(event: RealtimeEvent) => void>();
+let stopRealtimeObservation: (() => void) | undefined;
 import type { AlphaExchangeDb, AlphaExchangeUser, MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
 
 const CREATED_AT = "2026-09-04T14:45:00.000Z";
@@ -146,10 +148,17 @@ describe("marketplace smoke-test purge", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = subscribeRealtimeEvents(publishRealtimeEvent);
     globalThis.__alphaExchangeMemorySnapshot = undefined as never;
     globalThis.__alphaExchangeMemoryEvidenceContent = undefined as never;
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
     invalidateAlphaExchangeStoreCache();
+  });
+
+  afterEach(() => {
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = undefined;
   });
 
   it("preserves unrelated records containing the shared smoke marker or a longer identifier", () => {

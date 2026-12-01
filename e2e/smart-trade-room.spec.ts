@@ -348,10 +348,19 @@ test.describe("smart experience workflows", () => {
         writeText: async (value: string) => { Reflect.set(window, "__smartFixtureCopied", value); },
       } });
     });
-    const events: Record<string, unknown>[] = [];
-    page.on("request", request => {
-      if (request.url().endsWith("/api/analytics/trade-room") && request.method() === "POST") events.push(request.postDataJSON());
-    });
+    // Observe actual server-received bytes, including native WebKit beacons
+    // whose protocol-level request.postDataJSON() is null despite valid delivery.
+    const resetAnalytics = await page.request.post("/__usdt-offline-analytics", { headers });
+    expect(resetAnalytics.ok()).toBeTruthy();
+    expect(await resetAnalytics.json()).toMatchObject({ kind: "alpha-usdt-offline-analytics-v1", enabled: true });
+    const receivedAnalytics = async () => {
+      const response = await page.request.get("/__usdt-offline-analytics", { headers });
+      expect(response.ok()).toBeTruthy();
+      const capture = await response.json();
+      expect(capture).toMatchObject({ kind: "alpha-usdt-offline-analytics-v1", enabled: true, dropped: 0, problems: 0 });
+      return capture.records as Array<{ body: string; bodyBytes: number; capturedBytes: number; truncated: boolean;
+        ended: boolean; aborted: boolean; finished: boolean; status: number | null }>;
+    };
     await seed(page, "Bank Transfer", "accepted", "buyer");
     await page.goto(roomUrl("he"));
     await clickConfirmedTradeAction(page, page.getByTestId("trade-primary-action").getByRole("button").first(), [/נועלת/]);
@@ -383,11 +392,29 @@ test.describe("smart experience workflows", () => {
     await expect(page.locator("#completed-trade-history")).toContainText("סך התשלום ל־Alpha");
     const receipt = await page.request.get(`/api/alpha-exchange/purchase-requests/${tradeId}/receipt?format=html&locale=he`);
     expect(await receipt.text()).toContain('lang="he" dir="rtl"');
-    await expect.poll(() => events.some(event => event.event === "trade_completed")).toBe(true);
+    await expect.poll(async () => (await receivedAnalytics()).some(record => record.ended && record.finished
+      && JSON.parse(record.body)?.event === "trade_completed")).toBe(true);
+    const received = await receivedAnalytics();
+    const events: Record<string, unknown>[] = received.map(record => {
+      expect(record).toMatchObject({ truncated: false, ended: true, aborted: false, finished: true, status: 200 });
+      expect(record.bodyBytes).toBeGreaterThan(0);
+      expect(record.capturedBytes).toBe(record.bodyBytes);
+      expect(Buffer.byteLength(record.body)).toBe(record.bodyBytes);
+      expect(record.body).not.toMatch(/smart-room-fixture|00012345|999\.90|synthetic-receipt|TQn9Y2/);
+      const event = JSON.parse(record.body);
+      expect(event).toEqual({ version: 1, event: expect.any(String),
+        role: expect.stringMatching(/^(buyer|seller|observer)$/), status: expect.any(String),
+        method: "bank", locale: "he", viewport: "compact", elapsed: expect.any(String),
+        ...(Object.hasOwn(event, "action") ? { action: expect.any(String) } : {}) });
+      return event;
+    });
+    expect(events.some(event => event.event === "trade_completed")).toBe(true);
     expect(events.some(event => event.event === "payment_confirmation_attempted")).toBe(true);
     expect(events.some(event => event.event === "seller_confirmation_attempted")).toBe(true);
+    expect(events.some(event => event.event === "trade_abandoned" && event.action === "departure")).toBe(true);
     expect(JSON.stringify(events)).not.toMatch(/smart-room-fixture|00012345|999\.90|synthetic-receipt|TQn9Y2/);
     if (evidenceDir) await writeFile(path.join(evidenceDir, "after-he-bank-analytics.json"), JSON.stringify(events, null, 2));
+    expect((await page.request.delete("/__usdt-offline-analytics", { headers })).ok()).toBeTruthy();
   });
 
   test("Cardless ATM: validation, protected code, actual-cash attestation and sequential completion", async ({ page }) => {

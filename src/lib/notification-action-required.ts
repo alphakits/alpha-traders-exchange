@@ -17,6 +17,9 @@ const OWNER_ACTION_CATEGORIES = new Set<AlphaExchangeNotification["category"]>([
  */
 export function isNotificationActionRequired(notification: AlphaExchangeNotification) {
   if (notification.state === "archived") return false;
+  // Conversation copy can contain words such as "action required". A chat
+  // message is still separate from the trade's current lifecycle action.
+  if (isTradeRoomConversationNotification(notification)) return false;
   // A read follow-up is acknowledged. The underlying record stays actionable
   // in the owner's dashboard without nagging again in notification queues.
   if (notification.reason?.startsWith("owner_follow_up_v1:")
@@ -24,8 +27,14 @@ export function isNotificationActionRequired(notification: AlphaExchangeNotifica
 
   const snapshot = notification.tradeSnapshot;
   if (notification.category === "trade" && snapshot
-    && !isTradeRoomConversationNotification(notification)
     && (notification.userId === snapshot.buyerId || notification.userId === snapshot.sellerId)) {
+    // A counteroffer/amount correction leaves the trade in pending/accepted,
+    // but hands the next action to the buyer until the proposal is resolved.
+    // Use canonical proposal state rather than trying to infer it from copy.
+    if (snapshot.termsProposalPending === true
+      && (snapshot.currentStage === "pending" || snapshot.currentStage === "accepted")) {
+      return notification.userId === snapshot.buyerId;
+    }
     const action = getTradeRoomSnapshotAction(snapshot, notification.userId);
     if (action) return action !== "open-trade";
   }

@@ -161,6 +161,13 @@ export function browserPushPayload(notice: AlphaExchangeNotification, locale: "e
 type Candidate = { payload: AlphaExchangeNotification; preferences: Partial<NotificationPreferences>; endpoint_hash: string; session_token_hash: string; subscription: webpush.PushSubscription; locale: "ar" | "en" };
 type BrowserPushScope = { userId: string; notificationId: string };
 const BROWSER_PUSH_REVISION_SQL = "coalesce(nullif(btrim(n.payload->>'updatedAt'), ''), n.payload->>'createdAt')";
+// Match the canonical acknowledgement path: either stored read marker suppresses
+// delivery, including a read/archive/delete committed while the row is claimed.
+const BROWSER_PUSH_UNREAD_SQL = `not n.is_read
+  and n.payload->>'isRead' is distinct from 'true'
+  and n.payload->>'state' is distinct from 'read'
+  and n.payload->>'state' is distinct from 'archived'
+  and nullif(btrim(n.payload->>'deletedAt'), '') is null`;
 export const browserDeliveryKey = (notice: AlphaExchangeNotification) => `${notice.id}:${notice.updatedAt?.trim() || notice.createdAt}`;
 let running: Promise<{ sent: number }> | null = null;
 
@@ -197,7 +204,7 @@ async function drain(scope?: BrowserPushScope) {
     where p.active and u.payload->>'disabled' is distinct from 'true'
       and u.payload->'notificationPreferences'->>'browserPush'='true'
       and u.payload->'notificationPreferences'->>'inApp' is distinct from 'false'
-      and not n.is_read and n.payload->>'state' is distinct from 'archived'
+      and ${BROWSER_PUSH_UNREAD_SQL}
       ${scope ? "and n.user_id=$2 and n.id=$3" : ""}
       ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 2) : ""}
       and ${BROWSER_PUSH_REVISION_SQL} >= greatest($1, to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
@@ -230,10 +237,10 @@ async function drain(scope?: BrowserPushScope) {
         join alpha_exchange.sessions s on s.token_hash=p.session_token_hash and s.user_id=p.user_id and s.expires_at>now()
         join alpha_exchange.users u on u.id=p.user_id
         join alpha_exchange.notifications n on n.user_id=p.user_id
-        where p.endpoint_hash=$1 and p.active and n.id=$2 and not n.is_read
+        where p.endpoint_hash=$1 and p.active and n.id=$2 and ${BROWSER_PUSH_UNREAD_SQL}
           ${scope ? "and n.user_id=$3" : ""}
           ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 3) : ""}
-          and n.payload->>'state' is distinct from 'archived' and u.payload->>'disabled' is distinct from 'true'
+          and u.payload->>'disabled' is distinct from 'true'
           and ${BROWSER_PUSH_REVISION_SQL} >= greatest(
             to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`, [row.endpoint_hash, notice.id,

@@ -434,3 +434,24 @@ describe("Account settings notification channels", () => {
     expect(screen.queryByText(locale === "ar" ? "تفعيل إشعارات المتصفح" : "Enable browser push")).toBeNull();
   });
 });
+
+
+it.each(["en", "ar"] as const)("explains unavailable WhatsApp trade alerts in %s without offering activation", async locale => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    if (String(input).includes("/api/alpha-exchange/notification-preferences")) return Response.json({
+      preferences: { inApp: true, email: false, sms: false },
+      phone: { verified: true, masked: "+97•••67" },
+      whatsapp: {
+        tradeUpdates: false, chatMessages: false, consented: false,
+        available: false, sendingEnabled: false, consentVersion: "2026-09-12.v1", status: "blocked_by_policy",
+      },
+    });
+    if (String(input).includes("/api/discord/identity")) return Response.json({ connection: null });
+    return Response.json({ profile: { id: "alpha-user" } });
+  });
+  render(<AccountSettingsPanel locale={locale} phoneVerificationEnabled={true} initialTab="notifications" />);
+  await screen.findByText(locale === "ar"
+    ? "سياسة WhatsApp لا تسمح بتنبيهات تداول العملات. استخدم إشعارات المتصفح لمتابعة صفقاتك."
+    : "WhatsApp policy does not allow currency-trade alerts. Use browser alerts to follow your trades.");
+  expect(screen.queryByText(locale === "ar" ? "بانتظار موافقة Meta قبل التفعيل." : "Waiting for Meta approval before activation.")).toBeNull();
+});

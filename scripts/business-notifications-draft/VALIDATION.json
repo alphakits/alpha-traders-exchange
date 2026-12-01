@@ -1,0 +1,312 @@
+{
+  "status": "draft_ready_for_staging_tests_not_live",
+  "checkedAtUtc": "2026-12-01T03:26:11.580368+00:00",
+  "userTimezone": "Europe/Bucharest",
+  "nodeVersion": "v24.22.3",
+  "branch": "draft/alpha-business-notifications-20261201",
+  "includedReleaseCommit": "e37e61cede4d7d4b1fb1e383dd82b78f4d60f5cb",
+  "applicationTests": {
+    "files": 27,
+    "passed": 498,
+    "failed": 0,
+    "pending": 0,
+    "command": "node scripts/business-notifications-draft/verify-application.mjs",
+    "filesTested": [
+      {
+        "path": "src/__tests__/mobile-phone-verification-route.test.ts",
+        "passed": 16,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/price-offer-lifecycle.test.ts",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/whatsapp-notification-preferences-route.test.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/whatsapp-notifications.test.ts",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/whatsapp-platform.test.ts",
+        "passed": 29,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/whatsapp-policy-availability.test.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "path": "src/__tests__/whatsapp-readiness-route.test.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/browser-push-service-worker.test.ts",
+        "passed": 23,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/browser-push-state.test.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/browser-push.test.ts",
+        "passed": 63,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/env-validation.messaging.test.ts",
+        "passed": 32,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/mobile-notifications.test.ts",
+        "passed": 15,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/notification-action-required.test.ts",
+        "passed": 15,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/phone-verification-channels.test.ts",
+        "passed": 17,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/phone-verification-delivery.test.ts",
+        "passed": 40,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/phone-verification-store.test.ts",
+        "passed": 25,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/twilio-whatsapp.test.ts",
+        "passed": 16,
+        "status": "passed"
+      },
+      {
+        "path": "src/lib/vonage-sms.test.ts",
+        "passed": 59,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/auth/account-verification-recovery.test.tsx",
+        "passed": 24,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/auth/account-verification-resume.test.tsx",
+        "passed": 17,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/profile/account-notification-preferences-recovery.test.tsx",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/profile/account-notification-preferences-trade-focus.test.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/profile/account-notification-preferences.test.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "path": "src/components/settings/account-settings-panel.test.tsx",
+        "passed": 34,
+        "status": "passed"
+      },
+      {
+        "path": "src/app/api/alpha-exchange/phone/send-code/route.test.ts",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "path": "src/app/api/alpha-exchange/phone/verify-code/route.test.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "path": "src/app/api/alpha-exchange/admin/whatsapp/readiness/route.test.ts",
+        "passed": 2,
+        "status": "passed"
+      }
+    ]
+  },
+  "typescript": {
+    "scope": "full project tsconfig",
+    "exitCode": 0,
+    "command": "node node_modules/typescript/bin/tsc --noEmit --incremental false --pretty false"
+  },
+  "eslint": {
+    "files": 31,
+    "errors": 0,
+    "warnings": 0
+  },
+  "offlineRehearsal": {
+    "nodeTestsPassed": 62,
+    "nodeTestsFailed": 0,
+    "domChecksPassed": 36,
+    "domChecksFailed": 0,
+    "domOutboundAttempts": 0
+  },
+  "externalEvidence": {
+    "realMessagesSent": 0,
+    "providerBillingActions": 0,
+    "productionConfigWrites": 0,
+    "deploymentPerformed": false,
+    "productionDatabaseAccess": false,
+    "realDeviceDeliveryVerified": false,
+    "visualBrowserVerified": false,
+    "workspaceSendingAuthenticated": false,
+    "providerApprovalVerified": false
+  },
+  "blockers": [
+    "WhatsApp currency-trade messaging is policy-blocked.",
+    "Browser permission, physical-device delivery and current-trade links require authorized isolated staging verification.",
+    "Vonage business/sender eligibility, exact pricing, approved budget and authorized real OTP delivery are unverified.",
+    "Production deployment requires separate owner approval after staging evidence."
+  ],
+  "sourceManifest": [
+    {
+      "path": "scripts/business-notifications-draft/verify-application.mjs",
+      "sha256": "84c5ff0fc309345b72894a04928cc43c3d5f99c7e617b1a3ccd87b1ae1f18f83"
+    },
+    {
+      "path": "src/__tests__/price-offer-lifecycle.test.ts",
+      "sha256": "5f3508760c1a30cf24b15da7d232e7e5b9cbb2cdb9e0a25eeff1ba0024e29a3b"
+    },
+    {
+      "path": "src/__tests__/whatsapp-notification-preferences-route.test.ts",
+      "sha256": "7240c5dc60ce1487b9a5259192a18a47eb15b8da0d68e6ce1eed1601b03af1cf"
+    },
+    {
+      "path": "src/__tests__/whatsapp-platform.test.ts",
+      "sha256": "65f4aab43655b8142b8f845873c189bd1d33dfdd29d3525b9f62d30e1cd61d00"
+    },
+    {
+      "path": "src/__tests__/whatsapp-policy-availability.test.ts",
+      "sha256": "c0a80ef071de202cdf5d128a5c60a963134fc9c2ef003fd61026ac00599bbbfa"
+    },
+    {
+      "path": "src/app/api/alpha-exchange/notification-preferences/route.ts",
+      "sha256": "f50d9ed7c62a08bc9761c2952cc36fd4f88de13469bba9f58313c32b8b88efcb"
+    },
+    {
+      "path": "src/components/auth/account-verification-gate.tsx",
+      "sha256": "4c8dfd750053482c37e9761cecf25254a1c36c0d26b79420d3a11031c0e835fb"
+    },
+    {
+      "path": "src/components/auth/account-verification-recovery.test.tsx",
+      "sha256": "28c5a9d286725fb174403a093aa668bf0a3bab3d859e36b270b85315d695aef3"
+    },
+    {
+      "path": "src/components/auth/account-verification-resume.test.tsx",
+      "sha256": "2f007de60642f07285c4091b3cc3cde8e596e4290442b86311094552ee1835e2"
+    },
+    {
+      "path": "src/components/profile/account-notification-preferences-trade-focus.test.tsx",
+      "sha256": "ef7c1e6aaf9b50bea3f2adbdca8f46e4cfb7182397ab94d9fb613e73ebe25b89"
+    },
+    {
+      "path": "src/components/profile/account-notification-preferences.tsx",
+      "sha256": "36f647feabde687e1f06a134516c0c852d50459382adcfe67c8c8c0050ef6d98"
+    },
+    {
+      "path": "src/components/settings/account-settings-panel.test.tsx",
+      "sha256": "639251d7a311ab02bb19c28a86802a2f2d243f57db520c373f07078a71fedcfc"
+    },
+    {
+      "path": "src/components/settings/account-settings-panel.tsx",
+      "sha256": "e17b5b24989a53acf97c6b895504abbba869d49df92faa7840ab3e7d5e90d83e"
+    },
+    {
+      "path": "src/lib/alpha-exchange-store.ts",
+      "sha256": "b10644b0207cc23ba3601d300d3bfbca1435766fda5ee2134187643cb3faeff9"
+    },
+    {
+      "path": "src/lib/browser-push.test.ts",
+      "sha256": "daa31183952531ca05603df6bcda1a55c8731682a0d24675e44a7331b77a3bef"
+    },
+    {
+      "path": "src/lib/browser-push.ts",
+      "sha256": "37ca7893217e259276ae91868df24296e236a516b1e1d7f486e251d60abda294"
+    },
+    {
+      "path": "src/lib/env-validation.messaging.test.ts",
+      "sha256": "2aee67735214651e817a7b19109837ef50c4859538e22acaa7e21dce3f6d4a59"
+    },
+    {
+      "path": "src/lib/mobile-notifications.test.ts",
+      "sha256": "67f22dd7914839b0b49f4a9521afd45afa5397b340335fc49c86f01b481860dd"
+    },
+    {
+      "path": "src/lib/mobile-notifications.ts",
+      "sha256": "da5eeba8fe6232d02f3d8f886506b7a144ba8a095f7118d30ca7be8e826a98c8"
+    },
+    {
+      "path": "src/lib/notification-action-required.test.ts",
+      "sha256": "1f719a0b5f301c290beaedde26ca2266563eed0eab4500541fe5173ceecfd63b"
+    },
+    {
+      "path": "src/lib/notification-action-required.ts",
+      "sha256": "3f3f222b8097156a906f882279a6570356c0998602c85b052286e877b3047019"
+    },
+    {
+      "path": "src/lib/phone-verification-delivery.test.ts",
+      "sha256": "edf7287dd7a816e6ec1e7943605585b8fd3d7e111c95e0b2de4e54d9f9a3164f"
+    },
+    {
+      "path": "src/lib/phone-verification-delivery.ts",
+      "sha256": "e72c8a5f6ad6c08f800af4b7c543f05c3987751aaa4a6d081316dd88cc5f26b8"
+    },
+    {
+      "path": "src/lib/twilio-whatsapp.test.ts",
+      "sha256": "ec0485f8d879bc0658cc06a706856e074f3d00afb616adaeeef9ec75fb53ed31"
+    },
+    {
+      "path": "src/lib/twilio-whatsapp.ts",
+      "sha256": "44908037bf12cdeeb42a38679e20487c0dede61a37cb4101572206b23f6e2f28"
+    },
+    {
+      "path": "src/lib/vonage-sms.test.ts",
+      "sha256": "1c929f20bba3d5636f69d6434128f520c313f8733d72f64371491296ddaee690"
+    },
+    {
+      "path": "src/lib/vonage-sms.ts",
+      "sha256": "352421843e82743f02cd9f7513d83cded24ebd90ac679a16b643727e6bdf44f1"
+    },
+    {
+      "path": "src/lib/whatsapp-currency-policy.ts",
+      "sha256": "47d675f61b1e571986403ca5ab869eab1120063c466b5556030072b129af0047"
+    },
+    {
+      "path": "src/lib/whatsapp-notifications.ts",
+      "sha256": "ec73f2d98fa6c41abeab01388b5165f960b8a85bbf60dcf185f8a56a47a1ba48"
+    },
+    {
+      "path": "src/lib/whatsapp-platform.ts",
+      "sha256": "f39ab7d78166fba98851344ef2e0e6e8f2f664c8d513be43e341592d86bc10d8"
+    },
+    {
+      "path": "src/types/alpha-exchange.ts",
+      "sha256": "4d15fa3be171201cd947853f6214ca8bf144ac53045904bdaa35fe787085a691"
+    }
+  ]
+}

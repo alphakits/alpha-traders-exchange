@@ -152,6 +152,7 @@ function isConsentUiEnabled() {
 
 export function isWhatsAppChannelAvailable() {
   const readiness = getWhatsAppCloudReadiness();
+  if (readiness.state === "blocked_by_policy") return false;
   return isConsentUiEnabled()
     && readiness.configured
     && readiness.policyApproved

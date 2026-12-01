@@ -115,6 +115,37 @@ describe("toMobileNotification destinations", () => {
     });
   });
 
+  it.each(["pending", "accepted"])("marks only the buyer's pending proposal as an action in a %s trade", currentStage => {
+    const snapshot = {
+      requestId: "request-counter", currentStage, sellerId: "seller-1", buyerId: "buyer-1",
+      paymentMethod: "Face-to-Face (Meet in Person)", counterpartyName: "AT-TEST",
+      usdtAmount: "100", fiatAmount: "320", currency: "ILS", requiredAction: "Review the trade",
+      termsProposalPending: true,
+    };
+    for (const [userId, actionRequired] of [["buyer-1", true], ["seller-1", false]] as const) {
+      expect(toMobileNotification(notification({ userId, category: "trade", tradeSnapshot: snapshot }), "en"))
+        .toMatchObject({ actionRequired, destination: { screen: "trade", requestId: "request-counter" } });
+    }
+  });
+
+  it("does not mark an archived trade notice as actionable even when the seller still has a trade action", () => {
+    const result = toMobileNotification(notification({
+      userId: "seller-1", category: "trade", state: "archived", isRead: true,
+      tradeSnapshot: { requestId: "request-archived", currentStage: "pending", sellerId: "seller-1", buyerId: "buyer-1",
+        counterpartyName: "AT-TEST", usdtAmount: "100", fiatAmount: "320", currency: "ILS", requiredAction: "Accept the trade" },
+    }), "en");
+    expect(result).toMatchObject({ isRead: true, actionRequired: false, destination: { screen: "trade", requestId: "request-archived" } });
+  });
+
+  it("does not promote a Trade Room chat message to a lifecycle action", () => {
+    expect(toMobileNotification(notification({
+      userId: "seller-1", category: "trade", reason: "trade_room_message", title: "New Trade Room message",
+      message: "Action required", relatedRequestId: "request-chat",
+      tradeSnapshot: { requestId: "request-chat", currentStage: "pending", sellerId: "seller-1", buyerId: "buyer-1",
+        counterpartyName: "AT-TEST", usdtAmount: "100", fiatAmount: "320", currency: "ILS", requiredAction: "Accept the trade" },
+    }), "ar").actionRequired).toBe(false);
+  });
+
   it.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"])("marks %s completion as a seller action, never a buyer action", (paymentMethod) => {
     const snapshot = {
       requestId: "request-cash",

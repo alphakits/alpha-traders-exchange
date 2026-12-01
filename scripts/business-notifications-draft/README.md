@@ -1,6 +1,6 @@
 # Alpha Traders business notifications — offline draft
 
-**Status:** runnable local rehearsal; no external messages, provider accounts, deployment, or real phone verification.
+**Status:** runnable local rehearsal; no external messages or real phone verification. The branch now also contains gated application improvements documented in [APPLICATION_AUDIT.md](./APPLICATION_AUDIT.md).
 
 **Company identity:** Alpha Traders · `alphatraders@alphatraders.co.il`.
 
@@ -8,12 +8,12 @@ The email address is the intended business identity in this draft. This work doe
 
 ## Source and isolation
 
-- Based on the observed Railway production source `e1b054f73ec10b634c101f360cbe5683df814ff0`, branch `release/alpha-owner-overview-20261201`, read on 2026-12-01.
+- The initial rehearsal was based on production source `e1b054f73ec10b634c101f360cbe5683df814ff0`. The later release `e37e61cede4d7d4b1fb1e383dd82b78f4d60f5cb` was merged into the draft before application integration; see the application audit.
 - Work is isolated on `draft/alpha-business-notifications-20261201`.
-- No changes to application routes, registration, trade calculations, production notification code, schemas, provider credentials, dependencies, scheduler, or live configuration.
-- The new modules have no production imports, database client, outbound transport or credential reader. Passing production sending flags cannot enable sending.
+- This rehearsal package has no live routes or provider connections. The branch also contains reviewed application changes, listed in the application audit. No live configuration, schema, credential, dependency, scheduler or production deployment changes were made by this work.
+- The offline engine and OTP rehearsal have no production imports, database client, outbound transport or credential reader. Passing production sending flags cannot enable those simulations.
 - Only two explicit synthetic accounts and a synthetic Trade Room are accepted. OTP recipients are the non-routable labels `test:buyer` and `test:seller`.
-- No Twilio transport exists in this package. The existing application's historical Twilio code is untouched.
+- No Twilio transport exists in this rehearsal package. The application draft separately hard-blocks currency-trade WhatsApp templates at Meta and Twilio boundaries. Its gated Vonage OTP path has no Twilio fallback.
 - The branch-specific Vercel Git exclusion protects this draft branch from automatic Vercel deployments. Do not remove that exclusion while reviewing the draft. No pull request is required to run this package.
 
 ## Run
@@ -85,7 +85,7 @@ Primary sources checked on 2026-12-01:
 
 The existing application already contains a Meta Cloud API transport, durable WhatsApp outbox, consent checks, stale/read suppression and signature-checked webhooks. This rehearsal does not replace them.
 
-Read-only review identified production-integration issues to resolve separately: there is no structural offline/zero-spend barrier in the existing delivery path, its notification defaults include chat events, and existing templates support Arabic/English only. The existing retry path can produce a duplicate after an ambiguous provider timeout or accepted-message/database-write gap. Local deduplication is not proof of exactly-once external delivery.
+The initial read-only review identified production-integration issues: there is no structural offline/zero-spend barrier in the existing delivery path, its notification defaults include chat events, and existing templates support Arabic/English only. The old retry path can produce a duplicate after an ambiguous provider timeout or accepted-message/database-write gap. The application draft now blocks currency-trade WhatsApp sends, and browser delivery still has a documented at-least-once limit. Local deduplication is not proof of exactly-once external delivery. See the application audit for the fixes and remaining launch gates.
 
 Independent review of the new draft found and closed four reproducible defects: consent withdrawn/regranted in one millisecond, unchanged-consent saves incorrectly suppressing a pending event, duplicate event aliases not retaining identity, and array-valued IDs passing regex coercion. Each has a regression test.
 

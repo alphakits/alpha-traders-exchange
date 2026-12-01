@@ -100,6 +100,7 @@ function AccountVerificationContent({
     token: "",
   });
   const [sendingOtp, setSendingOtp] = useState(false);
+  const [phoneRecoveryAvailable, setPhoneRecoveryAvailable] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [resendingEmail, setResendingEmail] = useState(false);
   const [sentPhone, setSentPhone] = useState<string | null>(pendingChallenge?.phone ?? null);
@@ -267,13 +268,16 @@ function AccountVerificationContent({
     const current = new AbortController();
     phoneRequest.current = current;
     setSendingOtp(true);
+    setPhoneRecoveryAvailable(false);
     setError(null);
     setStatus(null);
+    let attemptedDelivery = false;
     try {
       const phone = phoneForm.phone.trim();
       if (!phone) {
         throw new Error(isAr ? "يرجى إدخال رقم هاتف صالح قبل إرسال رمز التحقق." : "Please enter a valid phone number before sending a verification code.");
       }
+      attemptedDelivery = true;
       const { response: res, payload } = await fetchClientJson<ApiErrorPayload>("/api/alpha-exchange/phone/send-code", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Locale": locale },
@@ -291,6 +295,7 @@ function AccountVerificationContent({
     } catch (err) {
       if (mounted.current && phoneRequest.current === current) {
         setError(requestError(err, isAr ? "تعذر إرسال رمز التحقق." : "Failed to send verification code."));
+        if (attemptedDelivery) setPhoneRecoveryAvailable(true);
       }
     } finally {
       if (mounted.current && phoneRequest.current === current) {
@@ -476,6 +481,7 @@ function AccountVerificationContent({
                       onChange={(event) => {
                         setPhoneForm((prev) => ({ ...prev, phone: event.target.value, token: "" }));
                         setSentPhone(null);
+                        setPhoneRecoveryAvailable(false);
                         setChallengeExpiry(null);
                         setStatus(null);
                       }}
@@ -495,6 +501,16 @@ function AccountVerificationContent({
                         : (isAr ? "إرسال رمز التحقق" : "Send verification code")}
                     </Button>
                   </div>
+                  {phoneRecoveryAvailable ? (
+                    <div className="rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-sm text-[#D1D5DB]">
+                      <p>{isAr ? "إذا وصلك رمز، أعد تحميل طلب التحقق المحفوظ لإدخاله. لن يتم إرسال رسالة جديدة." : "If a code arrived, reload saved verification to enter it. This does not send another message."}</p>
+                      {/* A full page load restores only the authenticated account's
+                          canonical challenge, expiry and cooldown from the server. */}
+                      <a href={verificationReturn} className="mt-2 inline-flex min-h-11 items-center font-semibold text-[#FDE68A] underline underline-offset-4">
+                        {isAr ? "إعادة تحميل التحقق المحفوظ" : "Reload saved verification"}
+                      </a>
+                    </div>
+                  ) : null}
                   <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
                     <Input
                       value={phoneForm.token}

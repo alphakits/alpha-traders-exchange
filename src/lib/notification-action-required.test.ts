@@ -102,4 +102,49 @@ describe("notification action-required classification", () => {
     }))).toBe(false);
   });
 
+  it.each(["pending", "accepted"])("gives the buyer the action while a %s trade has proposed terms", (currentStage) => {
+    const snapshot = {
+      requestId: "request-proposal", currentStage, sellerId: "seller-1", buyerId: "buyer-1",
+      paymentMethod: "Face-to-Face (Meet in Person)", counterpartyName: "AT-TEST",
+      usdtAmount: "100", fiatAmount: "320", currency: "ILS", requiredAction: "Review the trade",
+      termsProposalPending: true,
+    };
+    const update = notification({ category: "trade", title: "Trade update", tradeSnapshot: snapshot });
+    expect(isNotificationActionRequired({ ...update, userId: "buyer-1" })).toBe(true);
+    expect(isNotificationActionRequired({ ...update, userId: "seller-1" })).toBe(false);
+    expect(isNotificationActionRequired({ ...update, userId: "unrelated-user" })).toBe(false);
+  });
+
+  it("returns the pending-trade action to the seller after proposed terms are resolved", () => {
+    const snapshot = {
+      requestId: "request-proposal", currentStage: "pending", sellerId: "seller-1", buyerId: "buyer-1",
+      counterpartyName: "AT-TEST", usdtAmount: "100", fiatAmount: "320", currency: "ILS",
+      requiredAction: "Review the trade", termsProposalPending: false,
+    };
+    const update = notification({ category: "trade", tradeSnapshot: snapshot });
+    expect(isNotificationActionRequired({ ...update, userId: "buyer-1" })).toBe(false);
+    expect(isNotificationActionRequired({ ...update, userId: "seller-1" })).toBe(true);
+  });
+
+  it("does not revive a closed trade from an obsolete pending-proposal snapshot flag", () => {
+    for (const currentStage of ["cancelled", "declined"]) {
+      expect(isNotificationActionRequired(notification({
+        userId: "buyer-1", category: "trade", title: "Trade update",
+        tradeSnapshot: { requestId: "request-closed", currentStage, sellerId: "seller-1", buyerId: "buyer-1",
+          counterpartyName: "AT-TEST", usdtAmount: "100", fiatAmount: "320", currency: "ILS",
+          requiredAction: "Review the trade", termsProposalPending: true },
+      }))).toBe(false);
+    }
+  });
+
+  it("keeps lifecycle keywords in chat copy out of the action queue", () => {
+    expect(isNotificationActionRequired(notification({
+      userId: "buyer-1", category: "trade", reason: "trade_room_message", title: "New Trade Room message",
+      message: "Action required: confirm USDT receipt", actionHref: "/trade-room/request-chat#chat",
+      tradeSnapshot: { requestId: "request-chat", currentStage: "pending", sellerId: "seller-1", buyerId: "buyer-1",
+        counterpartyName: "AT-TEST", usdtAmount: "100", fiatAmount: "320", currency: "ILS",
+        requiredAction: "Accept or decline the seller proposal", termsProposalPending: true },
+    }))).toBe(false);
+  });
+
 });

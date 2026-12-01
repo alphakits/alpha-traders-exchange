@@ -235,6 +235,7 @@ export interface NotificationTradeSnapshot {
   currency: string;
   paymentMethod?: string;
   currentStage: string;
+  termsProposalPending?: boolean;
   requiredAction: string;
 }
 

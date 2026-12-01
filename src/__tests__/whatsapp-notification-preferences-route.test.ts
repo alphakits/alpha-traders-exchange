@@ -149,3 +149,12 @@ describe("web WhatsApp notification preferences", () => {
     expect(mocks.updateWhatsAppSubscription).not.toHaveBeenCalled();
   });
 });
+
+
+it("reports the permanent currency-trade policy block instead of missing configuration", async () => {
+  mocks.getWhatsAppChannelStatus.mockResolvedValue({ ...disabledChannel, providerState: "blocked_by_policy", reason: "storage_unavailable" });
+  const response = await GET(new NextRequest("https://www.alphatraders.co.il/api/alpha-exchange/notification-preferences"));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ whatsapp: { available: false, sendingEnabled: false, status: "blocked_by_policy" } });
+  expect(mocks.updateWhatsAppSubscription).not.toHaveBeenCalled();
+});

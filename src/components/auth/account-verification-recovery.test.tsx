@@ -68,6 +68,11 @@ describe("account verification request recovery", () => {
     expect((actionButton(action, locale) as HTMLButtonElement).disabled).toBe(false);
     expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    if (action === "send") {
+      const recoveryLink = screen.getByRole("link", { name: locale === "ar" ? "إعادة تحميل التحقق المحفوظ" : "Reload saved verification" });
+      expect(recoveryLink.getAttribute("href")).toBe(`/${locale}/verify-account?redirectTo=${encodeURIComponent(`/${locale}/usdt-exchange`)}`);
+      expect((screen.getByRole("textbox", { name: locale === "ar" ? "رمز التحقق" : "Verification code" }) as HTMLInputElement).disabled).toBe(true);
+    }
     await act(async () => { pending.resolve(phase === "headers" ? reply : { ok: true, message: "Late delivery" }); });
     expect(screen.queryByText("Late delivery")).toBeNull();
     expect(mocks.refresh).not.toHaveBeenCalled();
@@ -109,6 +114,18 @@ describe("account verification request recovery", () => {
     expect(screen.queryByText("Old account delivery")).toBeNull();
     expect((screen.getByRole("textbox", { name: "Verification code" }) as HTMLInputElement).disabled).toBe(true);
     expect((actionButton("send") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("discards a failed send's recovery prompt when the canonical account changes", async () => {
+    const view = await prepare("send");
+    mocks.fetch.mockResolvedValue({ ok: false, status: 503, json: async () => ({ error: "Delivery could not be confirmed." }) });
+    await act(async () => { fireEvent.click(actionButton("send")); });
+    expect(screen.getByRole("link", { name: "Reload saved verification" })).toBeTruthy();
+    mocks.user = { id: "buyer-b", fullName: "Buyer B", email: "buyer-b@example.test", whatsappNumber: "+972509876543", emailVerified: false, isPhotoVerified: false };
+    view.rerender(gate());
+    expect(screen.queryByRole("link", { name: "Reload saved verification" })).toBeNull();
+    expect((screen.getByRole("textbox", { name: "Verification code" }) as HTMLInputElement).disabled).toBe(true);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
   it.each(["send", "verify"] as const)("does not confirm %s from a malformed HTTP 200 response", async action => {

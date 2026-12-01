@@ -8,7 +8,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { fetchClientJson } from "@/lib/client-request-deadline";
 
-type Preferences = { inApp: boolean; email: boolean };
+const pushPreferenceKeys = ["browserPushTradeUpdates", "browserPushChatMessages", "browserPushListings", "browserPushFeedback"] as const;
+type PushPreferenceKey = (typeof pushPreferenceKeys)[number];
+type Preferences = { inApp: boolean; email: boolean } & Partial<Record<PushPreferenceKey, boolean>>;
+const tradeFocusedPreferences: Record<PushPreferenceKey, boolean> = {
+  browserPushTradeUpdates: true,
+  browserPushChatMessages: false,
+  browserPushListings: false,
+  browserPushFeedback: false,
+};
 
 function preferencesFromPayload(payload: unknown): Preferences | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !("preferences" in payload)) return null;
@@ -16,7 +24,13 @@ function preferencesFromPayload(payload: unknown): Preferences | null {
   if (!value || typeof value !== "object" || Array.isArray(value)
     || !("inApp" in value) || typeof value.inApp !== "boolean"
     || !("email" in value) || typeof value.email !== "boolean") return null;
-  return { inApp: value.inApp, email: value.email };
+  const result: Preferences = { inApp: value.inApp, email: value.email };
+  for (const key of pushPreferenceKeys) {
+    if (key in value && typeof (value as Record<string, unknown>)[key] === "boolean") {
+      result[key] = (value as Record<string, boolean>)[key];
+    }
+  }
+  return result;
 }
 
 export function AccountNotificationPreferences({ locale }: { locale: "ar" | "en" }) {
@@ -178,6 +192,34 @@ function AccountNotificationPreferencesForUser({ locale, userId, isResolving }: 
             </fieldset>
           ) : !userId && !isResolving ? <p role="status" className="text-sm text-[#9CA3AF]">{isAr ? "سجّل الدخول لإدارة تفضيلات الإشعارات." : "Sign in to manage notification preferences."}</p>
             : !message ? <p role="status" className="text-sm text-[#9CA3AF]">{isAr ? "جارٍ تحميل التفضيلات…" : "Loading preferences…"}</p> : null}
+          {preferences && pushPreferenceKeys.every(key => typeof preferences[key] === "boolean") ? (
+            <fieldset disabled={saving || loading || needsReload || isResolving} className="space-y-3 rounded-xl border border-white/10 p-3">
+              <legend className="px-1 text-sm font-semibold text-[#D1D5DB]">{isAr ? "إشعارات المتصفح" : "Browser alerts"}</legend>
+              <p className="text-sm text-[#9CA3AF]">{isAr ? "اختر إشعارات موقع Alpha Traders على المتصفح أو تطبيق الموقع المثبّت. استخدم إعداد إشعارات هذا الجهاز لتوصيله." : "Choose alerts from the Alpha Traders website on this browser or its installed Home Screen app. Use Set up device alerts to connect it."}</p>
+              <Button type="button" size="sm" variant="secondary" onClick={() => {
+                for (const key of pushPreferenceKeys) dirty.current[key] = tradeFocusedPreferences[key];
+                setPreferences({ ...preferences, ...tradeFocusedPreferences });
+              }}>{isAr ? "التركيز على الصفقات والطلبات" : "Focus on trades and requests"}</Button>
+              <p className="text-xs text-[#9CA3AF]">{isAr ? "يبقي تحديثات صفقاتك والردود على طلباتك، ويوقف تنبيهات الدردشة والإعلانات الجديدة وتذكيرات التقييم. احفظ التفضيلات لتطبيق اختيارك." : "Keeps your trade updates and request responses. Turns off chat alerts, new listing announcements and feedback reminders. Save Preferences to apply your choice."}</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {pushPreferenceKeys.map(key => {
+                  const labels: Record<PushPreferenceKey, string> = {
+                    browserPushTradeUpdates: isAr ? "تحديثات الصفقات والردود على طلباتي" : "Trade updates and my request responses",
+                    browserPushChatMessages: isAr ? "رسائل غرفة التداول" : "Trade Room messages",
+                    browserPushListings: isAr ? "إعلانات البيع والطلبات الجديدة" : "New listings and requests",
+                    browserPushFeedback: isAr ? "تذكيرات التقييم" : "Feedback reminders",
+                  };
+                  return <label key={key} className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-[#D1D5DB]">
+                    <span>{labels[key]}</span>
+                    <input type="checkbox" className="h-4 w-4 accent-[#C9A227]" checked={preferences[key] === true} onChange={event => {
+                      dirty.current[key] = event.target.checked;
+                      setPreferences({ ...preferences, [key]: event.target.checked });
+                    }} />
+                  </label>;
+                })}
+              </div>
+            </fieldset>
+          ) : null}
           {message ? <ActionFeedback revealKey={feedbackKey} autoReveal={Boolean(preferences)} role="status" className="text-sm text-[#FDE68A]">{message}</ActionFeedback> : null}
           {preferences ? (
             <div className="flex flex-wrap gap-2">

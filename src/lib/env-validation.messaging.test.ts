@@ -135,9 +135,9 @@ describe("production messaging configuration", () => {
     expect(() => runEnvValidation()).not.toThrow();
   });
 
-  it("accepts Twilio WhatsApp Utility notifications without Meta or authentication configuration", () => {
+  it("distinguishes valid Twilio Utility configuration from prohibited currency-trade sends", () => {
     configureWhatsApp(false);
-    expect(getWhatsAppCloudReadiness().readyToSend).toBe(true);
+    expect(getWhatsAppCloudReadiness()).toMatchObject({ configured: true, readyToSend: false, state: "blocked_by_policy", missingRequirements: ["currency_trade_policy"] });
     expect(getWhatsAppAuthenticationReadiness().readyToSend).toBe(false);
     expect(validateEnv().errors).toEqual([]);
   });

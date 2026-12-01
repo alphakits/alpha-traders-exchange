@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest, TradeChatMessage, UserRole } from "@/types/alpha-exchange";
 
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
-vi.mock("@/lib/realtime", () => ({ publishRealtimeEvent: vi.fn() }));
 
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { downloadTradeEvidenceContent, getMyPurchaseRequests, getTradeEvidenceForRequest, getTradeRoomData, invalidateAlphaExchangeStoreCache } from "@/lib/alpha-exchange-store";
-import { publishRealtimeEvent } from "@/lib/realtime";
+import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
+
+const publishRealtimeEvent = vi.fn<(event: RealtimeEvent) => void>();
+let stopRealtimeObservation: (() => void) | undefined;
 import { publicAccountId } from "@/lib/public-account-identity";
 
 const CREATED_AT = "2026-09-23T08:00:00.000Z";
@@ -64,8 +66,14 @@ function install(db = seed()) {
   invalidateAlphaExchangeStoreCache();
 }
 
-beforeEach(() => { vi.clearAllMocks(); install(); });
+beforeEach(() => {
+  vi.clearAllMocks(); install();
+  stopRealtimeObservation?.();
+  stopRealtimeObservation = subscribeRealtimeEvents(publishRealtimeEvent);
+});
 afterEach(() => {
+  stopRealtimeObservation?.();
+  stopRealtimeObservation = undefined;
   vi.restoreAllMocks(); invalidateAlphaExchangeStoreCache();
   globalThis.__alphaExchangeMemorySnapshot = undefined as never;
   globalThis.__alphaExchangeRepositoryPromise = undefined as never;

@@ -1,4 +1,6 @@
-# Draft audit — 2026-12-01
+# Initial offline draft audit — 2026-12-01
+
+This report records the initial offline checkpoint at commit `064a677ea4b20b6bc7658793df9131d7532794a8`. Subsequent application changes and current launch readiness are documented in [APPLICATION_AUDIT.md](./APPLICATION_AUDIT.md). The source-boundary statements below describe that initial checkpoint.
 
 ## Result
 

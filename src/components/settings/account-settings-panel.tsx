@@ -42,7 +42,7 @@ type WhatsAppChannelState = {
   consentText?: string;
   available: boolean;
   sendingEnabled: boolean;
-  status: "ready" | "awaiting_meta_approval" | "not_configured" | "feature_disabled" | "storage_unavailable";
+  status: "ready" | "blocked_by_policy" | "awaiting_meta_approval" | "not_configured" | "feature_disabled" | "storage_unavailable";
 };
 
 const DEFAULT_WHATSAPP_CHANNEL: WhatsAppChannelState = {
@@ -56,6 +56,11 @@ const DEFAULT_WHATSAPP_CHANNEL: WhatsAppChannelState = {
 };
 
 function whatsAppAvailabilityMessage(status: WhatsAppChannelState["status"], isAr: boolean) {
+  if (status === "blocked_by_policy") {
+    return isAr
+      ? "سياسة WhatsApp لا تسمح بتنبيهات تداول العملات. استخدم إشعارات المتصفح لمتابعة صفقاتك."
+      : "WhatsApp policy does not allow currency-trade alerts. Use browser alerts to follow your trades.";
+  }
   if (status === "awaiting_meta_approval") {
     return isAr ? "بانتظار موافقة Meta قبل التفعيل." : "Waiting for Meta approval before activation.";
   }
@@ -126,7 +131,7 @@ function whatsAppFromPayload(value: unknown): WhatsAppChannelState | null {
   const channel = recordValue(recordValue(value)?.whatsapp);
   if (!channel || !["tradeUpdates", "chatMessages", "consented", "available", "sendingEnabled"].every(key => typeof channel[key] === "boolean")
     || typeof channel.consentVersion !== "string" || !channel.consentVersion
-    || !["ready", "awaiting_meta_approval", "not_configured", "feature_disabled", "storage_unavailable"].includes(String(channel.status))) return null;
+    || !["ready", "blocked_by_policy", "awaiting_meta_approval", "not_configured", "feature_disabled", "storage_unavailable"].includes(String(channel.status))) return null;
   return {
     tradeUpdates: channel.tradeUpdates as boolean, chatMessages: channel.chatMessages as boolean,
     consented: channel.consented as boolean, available: channel.available as boolean, sendingEnabled: channel.sendingEnabled as boolean,

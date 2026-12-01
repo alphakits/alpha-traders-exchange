@@ -81,7 +81,7 @@ describe("browser push delivery", () => {
     expect(await targeted).toEqual({ sent: 1 });
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it.each(["logout", "preference", "revision", "recipient"])("rechecks scoped delivery after a %s change while claiming", async reason => {
+  it.each(["logout", "preference", "revision", "recipient", "payload_read", "read_state", "deleted"])("rechecks scoped delivery after a %s change while claiming", async reason => {
     await notice("selected");
     const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
     const original = pool.query;
@@ -92,6 +92,9 @@ describe("browser push delivery", () => {
         if (reason === "preference") await db.exec(`update alpha_exchange.users set payload='{"notificationPreferences":{"browserPush":false}}'`);
         if (reason === "revision") await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ updatedAt: new Date(Date.now() + 1000).toISOString() })]);
         if (reason === "recipient") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"userId":"other"}'::jsonb`);
+        if (reason === "payload_read") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"isRead":true}'::jsonb`);
+        if (reason === "read_state") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"state":"read"}'::jsonb`);
+        if (reason === "deleted") await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ deletedAt: new Date().toISOString() })]);
       }
       return result;
     };
@@ -107,11 +110,14 @@ describe("browser push delivery", () => {
     expect(payload.url).toBe("/ar/usdt-exchange/requests/request-1");
     expect(JSON.stringify(payload)).not.toContain(n.message);
   });
-  it.each(["logout","read","archived","disabled","preference","category"])("does not send after %s",async reason => {
+  it.each(["logout","read","payload_read","read_state","archived","deleted","disabled","preference","category"])("does not send after %s",async reason => {
     await notice();
     if(reason==="logout") await db.exec("delete from alpha_exchange.sessions");
     if(reason==="read") await db.exec("update alpha_exchange.notifications set is_read=true");
+    if(reason==="payload_read") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"isRead":true}'::jsonb`);
+    if(reason==="read_state") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"state":"read"}'::jsonb`);
     if(reason==="archived") await db.exec(`update alpha_exchange.notifications set payload=payload||'{"state":"archived"}'::jsonb`);
+    if(reason==="deleted") await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ deletedAt: new Date().toISOString() })]);
     if(reason==="disabled") await db.exec(`update alpha_exchange.users set payload=payload||'{"disabled":true}'::jsonb`);
     if(reason==="preference") await db.exec(`update alpha_exchange.users set payload='{"notificationPreferences":{"browserPush":false}}'`);
     if(reason==="category") await db.exec(`update alpha_exchange.users set payload='{"notificationPreferences":{"browserPush":true,"browserPushListings":false}}'`);

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { normalizeE164 } from "@/lib/notification-platform";
+import { currencyTradeWhatsAppFailure, isCurrencyTradeWhatsAppTemplate } from "@/lib/whatsapp-currency-policy";
 import { getSiteUrl } from "@/lib/site-url";
 import type { WhatsAppSendResult, WhatsAppTemplateLocale } from "@/lib/whatsapp-platform";
 
@@ -34,6 +35,8 @@ export async function sendTwilioWhatsAppTemplate(input: {
   code?: string;
   timeoutMs?: number;
 }): Promise<WhatsAppSendResult> {
+  if (typeof input.templateName !== "string") return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp template." };
+  if (isCurrencyTradeWhatsAppTemplate(input.templateName)) return currencyTradeWhatsAppFailure();
   const env = process.env;
   const flag = (key: string) => env[key]?.trim().toLowerCase() === "true";
   const authentication = input.code !== undefined;

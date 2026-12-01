@@ -19,7 +19,10 @@ import {
   reviewMarketplaceListingByOwner,
   updateMarketplaceListingForSeller,
   updatePurchaseRequestStatus,
+  updateTradeTerms,
 } from "@/lib/alpha-exchange-store";
+import { isNotificationActionRequired } from "@/lib/notification-action-required";
+import { toMobileNotification } from "@/lib/mobile-notifications";
 
 const SELLER_ID = "offer-seller";
 const BUYER_ONE_ID = "offer-buyer-1";
@@ -234,6 +237,42 @@ describe("negotiated marketplace price offers", () => {
     expect(clientAcceptedNotification).not.toHaveProperty("whatsappEventAt");
     expect(clientAcceptedNotification).not.toHaveProperty("whatsappEventKey");
     expect(clientAcceptedNotification).not.toHaveProperty("whatsappChannelOnly");
+  });
+
+  it("refreshes buyer and seller notification actions from the current counteroffer state", async () => {
+    const listing = await createLiveListing();
+    const created = await submitOffer(listing.id, BUYER_ONE_ID, "2.95");
+    const proposed = await updateTradeTerms({
+      requestId: created.request.id, actorUserId: SELLER_ID, action: "counter_offer",
+      value: "3.10", expectedUpdatedAt: created.request.updatedAt,
+    });
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    const storedBuyerNotice = snapshot.notifications.find(item => item.userId === BUYER_ONE_ID
+      && item.relatedRequestId === created.request.id && item.title === "Trade proposal — your response needed");
+    expect(storedBuyerNotice?.tradeSnapshot?.termsProposalPending).toBe(true);
+    // Historical rows have no proposal flag. Canonical enrichment must restore
+    // it instead of requiring a title-based guess in the action classifier.
+    delete storedBuyerNotice!.tradeSnapshot!.termsProposalPending;
+    invalidateAlphaExchangeStoreCache();
+    const buyerFeed = await getNotificationsForUser({ userId: BUYER_ONE_ID, includeActivity: false });
+    const sellerFeed = await getNotificationsForUser({ userId: SELLER_ID, includeActivity: false });
+    const buyerNotice = buyerFeed.notifications.find(item => item.id === storedBuyerNotice!.id)!;
+    const sellerNotice = sellerFeed.notifications.find(item => item.relatedRequestId === created.request.id
+      && item.title === "New price offer")!;
+    expect(buyerNotice.tradeSnapshot?.termsProposalPending).toBe(true);
+    expect(sellerNotice.tradeSnapshot?.termsProposalPending).toBe(true);
+    expect(isNotificationActionRequired(buyerNotice)).toBe(true);
+    expect(isNotificationActionRequired(sellerNotice)).toBe(false);
+    expect(toMobileNotification(buyerNotice, "en").actionRequired).toBe(true);
+    expect(toMobileNotification(sellerNotice, "en").actionRequired).toBe(false);
+
+    await updateTradeTerms({ requestId: created.request.id, actorUserId: SELLER_ID,
+      action: "withdraw_terms", proposalId: proposed.termsProposal!.id });
+    const refreshedFeed = await getNotificationsForUser({ userId: BUYER_ONE_ID, includeActivity: false });
+    const refreshedNotice = refreshedFeed.notifications.find(item => item.id === buyerNotice.id)!;
+    expect(refreshedNotice.tradeSnapshot?.termsProposalPending).toBe(false);
+    expect(isNotificationActionRequired(refreshedNotice)).toBe(false);
+    expect(toMobileNotification(refreshedNotice, "en").actionRequired).toBe(false);
   });
 
   it("publishes a required new request only after commit and sends none for a failed write", async () => {

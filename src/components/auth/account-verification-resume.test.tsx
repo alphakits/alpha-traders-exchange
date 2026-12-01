@@ -24,8 +24,8 @@ function recovery(requestedAt = now - 30_000, attempts = 0) {
     phoneOtpExpiresAt: new Date(requestedAt + 600_000).toISOString(),
   }, now);
 }
-function gate(initialRecovery: PhoneVerificationRecovery | null = recovery(), locale: "en" | "ar" = "en", initialUserId = "buyer-a") {
-  return <AccountVerificationGate locale={locale} initialUserId={initialUserId}
+function gate(initialRecovery: PhoneVerificationRecovery | null = recovery(), locale: "en" | "ar" = "en", initialUserId = "buyer-a", redirectTo?: string) {
+  return <AccountVerificationGate locale={locale} initialUserId={initialUserId} redirectTo={redirectTo}
     initialName="Buyer A" initialEmail="buyer-a@example.test" initialPhone="+972501234567"
     initialPhoneVerificationRecovery={initialRecovery} phoneVerificationEnabled phoneVerificationRequired />;
 }
@@ -69,6 +69,43 @@ describe("resuming a phone verification challenge", () => {
     expect(mocks.fetch.mock.calls[0][0]).toBe("/api/alpha-exchange/phone/verify-code");
     expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ phone: pendingPhone, code: "482901" });
     expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith({ force: true });
+  });
+
+  it.each(["en", "ar"] as const)("offers canonical recovery after an unconfirmed first send in %s without another SMS", async locale => {
+    const returnTo = `/${locale}/trade-room/request-1?view=chat#chat`;
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: "SMS delivery could not be confirmed.", supportCode: "OTP_PROVIDER_DELIVERY" }, { status: 503 }));
+    const firstVisit = render(gate(null, locale, "buyer-a", returnTo));
+    fireEvent.change(screen.getByRole("textbox", { name: locale === "ar" ? "رقم الهاتف" : "Phone" }), { target: { value: pendingPhone } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "إرسال رمز التحقق" : "Send verification code" })); });
+    const recoveryLink = screen.getByRole("link", { name: locale === "ar" ? "إعادة تحميل التحقق المحفوظ" : "Reload saved verification" });
+    expect(recoveryLink.getAttribute("href")).toBe(`/${locale}/verify-account?redirectTo=${encodeURIComponent(returnTo)}`);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(codeInput(locale).disabled).toBe(true);
+    expect(screen.queryByText(locale === "ar" ? "تم إرسال رمز التحقق إلى هاتفك." : "Verification code sent to your phone.")).toBeNull();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.user.isPhotoVerified).toBe(false);
+
+    // Model the link's full page load: only fresh server recovery metadata may
+    // enable code entry. It does not create or send a second challenge.
+    firstVisit.unmount();
+    render(gate(recovery(), locale, "buyer-a", returnTo));
+    expect(codeInput(locale).disabled).toBe(false);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    fireEvent.change(codeInput(locale), { target: { value: "482901" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "تأكيد رقم الهاتف" : "Verify phone" })); });
+    expect(mocks.fetch.mock.calls.filter(([url]) => url === "/api/alpha-exchange/phone/send-code")).toHaveLength(1);
+    expect(mocks.fetch.mock.calls[1][0]).toBe("/api/alpha-exchange/phone/verify-code");
+    expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ phone: pendingPhone, code: "482901" });
+  });
+
+  it.each(["https://untrusted.example/path", "//untrusted.example/path"])("keeps recovery on the local site for an unsafe return destination %s", async redirectTo => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: "Send unavailable" }, { status: 503 }));
+    render(gate(null, "en", "buyer-a", redirectTo));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send verification code" })); });
+    expect(screen.getByRole("link", { name: "Reload saved verification" }).getAttribute("href"))
+      .toBe("/en/verify-account?redirectTo=%2Fen%2Fusdt-exchange");
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("restores only the remaining resend cooldown and catches up after suspension", async () => {

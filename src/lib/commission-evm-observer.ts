@@ -7,7 +7,7 @@ import {
 
 const providers = {
   BEP20: [["BNB Chain", "https://bsc-dataseed-public.bnbchain.org"], ["PublicNode", "https://bsc-rpc.publicnode.com"]],
-  ERC20: [["PublicNode", "https://ethereum-rpc.publicnode.com"], ["dRPC", "https://eth.drpc.org"]],
+  ERC20: [["PublicNode", "https://ethereum-rpc.publicnode.com"], ["Flashbots", "https://rpc.flashbots.net"]],
 } as const;
 export function evmObserver(network: EvmNetwork) {
   const [primary, witness] = providers[network];

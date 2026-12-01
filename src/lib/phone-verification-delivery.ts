@@ -10,10 +10,11 @@ import {
 import { isMarketplacePhoneVerificationEnabled } from "@/lib/phone-verification";
 import { logEvent } from "@/lib/structured-logging";
 import { normalizeIsraeliPhone } from "@/lib/phone-number-normalization";
+import { getVonageSmsReadiness, sendVonageVerificationCode, type VonageSmsSendResult } from "@/lib/vonage-sms";
 import type { PhoneVerificationChannel, PhoneVerificationChannels } from "@/lib/phone-verification-channel";
 export type { PhoneVerificationChannel } from "@/lib/phone-verification-channel";
 
-export type PhoneVerificationProvider = "disabled" | "twilio" | "whatsapp";
+export type PhoneVerificationProvider = "disabled" | "twilio" | "vonage" | "whatsapp";
 export type PhoneVerificationSupportCode =
   | "OTP_PROVIDER_CONFIGURATION"
   | "OTP_PHONE_INVALID"
@@ -24,6 +25,8 @@ export type PhoneVerificationDeliveryResult =
     ok: true;
     provider: PhoneVerificationProvider;
     channel: PhoneVerificationChannel;
+    /** Provider acceptance does not prove delivery or phone ownership. */
+    deliveryStatus?: "queued";
   }
   | {
     ok: false;
@@ -41,7 +44,16 @@ export function getPhoneVerificationProvider(
   if (!configured || configured === "disabled") return "disabled";
   if (configured === "whatsapp") return "disabled";
   if (configured === "twilio") return isTwilioOtpSendEnabled(env) ? "twilio" : "disabled";
+  if (configured === "vonage") return vonageIsConfigured(env) ? "vonage" : "disabled";
   return null;
+}
+
+function vonageIsConfigured(env: NodeJS.ProcessEnv = process.env) {
+  // Production keeps the account-verification capability available. The new
+  // transport still requires an explicit master opt-in, independently of that
+  // security capability, plus every provider-side local configuration gate.
+  return env.ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED?.trim().toLowerCase() === "true"
+    && getVonageSmsReadiness(env).readyToAttempt;
 }
 
 function twilioIsConfigured(env: NodeJS.ProcessEnv = process.env) {
@@ -54,15 +66,27 @@ function twilioIsConfigured(env: NodeJS.ProcessEnv = process.env) {
 
 export function getPhoneVerificationChannels(env: NodeJS.ProcessEnv = process.env): PhoneVerificationChannels {
   const provider = env.ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER?.trim().toLowerCase();
-  if (!isMarketplacePhoneVerificationEnabled(env) || provider !== "twilio") return { sms: false, whatsapp: false };
+  if (!isMarketplacePhoneVerificationEnabled(env)) return { sms: false, whatsapp: false };
+  if (provider === "vonage") return { sms: vonageIsConfigured(env), whatsapp: false };
+  if (provider !== "twilio") return { sms: false, whatsapp: false };
   return { sms: isTwilioOtpSendEnabled(env) && twilioIsConfigured(env), whatsapp: false };
 }
 
 export function phoneVerificationDeliveryPreflight(phone: string, channel?: PhoneVerificationChannel): Extract<PhoneVerificationDeliveryResult, { ok: false }> | null {
   const selected = channel ?? "sms";
-  const provider = selected === "whatsapp" ? "whatsapp" : "twilio";
+  const configured = process.env.ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER?.trim().toLowerCase();
+  const provider = selected === "whatsapp" ? "whatsapp" : configured === "vonage" ? "vonage" : "twilio";
   if (!getPhoneVerificationChannels()[selected]) return unavailable(provider);
   const normalized = normalizeIsraeliPhone(phone) ?? normalizeE164(phone);
+  if (provider === "vonage") {
+    return normalized && /^\+9725\d{8}$/.test(normalized) ? null : {
+      ok: false,
+      provider,
+      retryable: false,
+      supportCode: "OTP_PHONE_INVALID",
+      error: "SMS verification currently supports Israeli mobile numbers only.",
+    };
+  }
   const sender = selected === "sms" ? getTwilioSmsSender() : null;
   const sameSmsSender = sender && "From" in sender && normalized === sender.From;
   if (normalized && sameSmsSender) return unavailable(provider);
@@ -102,11 +126,49 @@ export async function sendPhoneVerificationCode(input: {
 
   const configuredProvider = getPhoneVerificationProvider();
   if (!input.channel && (!configuredProvider || configuredProvider === "disabled")) return unavailable(configuredProvider ?? undefined);
-  const provider = input.channel ? (input.channel === "sms" ? "twilio" : "whatsapp") : configuredProvider!;
+  const provider = input.channel === "whatsapp" ? "whatsapp" : configuredProvider!;
   const preflight = phoneVerificationDeliveryPreflight(phone, input.channel);
   if (preflight) return preflight;
 
-  if (!twilioIsConfigured()) return unavailable(provider);
+  if (provider === "vonage") {
+    let result: VonageSmsSendResult;
+    try {
+      result = await sendVonageVerificationCode({ phone, code: input.code });
+    } catch {
+      // An unexpected transport error is ambiguous; never expose its contents
+      // or resend through Twilio. The persisted challenge remains authoritative.
+      result = { ok: false, provider: "vonage", outcome: "unknown", reason: "network_outcome_unknown", retryable: false, attempts: 1 };
+    }
+    if (result.ok) return { ok: true, provider, channel: "sms", deliveryStatus: "queued" };
+    logEvent("warn", {
+      event: "phone_verification_delivery_failed",
+      outcome: "failed",
+      reason: "Vonage verification message rejected or unavailable",
+      metadata: {
+        provider: "vonage",
+        httpStatus: Number.isInteger(result.httpStatus) && result.httpStatus! >= 100 && result.httpStatus! <= 599 ? result.httpStatus : null,
+        providerErrorNumber: /^\d{1,2}$/.test(result.providerStatus ?? "") ? Number(result.providerStatus) : null,
+        attempts: result.attempts === 1 ? 1 : 0,
+        retryable: false,
+        deliveryOutcome: result.outcome === "rejected" || result.outcome === "not_sent" ? result.outcome : "unknown",
+      },
+    });
+    const configurationFailure = result.outcome === "not_sent"
+      || result.httpStatus === 401 || result.httpStatus === 403
+      || ["4", "8", "9", "11", "15", "17", "29", "32"].includes(result.providerStatus ?? "");
+    if (configurationFailure) return unavailable(provider);
+    return {
+      ok: false,
+      provider,
+      retryable: false,
+      supportCode: "OTP_PROVIDER_DELIVERY",
+      error: result.outcome === "unknown"
+        ? "SMS delivery could not be confirmed. Please wait before requesting a new code."
+        : "The verification code could not be delivered. Please try again.",
+    };
+  }
+
+  if (provider !== "twilio" || !twilioIsConfigured()) return unavailable(provider);
   const result = await sendTwilioMessageWithRetry({
     to: phone,
     body: getBilingualOtpSms(input.code),

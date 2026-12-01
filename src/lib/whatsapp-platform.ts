@@ -3,6 +3,12 @@ import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { WhatsAppNotificationEvent } from "@/types/alpha-exchange";
 import { getTwilioWhatsAppConfigurationStatus, sendTwilioWhatsAppTemplate } from "@/lib/twilio-whatsapp";
+import {
+  CURRENCY_TRADE_WHATSAPP_TEMPLATES,
+  currencyTradeWhatsAppFailure,
+  isCurrencyTradeWhatsAppEvent,
+  isCurrencyTradeWhatsAppTemplate,
+} from "@/lib/whatsapp-currency-policy";
 
 const META_GRAPH_BASE_URL = "https://graph.facebook.com";
 const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
@@ -39,7 +45,7 @@ export type WhatsAppTemplateDefinition = Readonly<{
  */
 export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
   new_request: Object.freeze({
-    name: "alpha_new_request",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.new_request,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "لديك طلب جديد. افتح Alpha Traders لمراجعته.",
@@ -47,7 +53,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   request_accepted: Object.freeze({
-    name: "alpha_request_accepted",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.request_accepted,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "تم قبول طلبك. افتح Alpha Traders للمتابعة.",
@@ -55,7 +61,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   request_declined: Object.freeze({
-    name: "alpha_request_declined",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.request_declined,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "تم رفض طلبك. افتح Alpha Traders للاطلاع على التفاصيل.",
@@ -63,7 +69,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   trade_update: Object.freeze({
-    name: "alpha_trade_update",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.trade_update,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "يوجد تحديث جديد على طلبك أو في غرفة المتابعة. افتح Alpha Traders.",
@@ -71,7 +77,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   trade_room_message: Object.freeze({
-    name: "alpha_trade_room_message",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.trade_room_message,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "توجد رسالة جديدة بانتظارك في غرفة المتابعة النشطة. افتح Alpha Traders لقراءتها.",
@@ -79,7 +85,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   trade_room_reminder: Object.freeze({
-    name: "alpha_trade_room_reminder",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.trade_room_reminder,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "هناك مشارك بانتظارك في غرفة المتابعة النشطة. افتح Alpha Traders.",
@@ -87,7 +93,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   trade_completed: Object.freeze({
-    name: "alpha_request_completed",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.trade_completed,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "اكتمل طلبك. افتح Alpha Traders للاطلاع على التفاصيل.",
@@ -95,7 +101,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
     }),
   }),
   trade_cancelled: Object.freeze({
-    name: "alpha_request_cancelled",
+    name: CURRENCY_TRADE_WHATSAPP_TEMPLATES.trade_cancelled,
     languageCodes: Object.freeze({ ar: "ar", en: "en_US" }),
     previews: Object.freeze({
       ar: "تم إلغاء طلبك. افتح Alpha Traders للاطلاع على التفاصيل.",
@@ -105,6 +111,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
 } satisfies Record<WhatsAppEventType, WhatsAppTemplateDefinition>);
 
 export type WhatsAppReadinessRequirement =
+  | "currency_trade_policy"
   | "twilio_credentials" | "twilio_sender" | "utility_templates"
   | "send_enabled"
   | "policy_approved"
@@ -125,7 +132,7 @@ export type WhatsAppCloudReadiness = Readonly<{
   policyApproved: boolean;
   approvalReferenceRecorded: boolean;
   readyToSend: boolean;
-  state: "ready" | "disabled" | "awaiting_policy_approval" | "configuration_incomplete";
+  state: "ready" | "disabled" | "blocked_by_policy" | "awaiting_policy_approval" | "configuration_incomplete";
   missingRequirements: readonly WhatsAppReadinessRequirement[];
 }>;
 
@@ -190,8 +197,13 @@ export function getWhatsAppCloudReadiness(
   const webhookConfigured = twilio ? twilioConfig.credentialsConfigured && twilioConfig.senderConfigured : Boolean(values.META_WHATSAPP_APP_SECRET)
     && Boolean(values.META_WHATSAPP_WEBHOOK_VERIFY_TOKEN);
   const configured = outboundConfigured && webhookConfigured;
-  const readyToSend = sendEnabled && policyApproved && approvalReferenceRecorded && configured;
+  // Every current Utility event belongs to Alpha Exchange currency trading.
+  // Credential/template approval flags cannot override this use-case restriction.
+  const currencyTradePolicyBlocked = Object.keys(WHATSAPP_EVENT_TEMPLATES).every(isCurrencyTradeWhatsAppEvent);
+  const readyToSend = !currencyTradePolicyBlocked && sendEnabled && policyApproved && approvalReferenceRecorded && configured;
   const missingRequirements: WhatsAppReadinessRequirement[] = [];
+
+  if (currencyTradePolicyBlocked) missingRequirements.push("currency_trade_policy");
 
   if (!sendEnabled) missingRequirements.push("send_enabled");
   if (!policyApproved) missingRequirements.push("policy_approved");
@@ -209,13 +221,15 @@ export function getWhatsAppCloudReadiness(
     if (!values.META_WHATSAPP_WEBHOOK_VERIFY_TOKEN) missingRequirements.push("webhook_verify_token");
   }
 
-  const state = readyToSend
-    ? "ready"
-    : !sendEnabled
-      ? "disabled"
-      : !policyApproved || !approvalReferenceRecorded
-        ? "awaiting_policy_approval"
-        : "configuration_incomplete";
+  const state = currencyTradePolicyBlocked
+    ? "blocked_by_policy"
+    : readyToSend
+      ? "ready"
+      : !sendEnabled
+        ? "disabled"
+        : !policyApproved || !approvalReferenceRecorded
+          ? "awaiting_policy_approval"
+          : "configuration_incomplete";
 
   return Object.freeze({
     provider: twilio ? "twilio_whatsapp" : "meta_whatsapp_cloud",
@@ -434,6 +448,7 @@ export type WhatsAppAuthenticationSendInput = {
 };
 
 export type WhatsAppSendFailureReason =
+  | "currency_trade_policy_block"
   | "not_ready"
   | "invalid_recipient"
   | "invalid_event"
@@ -508,6 +523,7 @@ async function sendWhatsAppPayload(input: {
   payload: WhatsAppOutboundPayload;
   timeoutMs?: number;
 }): Promise<WhatsAppSendResult> {
+  if (isCurrencyTradeWhatsAppTemplate(input.payload.template.name)) return currencyTradeWhatsAppFailure();
   const controller = new AbortController();
   const timeoutMs = Math.max(25, Math.min(input.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS, 15_000));
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -566,6 +582,7 @@ async function sendWhatsAppPayload(input: {
 }
 
 export async function sendWhatsAppTemplate(input: WhatsAppSendInput): Promise<WhatsAppSendResult> {
+  if (isCurrencyTradeWhatsAppEvent(input.event)) return currencyTradeWhatsAppFailure();
   if (getWhatsAppCloudReadiness().provider === "twilio_whatsapp") {
     if (!getWhatsAppCloudReadiness().readyToSend) return { ok: false, retryable: false, reason: "not_ready", error: "WhatsApp sending is not enabled and approved." };
     if (!isWhatsAppEventType(input.event)) return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp notification event." };

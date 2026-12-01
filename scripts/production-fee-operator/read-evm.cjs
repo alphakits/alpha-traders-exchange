@@ -22,7 +22,7 @@ const verify=async (network,chainId,primary,witness) => {
   return {network,chainId,complete:true,blocks:progressed,workSeconds:+elapsedWork.toFixed(2),sampleSeconds:+((Date.now()-start)/1000).toFixed(2),initialCapacityRatio:+(chainSeconds/instantSeconds).toFixed(2)};
 };
 exports.checkRails=async () => {
- const cases=[["ERC20",1,["PublicNode","https://ethereum-rpc.publicnode.com"],["dRPC","https://eth.drpc.org"]],["BEP20",56,["BNB Chain","https://bsc-dataseed-public.bnbchain.org"],["PublicNode","https://bsc-rpc.publicnode.com"]]];
+ const cases=[["ERC20",1,["PublicNode","https://ethereum-rpc.publicnode.com"],["Flashbots","https://rpc.flashbots.net"]],["BEP20",56,["BNB Chain","https://bsc-dataseed-public.bnbchain.org"],["PublicNode","https://bsc-rpc.publicnode.com"]]];
  const checked=await Promise.all(cases.map(async spec=>{
   try{const report=await verify(...spec);console.log("ALPHA_PRIVATE_EVM "+JSON.stringify(report));return report;}
   catch{const report={network:spec[0],complete:false};console.log("ALPHA_PRIVATE_EVM "+JSON.stringify(report));return report;}
