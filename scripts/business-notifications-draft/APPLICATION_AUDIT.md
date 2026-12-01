@@ -96,3 +96,9 @@ The original rehearsal remains isolated: 62 Node tests and 36 DOM scenario/langu
 No messaging-provider charges were incurred by this work. Browser push uses the existing hosting and push infrastructure. Production SMS is not established as free: Vonage charges per SMS part, including parts of a long message. [Official charging explanation](https://api.support.vonage.com/hc/en-us/articles/217491638-How-will-I-be-charged-for-concatenated-SMS).
 
 The rollout should keep SMS disabled unless its separate gates are satisfied. Existing Twilio code is retained for compatibility; the new Vonage path never calls it. Both legacy Twilio send switches must be off to establish an account-wide Twilio shutdown in a future separately approved configuration change.
+
+## Follow-up transport hardening — 2026-12-01
+
+The isolated draft restricts the direct Twilio WhatsApp transport to the canonical phone-verification template; arbitrary configured aliases and absent or malformed authentication codes fail closed before any request. The existing eight currency-trade templates remain explicitly blocked. The canonical authentication template name is shared between the Meta and Twilio paths without a runtime dependency cycle. Both providers' WhatsApp requests refuse HTTP redirects so sensitive request data is not automatically forwarded to another endpoint.
+
+A Meta regression assertion for the redirect option was added. The additional Twilio regression-file update did not succeed and remains pending. The prior 498-test result and VALIDATION.json apply to the previously tested source, not these follow-up edits. Full suite, TypeScript, lint and device testing must be rerun before a release. No external send, number change, production deployment, or eligibility claim is made by this follow-up.
