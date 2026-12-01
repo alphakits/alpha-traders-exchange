@@ -325,6 +325,7 @@ describe("Meta WhatsApp authentication transport remains separately gated", () =
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://graph.facebook.com/v23.0/987654321098765/messages");
     expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("error");
     expect(init.headers).toEqual(expect.objectContaining({
       Authorization: "Bearer private-access-token",
       "Content-Type": "application/json",
