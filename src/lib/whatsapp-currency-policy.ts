@@ -1,5 +1,8 @@
 import type { WhatsAppNotificationEvent } from "@/types/alpha-exchange";
 
+/** Canonical authentication template name; the actual account approval must be verified separately. */
+export const WHATSAPP_AUTHENTICATION_TEMPLATE_NAME = "alpha_phone_verification";
+
 /**
  * These Alpha Exchange events facilitate a real/virtual-currency exchange.
  * WhatsApp Business Messaging Policy section 4 prohibits that use even when a
