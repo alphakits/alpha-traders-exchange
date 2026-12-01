@@ -1,7 +1,11 @@
 import "server-only";
 
 import { normalizeE164 } from "@/lib/notification-platform";
-import { currencyTradeWhatsAppFailure, isCurrencyTradeWhatsAppTemplate } from "@/lib/whatsapp-currency-policy";
+import {
+  currencyTradeWhatsAppFailure,
+  isCurrencyTradeWhatsAppTemplate,
+  WHATSAPP_AUTHENTICATION_TEMPLATE_NAME,
+} from "@/lib/whatsapp-currency-policy";
 import { getSiteUrl } from "@/lib/site-url";
 import type { WhatsAppSendResult, WhatsAppTemplateLocale } from "@/lib/whatsapp-platform";
 
@@ -37,27 +41,34 @@ export async function sendTwilioWhatsAppTemplate(input: {
 }): Promise<WhatsAppSendResult> {
   if (typeof input.templateName !== "string") return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp template." };
   if (isCurrencyTradeWhatsAppTemplate(input.templateName)) return currencyTradeWhatsAppFailure();
+  // The only non-trade template in the current reviewed application is phone
+  // verification. An arbitrary configured alias or OTP-shaped argument is not
+  // authorization to send an unreviewed message.
+  if (input.templateName !== WHATSAPP_AUTHENTICATION_TEMPLATE_NAME) {
+    return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp template." };
+  }
+  if (typeof input.code !== "string" || !/^\d{6}$/.test(input.code)) {
+    return { ok: false, retryable: false, reason: "invalid_otp", error: "Invalid verification code." };
+  }
   const env = process.env;
   const flag = (key: string) => env[key]?.trim().toLowerCase() === "true";
-  const authentication = input.code !== undefined;
   const config = getTwilioWhatsAppConfigurationStatus(env, [input.templateName]);
   const ready = env.ALPHA_EXCHANGE_WHATSAPP_PROVIDER?.trim().toLowerCase() === "twilio"
-    && flag(authentication ? "ALPHA_EXCHANGE_WHATSAPP_AUTH_SEND_ENABLED" : "ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED")
+    && flag("ALPHA_EXCHANGE_WHATSAPP_AUTH_SEND_ENABLED")
     && flag("ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED")
     && Boolean(env.ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVAL_REFERENCE?.trim())
-    && (!authentication || flag("ALPHA_EXCHANGE_WHATSAPP_AUTH_TEMPLATE_APPROVED"))
+    && flag("ALPHA_EXCHANGE_WHATSAPP_AUTH_TEMPLATE_APPROVED")
     && config.credentialsConfigured && config.senderConfigured && config.templatesConfigured;
   const from = getTwilioWhatsAppSender(env);
   const to = normalizeE164(input.to);
   if (!ready || !from || from === to) return { ok: false, retryable: false, reason: "not_ready", error: "WhatsApp delivery is not configured for this number." };
   if (!to) return { ok: false, retryable: false, reason: "invalid_recipient", error: "Enter a valid international phone number." };
-  if (authentication && !/^\d{6}$/.test(input.code ?? "")) return { ok: false, retryable: false, reason: "invalid_otp", error: "Invalid verification code." };
   const sid = contentSid(input.templateName, input.locale ?? "en", env)!;
   const payload = new URLSearchParams({
     To: `whatsapp:${to}`, From: `whatsapp:${from}`, ContentSid: sid,
     StatusCallback: new URL("/api/twilio/whatsapp/webhook", getSiteUrl()).toString(),
   });
-  if (authentication) payload.set("ContentVariables", JSON.stringify({ "1": input.code }));
+  payload.set("ContentVariables", JSON.stringify({ "1": input.code }));
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Math.max(250, Math.min(input.timeoutMs ?? 5_000, 5_000)));
   try {
@@ -65,7 +76,7 @@ export async function sendTwilioWhatsAppTemplate(input: {
       method: "POST", headers: {
         Authorization: `Basic ${Buffer.from(`${env.TWILIO_ACCOUNT_SID!.trim()}:${env.TWILIO_AUTH_TOKEN!.trim()}`).toString("base64")}`,
         "Content-Type": "application/x-www-form-urlencoded",
-      }, body: payload, signal: controller.signal,
+      }, body: payload, redirect: "error", signal: controller.signal,
     });
     const json = await response.json().catch(() => ({})) as { sid?: string; status?: string; code?: number };
     if (!response.ok || ["failed", "undelivered", "canceled"].includes(json.status ?? "")) return {
