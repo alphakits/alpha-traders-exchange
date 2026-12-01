@@ -3,6 +3,7 @@ import { OwnerDashboardReadError, ownerDashboardFailureFromError, ownerDashboard
 import { isOwnerDashboardSnapshot, ownerDashboardSnapshotDiagnostics } from "./owner-dashboard-snapshot";
 
 const path = "/api/alpha-exchange/admin-prep" as const;
+const overviewPath = "/api/alpha-exchange/admin-prep?view=overview" as const;
 const payload = { users: [{ id: "user-1" }], approvedSellers: [], purchaseRequests: [{ id: "request-1", messages: [{ imageUrl: "retained-history" }] }] };
 beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -179,5 +180,42 @@ describe("owner dashboard safe failure notices", () => {
     const failure = ownerDashboardFailureFromError(new OwnerDashboardReadError("http", { ...diagnostics, status: status as number }));
     expect(failure.status).toBeNull();
     expect(ownerDashboardFailureNotice(failure, "en").reference).toBe("ODR-HTTP");
+  });
+});
+
+describe("owner overview transport compatibility", () => {
+  it("retains the main dashboard's complete-body deadline beyond15s", async () => {
+    vi.useFakeTimers();
+    const response = Response.json(payload);
+    vi.spyOn(response, "json").mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(payload), 16_000)));
+    const fetcher = vi.fn<typeof fetch>(async () => response);
+    const read = readOwnerDashboardJson(overviewPath, fetcher);
+    await vi.advanceTimersByTimeAsync(16_001);
+    expect((await read).payload).toEqual(payload);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one30s budget and one transient retry for the opt-in GET", async () => {
+    vi.useFakeTimers();
+    const response = Response.json(payload);
+    vi.spyOn(response, "json").mockImplementation(() => new Promise(() => undefined));
+    const fetcher = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        return Response.json({}, { status: 503 });
+      }).mockResolvedValue(response);
+    const read = readOwnerDashboardJson(overviewPath, fetcher).catch(error => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await read).toMatchObject({ reason: "deadline", diagnostics: { attempts: 2 } });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.every(([url, init]) => url === overviewPath && init?.cache === "no-store" && !init?.method)).toBe(true);
+  });
+
+  it.each([401, 403])("does not retry or consume protected error bodies for overview HTTP%s", async status => {
+    const response = Response.json({ private: "never consumed" }, { status });
+    const body = vi.spyOn(response, "json");
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response);
+    expect(await readOwnerDashboardJson(overviewPath, fetcher)).toMatchObject({ ok: false, status, payload: null });
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(body).not.toHaveBeenCalled();
   });
 });

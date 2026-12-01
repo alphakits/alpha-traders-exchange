@@ -1,3 +1,4 @@
+import { markOwnerDashboardOverviewReadModel, ownerDashboardOverviewPurchaseRequests, requireOwnerDashboardOverviewUser, OwnerDashboardOverviewAccessError, type OwnerDashboardOverviewReadModel } from "@/lib/owner-dashboard-overview-read-model";
 import { commissionIsResolved } from "./commission-owner-resolution";
 import { assertWritableExchangeSnapshot, markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
 import { normalizeRolesForUser } from "@/lib/roles";
@@ -696,8 +697,11 @@ const ADMIN_DASHBOARD_TABLE_LIMITS: Partial<Record<SnapshotTableName, number>> =
  * candidates so duplicate/conflicting proofs still fail closed. This query
  * changes only the broad dashboard read; canonical snapshot reads are intact.
  */
-function buildAdminDashboardSnapshotSql(tableNames: readonly SnapshotTableName[]) {
-  const sql = buildAggregatedSnapshotSql(tableNames.filter(name => name !== "audit_logs"), ADMIN_DASHBOARD_TABLE_LIMITS);
+function buildAdminDashboardSnapshotSql(tableNames: readonly SnapshotTableName[], overview = false) {
+  let sql = buildAggregatedSnapshotSql(tableNames.filter(name => name !== "audit_logs" && !(overview && name === "purchase_requests")), ADMIN_DASHBOARD_TABLE_LIMITS);
+  if (overview && tableNames.includes("purchase_requests")) {
+    sql += `, (${OWNER_PENDING_LISTINGS_REQUEST_SQL}) as "purchase_requests"`;
+  }
   if (!tableNames.includes("audit_logs")) return sql;
   return `${sql},
     coalesce((
@@ -4136,6 +4140,62 @@ export class AlphaExchangeRepository {
       }
     }
     throw new Error("Pending listings read retry exhausted.");
+  }
+
+  /** Owner overview is detached; chat bytes remain in canonical storage and full history reads. */
+  async loadOwnerDashboardOverviewReadModel(viewerUserId?: string): Promise<OwnerDashboardOverviewReadModel> {
+    await this.ensureReady();
+    const readMemory = () => {
+      const source = getLatestAvailableFallbackSnapshot();
+      requireOwnerDashboardOverviewUser(source.users, viewerUserId);
+      source.purchaseRequests = ownerDashboardOverviewPurchaseRequests(source.purchaseRequests);
+      return markOwnerDashboardOverviewReadModel(source);
+    };
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return readMemory();
+    const selectedNames = ADMIN_DASHBOARD_SNAPSHOT_TABLE_GROUPS.flat();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let client: PoolClient | null = null;
+      try {
+        client = await pool.connect();
+        await client.query("begin transaction isolation level repeatable read read only");
+        const aggregateRow: AggregatedSnapshotRow = {};
+        for (let index = 0; index < ADMIN_DASHBOARD_SNAPSHOT_TABLE_GROUPS.length; index += 1) {
+          const result = await client.query<AggregatedSnapshotRow>(buildAdminDashboardSnapshotSql(ADMIN_DASHBOARD_SNAPSHOT_TABLE_GROUPS[index], true));
+          if (result.rows[0]) Object.assign(aggregateRow, result.rows[0]);
+          // The first group contains canonical users and applications. Authorize
+          // in this same database view before loading private operational rows.
+          if (index === 0) requireOwnerDashboardOverviewUser((aggregateRow.users ?? []) as AlphaExchangeUser[], viewerUserId);
+        }
+        await client.query("commit");
+        client.release(); client = null;
+        return markOwnerDashboardOverviewReadModel(snapshotFromAggregatedRow(aggregateRow, selectedNames));
+      } catch (error) {
+        if (client) {
+          if (!(error instanceof Error && /query read timeout/i.test(error.message))) {
+            try { await client.query("rollback"); } catch { /* discard the failed checkout */ }
+          }
+          client.release(true);
+        }
+        if (error instanceof OwnerDashboardOverviewAccessError) throw error;
+        if (attempt === 0 && isTransientReadError(error)) {
+          logEvent("warn", { event: "alpha_exchange_repository_read_retry", outcome: "failed",
+            reason: "transient_database_read_failure", metadata: { operation: "owner_dashboard_overview",
+              attempt: attempt + 1, ...databaseErrorMetadata(error) } });
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        if (isProductionSecurityRuntime()) {
+          logEvent("error", { event: "alpha_exchange_repository_owner_overview_load", outcome: "failed",
+            reason: "durable_persistence_unavailable", metadata: databaseErrorMetadata(error) });
+          throw new Error("Durable Alpha Exchange persistence is unavailable.");
+        }
+        logEvent("warn", { event: "alpha_exchange_repository_owner_overview_load", outcome: "failed",
+          reason: "local_memory_fallback_enabled", metadata: databaseErrorMetadata(error) });
+        return readMemory();
+      }
+    }
+    throw new Error("Owner overview read retry exhausted.");
   }
 
   async loadSnapshot(): Promise<SnapshotWithVersion> {

@@ -30,7 +30,7 @@ describe("owner dashboard route and browser response contract", () => {
     };
     mocks.session.mockResolvedValue({ id: ownerId, role: "owner", roles: ["owner"], emailVerified: true });
     mocks.dashboard.mockResolvedValue(snapshot);
-    const fetcher = vi.fn(async () => GET());
+    const fetcher = vi.fn(async () => GET(new Request("https://example.test/api/alpha-exchange/admin-prep")));
     const read = await readOwnerDashboardJson("/api/alpha-exchange/admin-prep", fetcher as typeof fetch);
     expect(mocks.dashboard).toHaveBeenCalledWith(ownerId);
     expect(fetcher).toHaveBeenCalledWith("/api/alpha-exchange/admin-prep", expect.objectContaining({

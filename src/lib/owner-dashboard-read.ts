@@ -1,6 +1,7 @@
 /** Read-only transport for the owner dashboard. Never submits or replays a command. */
 export type OwnerDashboardReadPath =
   | "/api/alpha-exchange/admin-prep"
+  | "/api/alpha-exchange/admin-prep?view=overview"
   | "/api/alpha-exchange/admin/sms-deliveries"
   | "/api/admin/system-health"
   | "/api/alpha-exchange/admin/pending-listings"
@@ -88,10 +89,14 @@ export type OwnerDashboardJsonRead = {
   diagnostics: OwnerDashboardReadDiagnostics;
 };
 
+function isMainOwnerDashboardRead(path: OwnerDashboardReadPath) {
+  return path === "/api/alpha-exchange/admin-prep" || path === "/api/alpha-exchange/admin-prep?view=overview";
+}
+
 export async function readOwnerDashboardJson(
   path: OwnerDashboardReadPath,
   fetcher: typeof fetch = globalThis.fetch,
-  timeoutMs = path === "/api/alpha-exchange/admin-prep" ? 30_000 : 15_000,
+  timeoutMs = isMainOwnerDashboardRead(path) ? 30_000 : 15_000,
 ): Promise<OwnerDashboardJsonRead> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("Invalid read deadline");
   const controller = new AbortController();
@@ -99,7 +104,7 @@ export async function readOwnerDashboardJson(
   let diagnostics: OwnerDashboardReadDiagnostics = {
     path, status: null, jsonContentType: null, redirected: false, attempts: 0,
   };
-  const mayRetry = path === "/api/alpha-exchange/admin-prep";
+  const mayRetry = isMainOwnerDashboardRead(path);
   // One overall deadline includes headers, the entire body, and at most one
   // idempotent GET retry. A slow body must not receive a fresh second budget.
   const deadline = new Promise<never>((_, reject) => {

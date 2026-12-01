@@ -128,6 +128,39 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["en", "ar"] as const)("uses the explicit media-free overview read for the owner (%s)", async locale => {
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === "/api/alpha-exchange/admin-prep?view=overview")).toBe(true));
+  });
+
+  it("retains the existing read path for the nonowner component contract", async () => {
+    render(<AlphaExchangeAdminDashboard />);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === "/api/alpha-exchange/admin-prep")).toBe(true));
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("view=overview"))).toBe(false);
+  });
+
+  it.each(["en", "ar"] as const)("keeps independent evidence and full history reachable from the overview modal (%s)", async locale => {
+    navigationState.search = "section=purchase-requests&requestId=overview-request&details=1";
+    const purchaseRequests = [{ id: "overview-request", buyerId: "buyer-1", buyerName: "Buyer", sellerId: "seller-1", listingId: listing.id,
+      status: "completed", usdtAmount: "100", fiatAmount: "320", currency: "ILS", paymentMethod: "Bank Transfer", network: "TRC20",
+      messages: [{ id: "image-only", message: "", createdAt: "2026-09-23T00:00:00.000Z" }], timeline: [],
+      buyerEvidence: { id: "buyer-evidence", fileName: "buyer-receipt.png", mimeType: "image/png" },
+      sellerEvidence: { id: "seller-evidence", fileName: "seller-receipt.pdf", mimeType: "application/pdf" },
+      createdAt: "2026-09-23T00:00:00.000Z", updatedAt: "2026-09-23T00:00:00.000Z" }];
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ ...adminPayload(), purchaseRequests }));
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    const dialog = await screen.findByRole("dialog", { name: locale === "ar" ? "تفاصيل طلب الشراء" : "Purchase Request Details" });
+    expect(within(dialog).getByRole("link", { name: locale === "ar" ? "فتح سجل غرفة الصفقة" : "Open trade room history" }).getAttribute("href"))
+      .toBe(`/${locale}/trade-room/overview-request?view=history`);
+    for (const [side, extension] of [["buyer", "png"], ["seller", "pdf"]] as const) {
+      fireEvent.click(within(dialog).getByRole("button", { name: `${side}-receipt.${extension}` }));
+      const evidence = screen.getByRole("dialog", { name: `${side}-receipt.${extension}` });
+      expect(within(evidence).getByRole("link", { name: locale === "ar" ? "تنزيل الملف" : "Download file" }).getAttribute("href"))
+        .toBe(`/api/alpha-exchange/purchase-requests/overview-request/evidence/${side}-evidence`);
+      fireEvent.click(within(evidence).getByRole("button", { name: locale === "ar" ? "إغلاق" : "Close" }));
+    }
+  });
+
   it.each(["en", "ar"] as const)("keeps account security reachable while the dashboard read is pending or unavailable (%s)", async locale => {
     navigationState.search = "";
     let finishRead!: (response: Response) => void;

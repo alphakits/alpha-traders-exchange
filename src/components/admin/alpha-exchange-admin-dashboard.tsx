@@ -1,4 +1,6 @@
 "use client";
+
+import type { OwnerDashboardOverviewPurchaseRequest } from "@/lib/owner-dashboard-overview-read-model";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { formatMeasuredResponseTime, sellerRatingDisplay, sellerScoreDisplay } from "@alpha-traders/contracts";
 import { csvRow } from "@/lib/csv";
@@ -103,7 +105,7 @@ type AdminPayload = {
   applications: SellerApplication[];
   approvedSellers: AdminSeller[];
   listings: MarketplaceListing[];
-  purchaseRequests: PurchaseRequest[];
+  purchaseRequests: OwnerDashboardOverviewPurchaseRequest[];
   disputes: TradeDisputeCase[];
   commissionRecords: CommissionRecord[];
   auditLogs: AuditLogEntry[];
@@ -585,7 +587,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const [requestsStatus, setRequestsStatus] = useState<"all" | "active" | PurchaseRequest["status"]>("all");
   const [requestsSort, setRequestsSort] = useState<"newest" | "oldest">("newest");
   const [requestsPage, setRequestsPage] = useState(1);
-  const [selectedRequest, setSelectedRequest] = useState<PurchaseRequest | null>(null);
+  const [selectedRequest, setSelectedRequest] = useState<OwnerDashboardOverviewPurchaseRequest | null>(null);
 
   const [commissionsQuery, setCommissionsQuery] = useState("");
   const [commissionsSort, setCommissionsSort] = useState<"newest" | "oldest" | "highest">("newest");
@@ -789,7 +791,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     setError(null);
     setSmsHistoryState("loading");
     try {
-      const response = await readOwnerDashboardJson("/api/alpha-exchange/admin-prep");
+      const response = await readOwnerDashboardJson(isOwner ? "/api/alpha-exchange/admin-prep?view=overview" : "/api/alpha-exchange/admin-prep");
       if (!current()) return null;
       if (response.status === 401 || response.status === 403) {
         clearOwnerReadData();
@@ -844,7 +846,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
       dashboardReadsInFlight.current--;
       if (current()) setLoading(false);
     }
-  }, [clearOwnerReadData, fetchSmsDeliveries, router]);
+  }, [clearOwnerReadData, fetchSmsDeliveries, isOwner, router]);
 
   useEffect(() => {
     // Keep the existing access recheck when language navigation changes the page.

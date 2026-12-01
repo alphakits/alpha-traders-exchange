@@ -11,6 +11,7 @@ export type OwnerPendingListingsReadModel = AlphaExchangeDb & {
 
 export type WritableExchangeSnapshot = AlphaExchangeDb & {
   __ownerPendingListingsReadOnly?: never;
+  __ownerDashboardOverviewReadOnly?: never;
 };
 
 export function markOwnerPendingListingsReadModel(db: AlphaExchangeDb): OwnerPendingListingsReadModel {
@@ -21,6 +22,9 @@ export function markOwnerPendingListingsReadModel(db: AlphaExchangeDb): OwnerPen
 }
 
 export function assertWritableExchangeSnapshot(db: AlphaExchangeDb) {
+  if ("__ownerDashboardOverviewReadOnly" in db) {
+    throw new Error("Owner overview read models cannot be saved as canonical snapshots.");
+  }
   if ("__ownerPendingListingsReadOnly" in db) {
     throw new Error("Pending-listings read models cannot be saved as canonical snapshots.");
   }

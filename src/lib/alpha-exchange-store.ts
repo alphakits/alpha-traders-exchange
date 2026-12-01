@@ -1,3 +1,5 @@
+import { ownerDashboardOverviewPurchaseRequests, requireOwnerDashboardOverviewUser } from "@/lib/owner-dashboard-overview-read-model";
+import { assertWritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
 import type { OwnerPendingListingsDashboardData } from "@/lib/owner-pending-listings-read-model";
 import { applyOwnerCommissionResolution, commissionIsResolved, OwnerCommissionValidationError, requireOwnerCommissionOperationId } from "./commission-owner-resolution";
 import { assertOwnerCommissionStorageReady } from "./commission-owner-resolution-runtime";
@@ -4424,6 +4426,7 @@ async function writeDb(
     beforeWrite?: () => Promise<void>;
   },
 ) {
+  assertWritableExchangeSnapshot(db);
   const normalized = normalizeDb(db);
   ensureDisplayNumbers(normalized);
   const tables = options?.selectedTables ?? ["(all)"];
@@ -18735,7 +18738,8 @@ export async function sendAdminAnnouncementTest(input: {
 }
 
 async function ensureTrustSnapshots(db: AlphaExchangeDb) {
-  if (db.trustSnapshots.length) return false;
+  // Detached overview reads bootstrap through a separate fresh canonical snapshot.
+  if ("__ownerDashboardOverviewReadOnly" in db || db.trustSnapshots.length) return false;
   await recalculateTrustEngine(db, { reason: "System initialization", triggeredBy: "system" });
   return true;
 }
@@ -20764,6 +20768,29 @@ export async function getAdminPrepDashboardData(viewerUserId?: string) {
     await writeDb(db, { selectedTables: TRUST_INIT_TABLES });
   }
 
+  return buildAdminPrepDashboardData(db, viewerUserId);
+}
+
+/** This opt-in view omits only chat media that the dashboard never renders. */
+export async function getOwnerDashboardOverviewData(viewerUserId: string) {
+  const repository = await getAlphaExchangeRepository();
+  let db = normalizeDb(await repository.loadOwnerDashboardOverviewReadModel(viewerUserId));
+  if (!db.trustSnapshots.length) {
+    // Never initialize or persist trust from a projection. Revalidate authority
+    // against this fresh canonical snapshot before any initialization write.
+    const canonical = normalizeDb(await repository.loadSnapshot());
+    requireOwnerDashboardOverviewUser(canonical.users, viewerUserId);
+    if (await ensureTrustSnapshots(canonical)) {
+      await writeDb(canonical, { selectedTables: TRUST_INIT_TABLES, cacheResult: false });
+    }
+    // A concurrent role/disabled change is checked again inside the refreshed view.
+    db = normalizeDb(await repository.loadOwnerDashboardOverviewReadModel(viewerUserId));
+  }
+  const data = await buildAdminPrepDashboardData(db, viewerUserId);
+  return { ...data, purchaseRequests: ownerDashboardOverviewPurchaseRequests(data.purchaseRequests) };
+}
+
+async function buildAdminPrepDashboardData(db: AlphaExchangeDb, viewerUserId?: string) {
   const [summary, applications, approvedSellers, listings, purchaseRequests, commissionRecords, auditLogs, trustEngine, ownerBusiness, privateBeta, listingReliability, enforcement] = await Promise.all([
     getAlphaExchangeSummaryForAdmin(db),
     getAllSellerApplicationsForAdmin(db, viewerUserId),
