@@ -2633,7 +2633,8 @@ describe("guided cash-trade completion", () => {
     const repository = await getAlphaExchangeRepository();
     const persist = repository.saveSnapshot.bind(repository);
     let attempts = 0;
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent");
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopPublishingObserver = tradeRealtime.subscribeRealtimeEvents(publish);
     const save = vi.spyOn(repository, "saveSnapshot").mockImplementation(async (incoming, options) => {
       attempts++;
       if (attempts === 3 && committedByOtherWriter) await persist(incoming);
@@ -2658,7 +2659,7 @@ describe("guided cash-trade completion", () => {
         expect(publish.mock.calls.filter(([event]) => event.type.startsWith("notification.") || event.type === "reputation.updated")).toHaveLength(0);
       }
       expect(save).toHaveBeenCalledTimes(3);
-    } finally { save.mockRestore(); publish.mockRestore(); }
+    } finally { save.mockRestore(); stopPublishingObserver(); }
   });
 
   it.each(["commit", "core_failure", "trust_failure"])("publishes completion and promotion only after their commits (%s)", async outcome => {
@@ -2669,7 +2670,8 @@ describe("guided cash-trade completion", () => {
     for (const user of currentSnapshot().users) user.notificationPreferences!.inApp = false;
     const repository = await getAlphaExchangeRepository();
     const persist = repository.saveSnapshot.bind(repository);
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent");
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopPublishingObserver = tradeRealtime.subscribeRealtimeEvents(publish);
     const email = vi.spyOn(marketplaceEmail, "sendMarketplaceEmail").mockResolvedValue({ ok: true });
     let saves = 0;
     const save = vi.spyOn(repository, "saveSnapshot").mockImplementation(async (incoming, options) => {
@@ -2716,7 +2718,7 @@ describe("guided cash-trade completion", () => {
       expect(save).toHaveBeenCalledTimes(2);
       expect(email).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenCalledTimes(publications);
-    } finally { save.mockRestore(); publish.mockRestore(); email.mockRestore(); }
+    } finally { save.mockRestore(); stopPublishingObserver(); email.mockRestore(); }
   });
 
   it("preserves newer account security changes when delayed completion trust work runs", async () => {

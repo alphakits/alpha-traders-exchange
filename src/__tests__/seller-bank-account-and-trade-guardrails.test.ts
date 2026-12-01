@@ -324,7 +324,8 @@ describe("seller bank accounts and trade guardrails", () => {
     seedAcceptedBankTransferTrade();
     currentSnapshot().purchaseRequests[0].status = "pending";
     const repository = await getAlphaExchangeRepository();
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent").mockImplementation(() => {});
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopRealtimeObservation = tradeRealtime.subscribeRealtimeEvents(publish);
     const saveSnapshot = repository.saveSnapshot.bind(repository);
     const saveSpy = vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (incoming, options) => {
       const canonical = currentSnapshot() as AlphaExchangeDb & { __runtimeVersion: number };
@@ -342,7 +343,7 @@ describe("seller bank accounts and trade guardrails", () => {
       expect(publish).not.toHaveBeenCalled();
     } finally {
       saveSpy.mockRestore();
-      publish.mockRestore();
+      stopRealtimeObservation();
     }
     expect(currentSnapshot().purchaseRequests[0]).toMatchObject({ status: "pending", sensitivePaymentKind: "bank_details" });
     expect(currentSnapshot().purchaseRequests[0].closedAt).toBeUndefined();
@@ -387,7 +388,8 @@ describe("seller bank accounts and trade guardrails", () => {
     const before = structuredClone(currentSnapshot().purchaseRequests[0]);
     const repository = await getAlphaExchangeRepository();
     const saveSnapshot = repository.saveSnapshot.bind(repository);
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent").mockImplementation(() => {});
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopRealtimeObservation = tradeRealtime.subscribeRealtimeEvents(publish);
     const saveSpy = vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (incoming, options) => {
       const canonical = currentSnapshot() as AlphaExchangeDb & { __runtimeVersion: number };
       if (change === "evidence") canonical.tradeEvidenceFiles.push({
@@ -406,7 +408,7 @@ describe("seller bank accounts and trade guardrails", () => {
       expect(publish).not.toHaveBeenCalled();
     } finally {
       saveSpy.mockRestore();
-      publish.mockRestore();
+      stopRealtimeObservation();
     }
     expect(currentSnapshot().purchaseRequests[0]).toEqual(before);
     expect(currentSnapshot().auditLogs.some(log => log.action === "trade_closed_manually")).toBe(false);
@@ -435,7 +437,8 @@ describe("seller bank accounts and trade guardrails", () => {
     const before = structuredClone(currentSnapshot());
     const repository = await getAlphaExchangeRepository();
     const saveSnapshot = repository.saveSnapshot.bind(repository);
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent").mockImplementation(() => {});
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopRealtimeObservation = tradeRealtime.subscribeRealtimeEvents(publish);
     const saveSpy = vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (incoming, options) => {
       const canonical = currentSnapshot() as AlphaExchangeDb & { __runtimeVersion: number };
       canonical.tradeEvidenceFiles.push({
@@ -453,7 +456,7 @@ describe("seller bank accounts and trade guardrails", () => {
       expect(publish).not.toHaveBeenCalled();
     } finally {
       saveSpy.mockRestore();
-      publish.mockRestore();
+      stopRealtimeObservation();
     }
     expect(currentSnapshot().purchaseRequests).toEqual(before.purchaseRequests);
     expect(currentSnapshot().marketplaceListings).toEqual(before.marketplaceListings);

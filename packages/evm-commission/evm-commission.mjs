@@ -24,14 +24,51 @@ export function httpsEvmRpc(operator, endpoint, headers = {}) {
   return {
     operator, host: url.hostname,
     async request(method, params) {
-      const response = await fetch(url, {
-        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
-        headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const deadline = Date.now() + 10_000;
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      const mayRetry = ["eth_chainId", "eth_getBlockByNumber", "eth_getBlockReceipts"].includes(method);
+      let rejectOnAbort;
+      const aborted = new Promise((_, reject) => {
+        rejectOnAbort = () => reject(Error("rpc_unavailable"));
+        signal.addEventListener("abort", rejectOnAbort, { once: true });
       });
-      if (!response.ok) throw Error("rpc_unavailable");
-      const data = await response.json();
-      if (data.error || data.id !== 1 || data.jsonrpc !== "2.0" || !Object.hasOwn(data, "result")) throw Error("rpc_unavailable");
-      return data.result;
+      const read = async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (signal.aborted) throw Error("rpc_unavailable");
+          const response = await fetch(url, {
+            method: "POST", redirect: "error", cache: "no-store", signal,
+            headers: { ...headers, "Content-Type": "application/json" }, body,
+          });
+          // Public nodes can briefly rate-limit a valid read. Retry only the
+          // same observation once, within its original deadline. Verification
+          // still requires both operators and the complete canonical receipt.
+          if (response.status === 429 && mayRetry && attempt === 0) {
+            if (response.body) void response.body.cancel().catch(() => {});
+            const retryAfter = response.headers.get("Retry-After");
+            const providerDelay = retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter.trim())
+              ? Number(retryAfter) * 1000 : retryAfter ? Date.parse(retryAfter) - Date.now() : 0;
+            const delay = Math.max(1000, Number.isFinite(providerDelay) ? providerDelay : 0);
+            if (signal.aborted || delay >= deadline - Date.now()) throw Error("rpc_unavailable");
+            await new Promise((resolve, reject) => {
+              const onAbort = () => { clearTimeout(wait); reject(Error("rpc_unavailable")); };
+              const wait = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, delay);
+              signal.addEventListener("abort", onAbort, { once: true });
+            });
+            continue;
+          }
+          if (!response.ok) throw Error("rpc_unavailable");
+          const data = await response.json();
+          if (signal.aborted || !data || typeof data !== "object" || data.error || data.id !== 1
+            || data.jsonrpc !== "2.0" || !Object.hasOwn(data, "result")) throw Error("rpc_unavailable");
+          return data.result;
+        }
+        throw Error("rpc_unavailable");
+      };
+      try { return await Promise.race([read(), aborted]); }
+      finally { clearTimeout(timer); signal.removeEventListener("abort", rejectOnAbort); }
     },
   };
 }

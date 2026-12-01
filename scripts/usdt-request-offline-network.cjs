@@ -33,6 +33,35 @@ if (!globalThis.__alphaUsdtOfflineNetworkGuard) {
   // This marker exists only in a process loaded through this network guard.
   // Fixture helpers refuse generic test-enabled servers without these guards.
   const originalEmit = http.Server.prototype.emit;
+  // Test-only receiver observation: WebKit does not expose native beacon bodies
+  // through request.postDataJSON(). Capture the actual bytes without consuming
+  // the stream early or changing the application's response/delivery behavior.
+  const analytics = { enabled: false, records: [], dropped: 0, problems: 0 };
+  const observeAnalytics = (request, response) => {
+    if (!analytics.enabled || request.method !== "POST" || request.url !== "/api/analytics/trade-room") return;
+    if (analytics.records.length >= 64) { analytics.dropped++; return; }
+    const record = { body: "", bodyBytes: 0, capturedBytes: 0, truncated: false,
+      ended: false, aborted: false, finished: false, status: null };
+    analytics.records.push(record);
+    const chunks = [];
+    const originalRequestEmit = request.emit;
+    request.emit = function (name, ...values) {
+      try {
+        if (name === "data") {
+          const chunk = Buffer.isBuffer(values[0]) ? values[0] : Buffer.from(values[0]);
+          record.bodyBytes += chunk.length;
+          const remaining = Math.max(0, 1024 - record.capturedBytes);
+          if (remaining) { const kept = chunk.subarray(0, remaining); chunks.push(kept); record.capturedBytes += kept.length; }
+          record.truncated = record.bodyBytes > record.capturedBytes;
+        } else if (name === "end") {
+          record.ended = true;
+          record.body = Buffer.concat(chunks).toString("utf8");
+        } else if (name === "aborted") record.aborted = true;
+      } catch { analytics.problems++; }
+      return originalRequestEmit.call(this, name, ...values);
+    };
+    response.once("finish", () => { record.finished = true; record.status = response.statusCode; });
+  };
   const quoteScenarios = process.env.ALPHA_USDT_OFFLINE_QUOTE_SCENARIOS === "1";
   const quoteFile = path.join(process.env.TMPDIR, "usdt-offline-quote.json");
   const originalSetHeader = http.ServerResponse.prototype.setHeader;
@@ -47,6 +76,22 @@ if (!globalThis.__alphaUsdtOfflineNetworkGuard) {
     return originalSetHeader.call(this, name, value);
   };
   http.Server.prototype.emit = function (event, ...args) {
+    if (event === "request" && args[0]?.url === "/__usdt-offline-analytics") {
+      const [request, response] = args;
+      const safe = request.headers["x-alpha-test-support"] === "enabled"
+        && process.env.ALPHA_E2E_TEST_SUPPORT === "1" && process.env.ALPHA_E2E_LOOPBACK_ONLY === "1"
+        && process.env.ALPHA_EXCHANGE_FORCE_INMEMORY_REPOSITORY === "1"
+        && process.env.ALPHA_USDT_REQUEST_EMAIL_DELIVERY_ENABLED === "0";
+      const valid = safe && ["GET", "POST", "DELETE"].includes(request.method);
+      if (valid && request.method !== "GET") {
+        analytics.enabled = request.method === "POST";
+        analytics.records = []; analytics.dropped = 0; analytics.problems = 0;
+      }
+      response.writeHead(valid ? 200 : 404, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(JSON.stringify(valid ? { kind: "alpha-usdt-offline-analytics-v1", ...analytics } : { error: "Not found." }));
+      return true;
+    }
+    if (event === "request") observeAnalytics(args[0], args[1]);
     if (event === "request" && args[0]?.method === "GET" && args[0]?.url === "/__usdt-offline-health") {
       const safe = process.env.ALPHA_EXCHANGE_FORCE_INMEMORY_REPOSITORY === "1"
         && process.env.ALPHA_USDT_REQUEST_EMAIL_DELIVERY_ENABLED === "0";

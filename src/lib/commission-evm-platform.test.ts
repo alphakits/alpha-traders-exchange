@@ -71,7 +71,7 @@ test("customer issuance, durable discovery, atomic cross-chain receipt attributi
     const host = url.hostname;
     providers.add(host); requests.push(String(init.body));
     const bsc = host === "bsc-dataseed-public.bnbchain.org" || host === "bsc-rpc.publicnode.com";
-    if (!bsc && host !== "ethereum-rpc.publicnode.com" && host !== "eth.drpc.org") throw Error("Unexpected provider");
+    if (!bsc && host !== "ethereum-rpc.publicnode.com" && host !== "rpc.flashbots.net") throw Error("Unexpected provider");
     if (outage && host === "bsc-rpc.publicnode.com") throw Error("Synthetic witness outage");
     const entries = bsc ? blocks.BEP20 : blocks.ERC20;
     let result;

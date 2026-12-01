@@ -4795,7 +4795,7 @@ async function readDbWithPersistedCommissionPaymentExpectedAmounts() {
     },
   });
   for (const request of committedReconciliation.requests) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, request) },
     });
@@ -5483,7 +5483,7 @@ export function reconcilePendingTradeTrust(): Promise<{ reconciled: number }> {
         // Publish only after commit acknowledgement. A failed transaction leaves
         // the durable intent pending for the next maintenance run.
         publications!.trustNotifications.forEach(publishNotificationPublication);
-        publications!.trustEvents.forEach(publishRealtimeEvent);
+        publications!.trustEvents.forEach(event => publishCommittedMutationEvent(event));
         for (const email of publications!.promotionEmails) await sendSellerPrestigePromotionEmail(email);
         reconciled += committedCount;
       } finally { await transaction?.close(); }
@@ -5787,15 +5787,19 @@ async function dispatchCommittedSms(db: AlphaExchangeDb, previousCount: number) 
     try {
       await dispatchSmsDelivery(deliveryIds);
     } catch (error) {
-      logEvent("error", {
-        event: "sms_delivery_dispatch",
-        outcome: "failed",
-        reason: "post_commit_dispatch_failed",
-        metadata: {
-          deliveryCount: deliveryIds.length,
-          errorType: error instanceof Error ? error.name : typeof error,
-        },
-      });
+      try {
+        logEvent("error", {
+          event: "sms_delivery_dispatch",
+          outcome: "failed",
+          reason: "post_commit_dispatch_failed",
+          metadata: {
+            deliveryCount: deliveryIds.length,
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+        });
+      } catch {
+        // The committed action and queued delivery outlive optional diagnostics.
+      }
     }
   };
   try {
@@ -6087,6 +6091,20 @@ function publishCommittedListingEvent(event: RealtimeEvent) {
     logEvent("warn", { event: "listing_realtime_publication", outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
   } catch {
     // Keep a diagnostic failure separate from the committed mutation result.
+  }
+}
+
+/** Only audited postcommit call sites use this; derivation/precommit publication is unchanged. */
+function publishCommittedMutationEvent(event: RealtimeEvent, source: "trade" | "seller_settings" | "economic_news" = "trade") {
+  try {
+    if (publishIsolatedRealtimeEvent(event)) return;
+  } catch {
+    // The durable mutation owns the result even if the dispatcher itself fails.
+  }
+  try {
+    logEvent("warn", { event: `${source}_realtime_publication`, outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
+  } catch {
+    // Diagnostics must not turn a committed action into a failed response.
   }
 }
 
@@ -7759,7 +7777,7 @@ export async function updateUserSellerSettings(input: {
   if (!committedUser) throw new Error("User not found.");
   if (accountPhoneChanged) schedulePhoneSecurityNotice(input.userId);
   if (input.onlineStatus && input.onlineStatus !== previousOnlineStatus) {
-    publishRealtimeEvent({ type: "seller.status_changed", recipientUserId: visibleUserPresence(committedUser, committedUser).presenceHidden ? input.userId : undefined, payload: { sellerId: input.userId, onlineStatus: input.onlineStatus } });
+    publishCommittedMutationEvent({ type: "seller.status_changed", recipientUserId: visibleUserPresence(committedUser, committedUser).presenceHidden ? input.userId : undefined, payload: { sellerId: input.userId, onlineStatus: input.onlineStatus } }, "seller_settings");
   }
   return committedUser;
 }
@@ -11356,7 +11374,7 @@ export async function updateTradeTerms(input: {
   if (!committed) throw new TradeBlockedError("trade-terms-invalid", "Could not confirm the trade proposal.", input.requestId);
   publishNotificationPublication(notificationPublication);
   const request = committed as PurchaseRequest;
-  publishRealtimeEvent({ type: "trade.status_changed", payload: { requestId: request.id, request, status: request.status, timeline: request.timeline, publishedAtEpochMs: Date.now() } });
+  publishCommittedMutationEvent({ type: "trade.status_changed", payload: { requestId: request.id, request, status: request.status, timeline: request.timeline, publishedAtEpochMs: Date.now() } });
   return request;
 }
 
@@ -11997,7 +12015,7 @@ export async function createPurchaseRequest(input: {
   const writeMs = Date.now() - writeStartedAt;
   await dispatchCommittedSms(db, priorSmsCount);
   const sseStartedAt = Date.now();
-  publishRealtimeEvent({
+  publishCommittedMutationEvent({
     type: "trade.request_created",
     payload: { request: enrichRequestWithEvidence(db, request) },
   });
@@ -12585,7 +12603,7 @@ export async function getTradeRoomData(input: {
       messages = [...(request.messages ?? [])]
         .sort((left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
       if (committedMessageIds.length) {
-        publishRealtimeEvent({
+        publishCommittedMutationEvent({
           type: "trade.message_updated",
           payload: { requestId: request.id, messageIds: [...committedMessageIds] },
         });
@@ -13043,8 +13061,8 @@ async function closePurchaseRequestManuallyAttempt(
   }
   const enriched = enrichRequestWithEvidence(db, db.purchaseRequests[requestIndex]);
   for (const publication of publications) publishNotificationPublication(publication);
-  publishArchivedTradeActionReminders(archivedActionReminders);
-  publishRealtimeEvent({
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
+  publishCommittedMutationEvent({
     type: "trade.status_changed",
     payload: {
       requestId: next.id,
@@ -13267,7 +13285,7 @@ export async function postTradeRoomMessage(input: {
   if (!committedResult) throw new Error("Failed to save message.");
   const sseStartedAt = Date.now();
   if (committedResult.created) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.message_created",
       payload: {
         requestId: committedResult.trade.id,
@@ -13455,7 +13473,7 @@ export async function postTradeRoomPoke(input: {
       }
     },
   });
-  publishRealtimeEvent({
+  publishCommittedMutationEvent({
     type: "trade.message_created",
     payload: { requestId: request.id, messageId: newestMessage.id },
   });
@@ -16258,8 +16276,8 @@ async function updatePurchaseRequestStatusAttempt(
   }
   const enriched = enrichRequestWithEvidence(db, db.purchaseRequests[requestIndex]);
   const sseStartedAt = Date.now();
-  publishArchivedTradeActionReminders(archivedActionReminders);
-  publishRealtimeEvent({
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
+  publishCommittedMutationEvent({
     type: "trade.status_changed",
     payload: {
       requestId: next.id,
@@ -17685,7 +17703,7 @@ export async function submitSellerCommissionWalletPayment(input: {
   });
   const writeMs = Date.now() - writeStartedAt;
   if (verification.verified && committed.request) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, committed.request) },
     });
@@ -17902,7 +17920,7 @@ export async function clearSellerCommissionDuesByAdmin(input: {
     });
   }
   for (const request of committedRequests) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, request) },
     });
@@ -18118,7 +18136,7 @@ export async function updateCommissionPaymentStatus(input: {
     if (!result) throw new Error("Failed to save commission status update.");
   }
   if (result.changed && result.request) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, result.request) },
     });
@@ -19088,7 +19106,7 @@ export async function createEconomicNewsNotification(input: {
   };
   apply(db);
   await writeDb(db, { selectedTables: NOTIFICATION_ONLY_TABLES, rebaseTables: tables, rebaseOnLatest: apply, cacheResult: false });
-  if (committed) publishRealtimeEvent({ type: "notification.created", payload: { notification: committed } });
+  if (committed) publishCommittedMutationEvent({ type: "notification.created", payload: { notification: committed } }, "economic_news");
 }
 
 export async function getNotificationsForUser(input: {
@@ -19669,7 +19687,7 @@ export async function openTradeDispute(input: {
   }
   for (const publication of notificationPublications) publishNotificationPublication(publication);
   if (result.created) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, result.request) },
     });
@@ -19776,7 +19794,7 @@ export async function resolveTradeDisputeByAdmin(input: {
   }
   for (const publication of notificationPublications) publishNotificationPublication(publication);
   if (result.changed) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: {
         requestId: result.request.id,
@@ -20001,7 +20019,17 @@ export async function forceCompleteTradeByAdmin(input: { requestId: string; reas
     completionMode: "admin_override",
     completionReason: input.reason,
   });
-  await result.deferredTrustWrite?.();
+  try {
+    await result.deferredTrustWrite?.();
+  } catch {
+    // Completion and its durable trust-reconciliation intent already committed.
+    // Maintenance retries pending trust work without repeating fees or inventory.
+    try {
+      logEvent("warn", { event: "owner_trade_trust_followup", outcome: "failed", reason: "post_commit_followup_failed" });
+    } catch {
+      // A diagnostic failure cannot reverse the acknowledged completion either.
+    }
+  }
   return result.request;
 }
 
@@ -20149,9 +20177,9 @@ export async function purgeMarketplaceSmokeTestByAdmin(input: { listingId: strin
 
   invalidateAlphaExchangeStoreCache();
 
-  publishRealtimeEvent({ type: "listing.removed", payload: { listingId: input.listingId } });
+  publishCommittedListingEvent({ type: "listing.removed", payload: { listingId: input.listingId } });
   for (const requestId of removedRequestIds) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { requestId, status: "cancelled", removed: true, publishedAtEpochMs: Date.now() },
     });
@@ -20280,9 +20308,9 @@ export async function forceCancelTradeByAdmin(input: { requestId: string; reason
     },
   });
   for (const publication of publications) publishNotificationPublication(publication);
-  publishArchivedTradeActionReminders(archivedActionReminders);
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
   const enriched = enrichRequestWithEvidence(db, next);
-  publishRealtimeEvent({
+  publishCommittedMutationEvent({
     type: "trade.status_changed",
     payload: {
       requestId: next.id,
@@ -20293,7 +20321,7 @@ export async function forceCancelTradeByAdmin(input: { requestId: string; reason
     },
   });
   if (listing) {
-    publishRealtimeEvent({
+    publishCommittedListingEvent({
       type: "listing.status_changed",
       recipientUserId: privateListingEventRecipient(db, listing),
       payload: { listingId: listing.id, status: listing.status },
@@ -20357,7 +20385,7 @@ async function updateFinishedTradeByAdmin(
   await apply(db);
   await writeDb(db, { selectedTables: ["purchase_requests", "audit_logs", "disputes"], rebaseOnLatest: apply });
   if (!committed) throw new Error("Failed to update trade.");
-  publishRealtimeEvent({ type: "trade.status_changed", payload: {
+  publishCommittedMutationEvent({ type: "trade.status_changed", payload: {
     requestId: committed.id, status: committed.status, timeline: committed.timeline, publishedAtEpochMs: Date.now(),
   } });
   return committed;
@@ -20721,7 +20749,7 @@ export async function reverifyCommissionByAdmin(input: { commissionId: string; a
     rebaseOnLatest: applyAdminReverification,
   });
   if (committed.newlySettled && committed.request) {
-    publishRealtimeEvent({
+    publishCommittedMutationEvent({
       type: "trade.status_changed",
       payload: { request: enrichRequestWithEvidence(db, committed.request) },
     });

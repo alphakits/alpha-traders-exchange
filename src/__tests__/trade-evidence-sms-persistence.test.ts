@@ -5,6 +5,8 @@ import type { Pool } from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { publishRealtimeEvent } from "@/lib/realtime";
+import * as notificationPlatform from "@/lib/notification-platform";
+import * as structuredLogging from "@/lib/structured-logging";
 import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, updatePurchaseRequestStatus, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
@@ -419,5 +421,68 @@ describe("disputed receipt lifecycle protection", () => {
     expect(after.disputes[0].status).toBe("resolved");
     expect(after.tradeEvidenceFiles).toHaveLength(1);
     expect(after.smsDeliveries).toHaveLength(1);
+  });
+});
+
+
+describe("committed SMS dispatch diagnostic isolation", () => {
+  async function prepareCashTrade() {
+    const db = await repository.loadSnapshot();
+    db.purchaseRequests[0].status = "payment_sent";
+    db.purchaseRequests[0].paymentMethod = "Face-to-Face (Meet in Person)";
+    db.marketplaceListings[0].paymentMethod = "Face-to-Face (Meet in Person)";
+    db.marketplaceListings[0].paymentMethods = ["Face-to-Face (Meet in Person)"];
+    await repository.saveSnapshot(db, { selectedTables: ["purchase_requests", "listings"] });
+    invalidateAlphaExchangeStoreCache();
+    vi.mocked(notificationPlatform.sendTwilioMessageWithRetry).mockClear();
+    return repository.loadSnapshot();
+  }
+  const confirmFunds = () => updatePurchaseRequestStatus({ requestId: "receipt-trade", actorUserId: "seller",
+    actorRole: "approved_seller", nextStatus: "funds_received" });
+
+  it.each(["provider", "delivery_storage"] as const)("keeps a committed action acknowledged when %s and its diagnostic both fail", async failure => {
+    const before = await prepareCashTrade();
+    const send = vi.spyOn(notificationPlatform, "sendTwilioMessageWithRetry");
+    if (failure === "provider") send.mockRejectedValue(new Error("Synthetic SMS provider failure"));
+    else send.mockResolvedValue({ ok: true, sid: "synthetic-sms", status: "sent", attempts: 1 });
+    const log = vi.spyOn(structuredLogging, "logEvent").mockImplementation((_level, entry) => {
+      if (entry.event === "sms_delivery_dispatch") throw new Error("Synthetic SMS diagnostic failure");
+    });
+    let commits = 0;
+    beforeQuery = sql => {
+      if (sql === "commit" && ++commits === 2 && failure === "delivery_storage") throw new Error("Synthetic SMS status persistence failure");
+    };
+    let result: Awaited<ReturnType<typeof confirmFunds>> | undefined;
+    let failureToCaller: unknown;
+    try { result = await confirmFunds(); } catch (error) { failureToCaller = error; }
+    beforeQuery = undefined;
+    expect(await status()).toBe("funds_received");
+    const after = await repository.loadSnapshot();
+    expect(after.smsDeliveries).toHaveLength(1);
+    expect(after.smsDeliveries![0]).toMatchObject({ status: "queued", retryCount: 0, eventType: "funds_received" });
+    expect(after.commissionRecords).toEqual(before.commissionRecords);
+    expect(after.marketplaceListings[0].availableAmount).toBe(before.marketplaceListings[0].availableAmount);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("error", expect.objectContaining({ event: "sms_delivery_dispatch", reason: "post_commit_dispatch_failed" }));
+    const retry = await confirmFunds();
+    expect(retry.statusChanged).toBe(false);
+    expect((await repository.loadSnapshot()).smsDeliveries).toEqual(after.smsDeliveries);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(failureToCaller).toBeUndefined();
+    expect(result?.request.status).toBe("funds_received");
+  });
+
+  it("keeps canonical commit failures visible and sends no SMS before commit", async () => {
+    const before = await prepareCashTrade();
+    const send = vi.spyOn(notificationPlatform, "sendTwilioMessageWithRetry");
+    beforeQuery = sql => { if (sql === "commit") throw new Error("Synthetic canonical funds confirmation rejection"); };
+    await expect(confirmFunds()).rejects.toThrow("Synthetic canonical funds confirmation rejection");
+    beforeQuery = undefined;
+    expect(await status()).toBe("payment_sent");
+    const after = await repository.loadSnapshot();
+    expect(after.purchaseRequests).toEqual(before.purchaseRequests);
+    expect(after.smsDeliveries).toEqual(before.smsDeliveries);
+    expect(after.commissionRecords).toEqual(before.commissionRecords);
+    expect(send).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest, PurchaseRequestStatus, UserRole } from "@/types/alpha-exchange";
 
 const mocks = vi.hoisted(() => ({
@@ -14,9 +14,6 @@ vi.mock("@/lib/rate-limit", () => ({
   checkSharedRateLimit: mocks.checkSharedRateLimit,
 }));
 
-vi.mock("@/lib/realtime", () => ({
-  publishRealtimeEvent: mocks.publishRealtimeEvent,
-}));
 
 vi.mock("@/lib/browser-push", () => ({ scheduleBrowserPushDelivery: vi.fn() }));
 
@@ -33,6 +30,9 @@ import { publicAccountId } from "@/lib/public-account-identity";
 import { OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { encryptCardlessCredential } from "@/lib/cardless-credential-crypto";
+import { subscribeRealtimeEvents } from "@/lib/realtime";
+
+let stopRealtimeObservation: (() => void) | undefined;
 
 const BUYER_ID = "buyer-1";
 const SELLER_ID = "seller-1";
@@ -145,8 +145,14 @@ describe("Trade Room participant communication", () => {
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
     invalidateAlphaExchangeStoreCache();
     mocks.publishRealtimeEvent.mockReset();
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = subscribeRealtimeEvents(mocks.publishRealtimeEvent);
     mocks.checkSharedRateLimit.mockReset();
     mocks.checkSharedRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0, reason: null });
+  });
+  afterEach(() => {
+    stopRealtimeObservation?.();
+    stopRealtimeObservation = undefined;
   });
 
   const meetingPoint = { version: 1, latitude: 32.123456, longitude: 35.654321, source: "meeting_point" } as const;

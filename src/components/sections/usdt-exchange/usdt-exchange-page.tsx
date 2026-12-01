@@ -68,7 +68,9 @@ import { appendLoginJourneyServerTimeline, appendLoginJourneyStep, finalizeLogin
 import { formatListingId, formatTradeId } from "@/lib/format-id";
 import { replaceExchangeEntityIdsWithHints } from "@/lib/alpha-exchange-display";
 import { prefetchTradeRoom } from "@/lib/trade-room-client";
-import { canBuyerCancelTrade, tradeActionConfirmationKey } from "@/lib/trade-room-actions";
+import { canBuyerCancelTrade, confirmsTradeRoomEvidence, tradeActionConfirmationKey, tradeRoomEvidenceId } from "@/lib/trade-room-actions";
+import { confirmsTradeRoomStatus } from "@/lib/smart-trade-guidance";
+import { confirmedWorkspaceBuyerReview, confirmedWorkspaceSellerResponse, confirmsWorkspaceBuyerReviewRead, confirmsWorkspaceSellerResponseRead, matchesWorkspaceTrade, runWorkspaceTradeMutation, workspaceRequestReceipt, type WorkspaceTradeMutationResult } from "@/lib/workspace-trade-mutation";
 import { getTradeRoomConversationDestination } from "@/lib/trade-room-notification-destination";
 import { commissionPaymentDestination, getCommissionPaymentNotificationDestination } from "@/lib/commission-payment-destination";
 import { groupOwnTrades } from "@/lib/trades-workspace";
@@ -1644,7 +1646,7 @@ export function UsdtExchangePage({
   const commissionPayableAmountDue = sellerCommissionStatus?.payableAmountDue
     ?? (sellerCommissionStatus?.pendingCount === 1 ? sellerCommissionStatus.amountDue : 0);
   const [requestActionKey, setRequestActionKey] = useState<string | null>(null);
-  const requestActionInFlightRef = useRef<string | null>(null);
+  const workspaceTradeMutationRef = useRef<{ key: string; actorId: string; controller: AbortController } | null>(null);
   const qaCommissionResetAttemptedRef = useRef(false);
   const [listingCreateForm, setListingCreateForm] = useState<ListingCreateForm>({
     availableAmount: "",
@@ -1806,6 +1808,22 @@ export function UsdtExchangePage({
   const [sellerEvidenceFiles, setSellerEvidenceFiles] = useState<Record<string, File | null>>({});
   const [sellerSafetyAcknowledgements, setSellerSafetyAcknowledgements] = useState<Record<string, boolean>>({});
   const [evidenceUploading, setEvidenceUploading] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setEvidenceUploading({});
+    setRequestActionKey(null);
+    return () => {
+      workspaceTradeMutationRef.current?.controller.abort();
+      workspaceTradeMutationRef.current = null;
+    };
+  }, [listingActorKey]);
+  useEffect(() => {
+    // Files and drafts belong to one account, including when a workspace stays
+    // mounted while the canonical session switches users.
+    setBuyerEvidenceFiles({});
+    setSellerEvidenceFiles({});
+    setTradeReviewDrafts({});
+    setSellerResponseDrafts({});
+  }, [sessionUser?.id]);
   const [notifications, setNotifications] = useState<AlphaExchangeNotification[]>([]);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState<number | null>(null);
   const [activityHistory, setActivityHistory] = useState<AlphaExchangeActivityLogEntry[]>([]);
@@ -1957,13 +1975,13 @@ export function UsdtExchangePage({
     };
   }, [listingActorKey, setSellerWorkspaceMessage]);
 
-  const refreshMyPurchaseRequests = useCallback((): Promise<PurchaseRequest[] | null> => {
+  const refreshMyPurchaseRequests = useCallback((options?: { force?: boolean }): Promise<PurchaseRequest[] | null> => {
     const userId = sessionUser?.id;
     if (!userId) return Promise.resolve(null);
     // Focus, polling, notifications and a button click share the same read.
     // They must not queue duplicate queries or overwrite newer account data.
     const current = purchaseRequestsReadRef.current;
-    if (current?.userId === userId) return current.promise;
+    if (current?.userId === userId && !options?.force) return current.promise;
     current?.controller.abort();
     const controller = new AbortController();
     const pending = { userId, controller, promise: Promise.resolve(null) as Promise<PurchaseRequest[] | null> };
@@ -4766,69 +4784,123 @@ export function UsdtExchangePage({
     });
   }
 
-  async function fileToDataUrl(file: File) {
-    return await new Promise<string>((resolve, reject) => {
+  function beginWorkspaceTradeMutation(request: PurchaseRequest, side: "buyer" | "seller", key: string) {
+    if (workspaceTradeMutationRef.current || !sessionUser || isSessionResolving) return null;
+    const context = sellerActionContextRef.current;
+    const current = context.requests.find(item => item.id === request.id);
+    if (context.userId !== sessionUser.id || !current
+      || current[side === "buyer" ? "buyerId" : "sellerId"] !== sessionUser.id
+      || tradeActionConfirmationKey(current) !== tradeActionConfirmationKey(request)) return null;
+    const actor = listingActorRef.current;
+    const mutation = { key, actorId: sessionUser.id, controller: new AbortController() };
+    workspaceTradeMutationRef.current = mutation;
+    return {
+      ...mutation,
+      isCurrent: () => notificationActorRef.current.mounted && workspaceTradeMutationRef.current === mutation
+        && actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch,
+      finish: () => {
+        if (workspaceTradeMutationRef.current === mutation) {
+          workspaceTradeMutationRef.current = null;
+          setRequestActionKey(null);
+        }
+      },
+    };
+  }
+
+  function acceptWorkspaceTrade(request: PurchaseRequest) {
+    setMyRequests(current => current.map(item => item.id === request.id ? request : item));
+  }
+
+  async function reconcileWorkspaceTrade(requestId: string) {
+    // A read already in flight before the write cannot acknowledge that write.
+    const requests = await refreshMyPurchaseRequests({ force: true });
+    return requests?.find(request => request.id === requestId);
+  }
+
+  function workspaceMutationFailure(result: WorkspaceTradeMutationResult<PurchaseRequest>, kind: "request" | "review" | "evidence") {
+    if (result.kind === "rejected") {
+      if ([401, 403, 409].includes(result.status)) void refreshCanonicalSession?.({ force: true });
+      return isAr ? safeErrorMessage(kind, true)
+        : (result.error ?? "The action was not saved. Your draft or file has been kept.");
+    }
+    if (result.kind === "preparation_failed") return isAr
+      ? "تعذر تجهيز العملية أو تغيّرت تفاصيل الصفقة. تم الاحتفاظ بالمسودة أو الملف؛ راجع الصفقة قبل المحاولة مجددًا."
+      : "The action could not be prepared or the trade details changed. Your draft or file has been kept; review the trade before trying again.";
+    return isAr
+      ? "تعذر تأكيد حفظ العملية. تم الاحتفاظ بالمسودة أو الملف. افتح غرفة الصفقة للتحقق من أحدث حالة قبل المحاولة مجددًا."
+      : "We could not confirm whether the action was saved. Your draft or file has been kept. Open the Trade Room to check the latest state before trying again.";
+  }
+
+  async function fileToDataUrl(file: File, signal: AbortSignal) {
+    return new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") resolve(reader.result);
-        else reject(new Error("Failed to read evidence file."));
+      const cleanup = () => signal.removeEventListener("abort", cancel);
+      const cancel = () => {
+        cleanup();
+        reader.abort();
+        reject(new DOMException("Request cancelled", "AbortError"));
       };
-      reader.onerror = () => reject(new Error("Failed to read evidence file."));
+      reader.onload = () => {
+        cleanup();
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Unable to read evidence file."));
+      };
+      reader.onerror = () => { cleanup(); reject(new Error("Unable to read evidence file.")); };
+      if (signal.aborted) { cancel(); return; }
+      signal.addEventListener("abort", cancel, { once: true });
       reader.readAsDataURL(file);
     });
   }
 
   async function uploadTradeEvidenceFile(requestId: string, side: "buyer" | "seller", file: File) {
+    const target = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+    if (!target) return false;
+    const setMessage = side === "buyer" ? setStatusMessage : setSellerWorkspaceMessage;
     if (!ALLOWED_EVIDENCE_TYPES.has(file.type)) {
-      const message = "Unsupported evidence format. Use PNG, JPG, JPEG, WEBP, or PDF.";
-      if (side === "buyer") setStatusMessage(message);
-      else setSellerWorkspaceMessage(message);
+      setMessage(isAr ? "صيغة الملف غير مدعومة. استخدم JPG أو PNG أو WEBP أو PDF." : "Unsupported file type. Use JPG, PNG, WEBP or PDF.");
       return false;
     }
     if (file.size > MAX_EVIDENCE_SIZE_BYTES) {
-      const message = isAr ? "ملف الإثبات كبير جدًا. الحد الأقصى 8 ميجابايت." : "Evidence file is too large. Maximum size is 8MB.";
-      if (side === "buyer") setStatusMessage(message);
-      else setSellerWorkspaceMessage(message);
+      setMessage(isAr ? "حجم الملف كبير جدًا. الحد الأقصى 8 ميغابايت." : "File is too large. Maximum size is 8 MB.");
       return false;
     }
-
     const evidenceKey = `${requestId}:${side}`;
-    setEvidenceUploading((prev) => ({ ...prev, [evidenceKey]: true }));
+    const mutation = beginWorkspaceTradeMutation(target, side, `evidence:${evidenceKey}`);
+    if (!mutation) return false;
+    let expected: { id: string; side: "buyer" | "seller"; mimeType: string; sizeBytes: number } | null = null;
+    const confirm = (received: PurchaseRequest | undefined) => expected && matchesWorkspaceTrade(target, received)
+      && confirmsTradeRoomEvidence(target, received, expected) ? received : null;
+    setEvidenceUploading(previous => ({ ...previous, [evidenceKey]: true }));
     try {
-      const fileData = await fileToDataUrl(file);
-      const response = await fetch(`/api/alpha-exchange/purchase-requests/${requestId}/evidence`, {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(requestId)}/evidence`,
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          side,
-          fileName: file.name,
-          mimeType: file.type,
-          sizeBytes: file.size,
-          fileData,
-        }),
+        timeoutMs: 30_000,
+        body: async signal => {
+          const fileData = await fileToDataUrl(file, signal);
+          const id = await tradeRoomEvidenceId({ requestId, actorId: mutation.actorId, side, mimeType: file.type, fileData });
+          const current = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+          if (!current || tradeActionConfirmationKey(current) !== tradeActionConfirmationKey(target)) throw new Error("Trade changed.");
+          expected = { id, side, mimeType: file.type, sizeBytes: file.size };
+          return { side, fileName: file.name, mimeType: file.type, sizeBytes: file.size, fileData };
+        },
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(requestId)),
       });
-      const payload = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        const message = isAr ? safeErrorMessage("evidence", true) : (payload.error ?? safeErrorMessage("evidence", false));
-        if (side === "buyer") setStatusMessage(message);
-        else setSellerWorkspaceMessage(message);
-        return false;
-      }
-      if (side === "buyer") {
-        setBuyerEvidenceFiles((prev) => ({ ...prev, [requestId]: null }));
-        setStatusMessage(isAr ? "تم رفع إثبات المشتري." : "Buyer evidence uploaded.");
-      } else {
-        setSellerEvidenceFiles((prev) => ({ ...prev, [requestId]: null }));
-        setSellerWorkspaceMessage(isAr ? "تم رفع إثبات البائع." : "Seller evidence uploaded.");
-      }
-      await refreshSellerWorkspace();
+      if (!mutation.isCurrent() || result.kind === "cancelled") return false;
+      if (result.kind !== "confirmed") { setMessage(workspaceMutationFailure(result, "evidence")); return false; }
+      acceptWorkspaceTrade(result.value);
+      if (side === "buyer") setBuyerEvidenceFiles(previous => ({ ...previous, [requestId]: previous[requestId] === file ? null : previous[requestId] }));
+      else setSellerEvidenceFiles(previous => ({ ...previous, [requestId]: previous[requestId] === file ? null : previous[requestId] }));
+      setMessage(side === "buyer"
+        ? (isAr ? "تم رفع إثبات المشتري." : "Buyer evidence uploaded.")
+        : (isAr ? "تم رفع إثبات البائع." : "Seller evidence uploaded."));
+      void refreshSellerWorkspace();
       return true;
-    } catch {
-      if (side === "buyer") setStatusMessage(safeErrorMessage("evidence", isAr));
-      else setSellerWorkspaceMessage(safeErrorMessage("evidence", isAr));
-      return false;
     } finally {
-      setEvidenceUploading((prev) => ({ ...prev, [evidenceKey]: false }));
+      if (mutation.isCurrent()) setEvidenceUploading(previous => ({ ...previous, [evidenceKey]: false }));
+      mutation.finish();
     }
   }
 
@@ -4837,37 +4909,38 @@ export function UsdtExchangePage({
     nextStatus: "accepted" | "declined" | "funds_received" | "usdt_release_pending" | "usdt_sent",
     options?: { safetyAcknowledged?: boolean },
   ) {
+    const targetRequest = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+    if (!targetRequest) return;
     const actionKey = `${requestId}:${nextStatus}`;
-    if (requestActionInFlightRef.current || requestActionKey) return;
-    const targetRequest = myRequests.find((request) => request.id === requestId);
-    if (!targetRequest || !sessionUser) return;
-    const confirmingUserId = sessionUser.id;
+    const mutation = beginWorkspaceTradeMutation(targetRequest, "seller", actionKey);
+    if (!mutation) return;
     const isPriceOffer = targetRequest.priceMode === "buyer_offer";
     const safetyAcknowledged = options?.safetyAcknowledged === true;
-    requestActionInFlightRef.current = actionKey;
     try {
       if (targetRequest.feePolicyVersion === "buyer_seller_1pct_v1" && ["accepted", "funds_received"].includes(nextStatus)
         && !await confirmAction(`${sellerFeeResponsibilityNotice(isAr ? "ar" : "en")}\n${targetRequest.currency} ${targetRequest.fiatAmount}`)) return;
-      const currentContext = sellerActionContextRef.current;
-      const currentRequest = currentContext.requests.find((request) => request.id === requestId);
-      if (currentContext.userId !== confirmingUserId || !currentRequest
-        || tradeActionConfirmationKey(currentRequest) !== tradeActionConfirmationKey(targetRequest)) {
+      if (!mutation.isCurrent()) return;
+      const currentRequest = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+      if (!currentRequest || tradeActionConfirmationKey(currentRequest) !== tradeActionConfirmationKey(targetRequest)) {
         setSellerWorkspaceMessage(isAr
           ? "تغيّرت الصفقة أثناء التأكيد. راجع تفاصيلها الحالية وحاول مجددًا."
           : "The trade changed while you were confirming. Review its current details and try again.");
         return;
       }
       setRequestActionKey(actionKey);
-      const response = await fetch(`/api/alpha-exchange/purchase-requests/${requestId}`, {
+      const confirm = (received: PurchaseRequest | undefined) => matchesWorkspaceTrade(targetRequest, received)
+        && confirmsTradeRoomStatus(targetRequest, received, nextStatus) ? received : null;
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(requestId)}`,
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus, safetyAcknowledged }),
+        body: () => ({ status: nextStatus, safetyAcknowledged }),
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(requestId)),
       });
-      const payload = (await response.json()) as { error?: string; request?: PurchaseRequest; destination?: string };
-      if (!response.ok) {
-        setSellerWorkspaceMessage(isAr ? safeErrorMessage("request", true) : (payload.error ?? safeErrorMessage("request", false)));
-        return;
-      }
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setSellerWorkspaceMessage(workspaceMutationFailure(result, "request")); return; }
+      acceptWorkspaceTrade(result.value);
       if (nextStatus === "accepted") setSellerWorkspaceMessage(isPriceOffer
         ? (isAr ? "تم قبول عرض السعر وإنشاء الصفقة بالسعر المتفق عليه." : "Price offer accepted. The trade was created at the agreed price.")
         : (isAr ? "تم قبول الطلب وإنشاء الصفقة." : "Request accepted and trade created."));
@@ -4875,19 +4948,11 @@ export function UsdtExchangePage({
       else if (nextStatus === "usdt_release_pending") setSellerWorkspaceMessage(isAr ? "بدأ إرسال USDT." : "USDT release started.");
       else if (nextStatus === "usdt_sent") setSellerWorkspaceMessage(isAr ? "تم تحديد USDT كمُرسل." : "USDT sent marked.");
       else setSellerWorkspaceMessage(isPriceOffer ? (isAr ? "تم رفض عرض السعر." : "Price offer declined.") : (isAr ? "تم رفض الطلب." : "Request declined."));
-      if (payload.request) {
-        setMyRequests((current) => current.map((request) => request.id === payload.request?.id ? payload.request : request));
-      }
-      if (nextStatus === "accepted" && navigateAfterSuccess(router, payload.destination, isAr ? "تم قبول الطلب بنجاح." : "Request accepted successfully.")) {
-        void refreshSellerWorkspace();
-        return;
-      }
-      await refreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(isAr ? "تعذر الاتصال بالخادم الآن. حاول مرة أخرى." : "Unable to reach the server right now. Please try again.");
+      if (nextStatus === "accepted") navigateAfterSuccess(router, buildTradeRoomDestination(result.value, mutation.actorId),
+        isAr ? "تم قبول الطلب بنجاح." : "Request accepted successfully.");
+      void refreshSellerWorkspace();
     } finally {
-      if (requestActionInFlightRef.current === actionKey) requestActionInFlightRef.current = null;
-      setRequestActionKey(null);
+      mutation.finish();
     }
   }
 
@@ -4967,69 +5032,96 @@ export function UsdtExchangePage({
   }
 
   async function handleBuyerTradeStatus(request: PurchaseRequest, nextStatus: "payment_sent" | "completed" | "cancelled") {
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    const payload = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      setStatusMessage(isAr ? safeErrorMessage("request", true) : (payload.error ?? safeErrorMessage("request", false)));
-      return;
-    }
-    const paymentMethod = normalizeMarketplacePaymentMethod(request.paymentMethod) ?? request.paymentMethod;
-    setStatusMessage(
-      nextStatus === "payment_sent"
-        ? (paymentMethod === "Cardless ATM Withdrawal"
-          ? (isAr ? "تم تحديد السحب كجاهز." : "Withdrawal marked as ready.")
-          : (isAr ? "تم تأكيد إرسال الدفعة." : "Payment sent confirmed."))
-        : nextStatus === "completed"
-          ? (isAr ? "اكتملت الصفقة وأصبح التقييم متاحًا." : "Trade completed. Review window is open.")
-          : (isAr ? "تم إلغاء الطلب." : "Request cancelled."),
-    );
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "buyer", `${request.id}:${nextStatus}`);
+    if (!mutation) return;
+    try {
+      const confirm = (received: PurchaseRequest | undefined) => matchesWorkspaceTrade(request, received)
+        && confirmsTradeRoomStatus(request, received, nextStatus) ? received : null;
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}`,
+        method: "PATCH",
+        body: () => ({ status: nextStatus }),
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(request.id)),
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setStatusMessage(workspaceMutationFailure(result, "request")); return; }
+      acceptWorkspaceTrade(result.value);
+      const paymentMethod = normalizeMarketplacePaymentMethod(request.paymentMethod) ?? request.paymentMethod;
+      setStatusMessage(
+        nextStatus === "payment_sent"
+          ? (paymentMethod === "Cardless ATM Withdrawal"
+            ? (isAr ? "تم تحديد السحب كجاهز." : "Withdrawal marked as ready.")
+            : (isAr ? "تم تأكيد إرسال الدفعة." : "Payment sent confirmed."))
+          : nextStatus === "completed"
+            ? (isAr ? "اكتملت الصفقة وأصبح التقييم متاحًا." : "Trade completed. Review window is open.")
+            : (isAr ? "تم إلغاء الطلب." : "Request cancelled."),
+      );
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   async function handleSubmitBuyerReview(request: PurchaseRequest) {
     const comment = String(tradeReviewDrafts[request.id] ?? "").trim();
-    if (!comment) {
-      setStatusMessage(safeErrorMessage("review", isAr));
+    if (!comment) { setStatusMessage(safeErrorMessage("review", isAr)); return; }
+    if (comment.length > 500) {
+      setStatusMessage(isAr ? "يجب ألا يتجاوز التقييم 500 حرف. تم الاحتفاظ بالمسودة." : "Reviews must be 500 characters or fewer. Your draft has been kept.");
       return;
     }
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "buyer_review", rating: 5, comment }),
-    });
-    await response.json();
-    if (!response.ok) {
-      setStatusMessage(safeErrorMessage("review", isAr));
-      return;
-    }
-    setTradeReviewDrafts((prev) => ({ ...prev, [request.id]: "" }));
-    setStatusMessage(isAr ? "تم إرسال التقييم." : "Review submitted.");
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "buyer", `buyer-review:${request.id}`);
+    if (!mutation) return;
+    const expected = { actorId: mutation.actorId, rating: 5, comment };
+    try {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}/review`,
+        method: "POST",
+        body: () => ({ mode: "buyer_review", rating: 5, comment }),
+        confirm: payload => confirmedWorkspaceBuyerReview(request, payload, expected),
+        reconcile: async () => {
+          const received = await reconcileWorkspaceTrade(request.id);
+          return confirmsWorkspaceBuyerReviewRead(request, received, expected) ? received : null;
+        },
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setStatusMessage(workspaceMutationFailure(result, "review")); return; }
+      acceptWorkspaceTrade(result.value);
+      setTradeReviewDrafts(previous => ({ ...previous, [request.id]: previous[request.id]?.trim() === comment ? "" : previous[request.id] }));
+      setStatusMessage(isAr ? "تم إرسال التقييم." : "Review submitted.");
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   async function handleSubmitSellerResponse(request: PurchaseRequest) {
     const message = String(sellerResponseDrafts[request.id] ?? "").trim();
-    if (!message) {
-      setSellerWorkspaceMessage(safeErrorMessage("review", isAr));
+    if (!message) { setSellerWorkspaceMessage(safeErrorMessage("review", isAr)); return; }
+    if (message.length > 500) {
+      setSellerWorkspaceMessage(isAr ? "يجب ألا يتجاوز الرد 500 حرف. تم الاحتفاظ بالمسودة." : "Replies must be 500 characters or fewer. Your draft has been kept.");
       return;
     }
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "seller_response", message }),
-    });
-    await response.json();
-    if (!response.ok) {
-      setSellerWorkspaceMessage(safeErrorMessage("review", isAr));
-      return;
-    }
-    setSellerResponseDrafts((prev) => ({ ...prev, [request.id]: "" }));
-    setSellerWorkspaceMessage(isAr ? "تم إرسال الرد على التقييم." : "Review response submitted.");
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "seller", `seller-response:${request.id}`);
+    if (!mutation) return;
+    const expected = { actorId: mutation.actorId, message };
+    try {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}/review`,
+        method: "POST",
+        body: () => ({ mode: "seller_response", message }),
+        confirm: payload => confirmedWorkspaceSellerResponse(request, payload, expected),
+        reconcile: async () => {
+          const received = await reconcileWorkspaceTrade(request.id);
+          return confirmsWorkspaceSellerResponseRead(request, received, expected) ? received : null;
+        },
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setSellerWorkspaceMessage(workspaceMutationFailure(result, "review")); return; }
+      acceptWorkspaceTrade(result.value);
+      setSellerResponseDrafts(previous => ({ ...previous, [request.id]: previous[request.id]?.trim() === message ? "" : previous[request.id] }));
+      setSellerWorkspaceMessage(isAr ? "تم إرسال الرد على التقييم." : "Review response submitted.");
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   const unreadNotificationsCount = notifications.filter((item) => !item.isRead).length;

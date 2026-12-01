@@ -28,6 +28,9 @@ RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UT
 # Preserve truthful receipt-upload outcomes after committed evidence and lifecycle writes.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/__tests__/trade-evidence-publication-commit-boundaries.test.ts src/__tests__/trade-evidence-route-commit-boundaries.test.ts src/__tests__/trade-evidence-sms-persistence.test.ts 'src/app/api/alpha-exchange/purchase-requests/[requestId]/evidence/route.test.ts' src/components/sections/trade-room/trade-evidence-viewer.test.tsx
 
+# Keep committed trade results, account-scoped workspace receipts, and bounded public RPC reads reliable.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 --no-file-parallelism src/__tests__/trade-lifecycle-publication-commit-boundaries.test.ts src/__tests__/workspace-trade-mutation-ui.test.tsx src/__tests__/workspace-trade-account-intent-routes.test.ts src/lib/commission-evm-rpc-transport.test.ts
+
 # Verify official results, timezones, calendar coverage, and authenticated News routes.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/economic-news src/components/news/news-page.test.tsx src/app/api/cron/economic-news/route.test.ts src/app/api/news/route.test.ts 'src/app/[locale]/news/page.test.tsx'
 
