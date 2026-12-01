@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": { "deploymentEnabled": { "draft/alpha-business-notifications-20261201": false } },
   "framework": "container",
   "installCommand": null,
   "buildCommand": null,

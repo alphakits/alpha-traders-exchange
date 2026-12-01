@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="Alpha Traders — isolated, offline business notification draft. No messages are sent and no phone is verified.">
+  <title>Alpha Traders · معاينة الإشعارات</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0c0e12;--panel:#14171d;--panel-soft:#181c24;--line:#2a2f3a;--text:#f2f3f6;--muted:#a9b0bd;--orange:#f3a65b;--green:#80d2ad;--blue:#a1c7f7;--pink:#e6adc3;--radius:20px}
+    *{box-sizing:border-box}
+    body{margin:0;background:radial-gradient(ellipse at 75% -20%,#51301b55,transparent 48%),var(--bg);color:var(--text);font:15px/1.65 Tahoma,Arial,sans-serif;min-height:100vh}
+    button,select{font:inherit}
+    button,select:enabled{cursor:pointer}
+    button:focus-visible,select:focus-visible{outline:3px solid var(--orange);outline-offset:4px}
+    button{touch-action:manipulation}
+    .shell{width:min(1120px,100%);margin:auto;padding:0 28px 36px}
+    .topbar{min-height:88px;display:flex;align-items:center;justify-content:space-between;gap:18px;border-bottom:1px solid var(--line);margin-bottom:38px}
+    .brand{display:flex;align-items:center;gap:12px;direction:ltr;flex-shrink:0}
+    .brand-mark{display:grid;place-items:center;width:39px;height:39px;border:1px solid #735438;border-radius:12px;background:linear-gradient(145deg,#32251c,#171719);font-weight:800;font-size:16px;letter-spacing:-1px;color:var(--orange)}
+    .wordmark{font-family:Arial,sans-serif;line-height:1.15;font-size:19px;font-weight:700;letter-spacing:-.3px}.wordmark span{color:var(--orange)}
+    .wordmark small{display:block;color:var(--muted);font-size:10px;font-weight:400;letter-spacing:2px;margin-top:6px}
+    .top-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end}
+    .draft-badge,.offline-badge{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;font-size:12px;font-weight:700;border-radius:999px;padding:4px 11px}
+    .draft-badge{border:1px solid #775436;color:#f8bf86;background:#f3a65b0b;letter-spacing:.7px;direction:ltr}
+    .offline-badge{background:#80d2ad0d;border:1px solid #80d2ad32;color:var(--green)}
+    .dot{width:6px;height:6px;border-radius:100%;background:currentColor;flex-shrink:0}
+    .language-switch{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:11px;background:#101319;direction:ltr}
+    .language-switch button{background:transparent;border:0;border-radius:7px;padding:4px 9px;color:var(--muted);min-height:33px;min-width:37px;font-size:12px}.language-switch button[aria-pressed="true"]{background:#2b303a;color:var(--text)}
+    .hero{display:flex;justify-content:space-between;align-items:flex-end;gap:28px;margin-bottom:26px}
+    .eyebrow{font:700 11px/1.5 Arial,sans-serif;letter-spacing:2px;color:var(--orange);margin-bottom:9px;direction:ltr;text-align:start}
+    html[dir="rtl"] .eyebrow{text-align:right}
+    h1{font-size:clamp(25px,4vw,36px);line-height:1.35;letter-spacing:-.6px;margin:0 0 11px;font-weight:700}
+    .hero p{color:var(--muted);max-width:620px;margin:0;font-size:14px;line-height:1.9}
+    .hero-side{display:flex;flex-direction:column;align-items:flex-end;gap:9px;flex-shrink:0}.hero-side small{font-size:11px;color:var(--muted)}
+    .metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:22px}
+    .metric{background:linear-gradient(160deg,#1c2028,#13161c);border:1px solid var(--line);border-radius:15px;padding:15px 17px;min-width:0}.metric small{display:block;color:var(--muted);font-size:11px;line-height:1.5}.metric strong{display:block;font:600 27px/1.4 Arial,sans-serif;font-variant-numeric:tabular-nums;margin-top:6px;color:var(--text);direction:ltr;text-align:start}.metric.safe strong{color:var(--green)}html[dir="rtl"] .metric strong{text-align:right}
+    .workspace{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:18px;align-items:stretch}
+    .panel{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);overflow:hidden;min-width:0}
+    .panel-head{padding:21px 22px 0;display:flex;align-items:center;justify-content:space-between;gap:10px}
+    h2{font-size:16px;line-height:1.5;margin:0;font-weight:700}
+    .section-number{color:#787f8f;font:12px/1.4 Arial,sans-serif;letter-spacing:1px}
+    .panel-body{padding:18px 22px 22px}.field-label{display:block;color:var(--muted);font-size:12px;margin-bottom:8px}
+    select{display:block;width:100%;min-height:48px;color:var(--text);border:1px solid #424958;border-radius:12px;padding:10px 12px;background:#101319;font-size:14px}
+    .run-button{margin-top:12px;min-height:47px;width:100%;border:1px solid #f1b77d;background:var(--orange);color:#21170f;font-weight:700;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:9px;transition:background .15s,transform .15s}.run-button:hover{background:#ffc081}.run-button:active{transform:translateY(1px)}.run-button .play{font-size:11px;direction:ltr}
+    .scenario-help{font-size:12px;color:var(--muted);min-height:3.3em;margin:12px 0 18px;line-height:1.75}
+    .small-heading{font-size:11px;font-weight:700;color:var(--muted);margin:0 0 9px}
+    .event-chips{display:flex;flex-wrap:wrap;gap:6px}.event-chip{border:1px solid #343946;border-radius:7px;background:#1a1e26;color:#d4d8e1;font-size:11px;padding:4px 8px}
+    .company{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;display:grid;gap:5px;font-size:12px}.company-line{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}.company-line span{color:var(--muted)}.company-line strong{font-weight:400;color:#dce1ea;overflow-wrap:anywhere;direction:ltr}
+    .message-panel{background:radial-gradient(ellipse at 50% 45%,#202c2b55,transparent 75%),#12171b;display:flex;flex-direction:column}
+    .message-stage{padding:24px;flex:1;display:flex;align-items:center;justify-content:center;min-height:265px}
+    .message-card{width:100%;max-width:366px;border:1px solid #3c504b;border-radius:18px;background:linear-gradient(145deg,#24332f,#1b2625);box-shadow:0 16px 42px #00000023;overflow:hidden}
+    .message-brand{display:flex;align-items:center;gap:10px;padding:16px 18px 12px;border-bottom:1px solid #a7cfb914}
+    .message-icon{width:34px;height:34px;border-radius:11px;background:#83caa51a;color:#a6e0c3;display:grid;place-items:center;font:bold 12px/1 Arial,sans-serif;direction:ltr}.message-brand strong{display:block;font:700 13px/1.5 Arial,sans-serif;direction:ltr;text-align:start}.message-brand small{display:block;color:#a3b7ae;font-size:10px}.message-tag{margin-inline-start:auto;font-size:9px;color:#c3d6cc;border:1px solid #82aa963e;border-radius:5px;padding:2px 6px;white-space:nowrap}
+    .message-content{padding:18px}.message-content h3{margin:0 0 9px;font-size:16px;line-height:1.65;color:#f2f7f4}.message-content p{margin:0;color:#d4e0da;font-size:13px;line-height:1.9;white-space:pre-line;overflow-wrap:anywhere;min-height:3em}.recipient-line{display:flex;gap:6px;align-items:center;margin-top:17px;font-size:11px;color:#9eb6aa}.recipient-line strong{color:#c3d8cd;font:600 11px/1.5 Arial,sans-serif;direction:ltr}
+    .simulated-footer{padding:10px 17px;background:#00000014;border-top:1px solid #a7cfb914;color:#a7c3b4;font-size:10px;text-align:center}
+    .message-note{display:flex;align-items:flex-start;gap:8px;margin:0 23px 20px;color:var(--muted);font-size:11px;line-height:1.8}.message-note .dot{margin-top:7px;color:var(--orange)}
+    .results{margin-top:18px}.results .panel-head{padding-bottom:17px;border-bottom:1px solid var(--line)}.result-count{font:11px/1.5 Arial,sans-serif;border:1px solid var(--line);border-radius:7px;padding:3px 8px;color:var(--muted);direction:ltr}
+    .result-rows{padding:4px 22px 9px}.delivery-entry{padding:15px 0;border-bottom:1px solid #262c35;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 15px}.delivery-entry:last-child{border-bottom:0}.entry-title{font-size:13px;font-weight:700;overflow-wrap:anywhere}.entry-id{color:#959eac;display:block;font:10px/1.6 Arial,sans-serif;direction:ltr;overflow-wrap:anywhere;text-align:start}.entry-detail{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 13px;color:var(--muted);font-size:11px}.entry-reason{grid-column:1/-1;font-size:11px;color:#c4cbd5;overflow-wrap:anywhere}.status{border:1px solid #a1c7f731;background:#a1c7f70a;color:var(--blue);font-size:10px;padding:3px 9px;border-radius:999px;align-self:start;white-space:nowrap}.status[data-status="blocked"]{color:var(--orange);background:#f3a65b0a;border-color:#f3a65b33}.status[data-status="suppressed"]{color:#c4b6e8;background:#c4b6e80b;border-color:#c4b6e830}.status[data-status="unknown"]{color:var(--pink);background:#e6adc30a;border-color:#e6adc333}.status[data-status="passed"]{color:var(--green);background:#80d2ad0b;border-color:#80d2ad33}
+    .bottom-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:18px}.checklist{list-style:none;padding:0;margin:0;display:grid;gap:12px}.checklist li{display:flex;gap:10px;align-items:flex-start;font-size:12px;color:#d5dbe5}.check-mark{display:grid;place-items:center;flex-shrink:0;width:18px;height:18px;border-radius:6px;margin-top:2px;border:1px solid #80d2ad45;background:#80d2ad0c;color:var(--green);font:12px/1 Arial,sans-serif}.check-mark.failed{color:var(--pink);border-color:#e6adc355;background:#e6adc310}.audit-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}.audit-list li{padding-inline-start:13px;border-inline-start:2px solid #414a57;font-size:11px;line-height:1.85}.audit-list strong{display:block;font-weight:400;color:#d6dce5;overflow-wrap:anywhere}.audit-list span{color:var(--muted);overflow-wrap:anywhere}
+    .boundary{margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px 22px;border:1px solid #55402e;background:#f3a65b04;border-radius:16px}.boundary h3{font-size:12px;color:#f1bf8d;margin:0 0 6px}.boundary p{font-size:11px;line-height:1.9;color:#b9b2ad;margin:0}.page-footer{display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;color:#949dab;font-size:10px;margin-top:22px}.page-footer strong{color:#b5beca;font-weight:400}.empty{font-size:12px;color:var(--muted);margin:14px 0}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.error-banner{color:#f3becd;background:#3e222b;border:1px solid #825365;border-radius:11px;padding:12px 15px;font-size:12px;margin:16px 0}.error-banner[hidden]{display:none}
+    @media(max-width:760px){.shell{padding:0 18px 28px}.topbar{min-height:84px;margin-bottom:27px}.hero{align-items:flex-start;gap:14px}.hero-side{display:none}.metrics{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.metric{grid-column:span 2;padding:12px}.metric:nth-child(-n+2){grid-column:span 3}.metric strong{font-size:25px}.workspace,.bottom-grid{grid-template-columns:1fr}.message-stage{min-height:245px}.boundary{gap:16px}.wordmark{font-size:17px}.brand{gap:9px}.top-actions{gap:8px}.top-actions>.draft-badge{display:none}}
+    @media(max-width:390px){.shell{padding:0 12px 24px}.topbar{gap:8px;min-height:79px}.brand-mark{width:32px;height:32px;border-radius:10px;font-size:13px}.wordmark{font-size:15px}.wordmark small{font-size:8px;letter-spacing:1.5px}.language-switch button{padding:3px 6px;min-width:29px;font-size:11px}.language-switch{gap:0}.hero p{font-size:12px}.panel-head{padding:18px 16px 0}.panel-body{padding:16px}.message-stage{padding:18px 16px}.message-note{margin-inline:16px}.result-rows{padding-inline:16px}.boundary{grid-template-columns:1fr;padding:17px}.metric small{font-size:10px}.metric strong{font-size:23px}.entry-detail{gap:5px 9px}}
+    @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand" aria-label="Alpha Traders">
+        <div class="brand-mark" aria-hidden="true">AT</div>
+        <div class="wordmark">Alpha <span>Traders</span><small>BUSINESS NOTIFICATIONS</small></div>
+      </div>
+      <div class="top-actions">
+        <span class="draft-badge"><span class="dot" aria-hidden="true"></span>DRAFT</span>
+        <div class="language-switch" role="group" aria-label="Language / اللغة / שפה">
+          <button type="button" data-locale="ar" aria-pressed="true" lang="ar" aria-label="العربية">عربي</button>
+          <button type="button" data-locale="en" aria-pressed="false" lang="en" aria-label="English">EN</button>
+          <button type="button" data-locale="he" aria-pressed="false" lang="he" aria-label="עברית">עב</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div>
+          <div class="eyebrow">ALPHA TRADERS / DRAFT</div>
+          <h1 id="page-title" data-i18n="title">معاينة إشعارات الأعمال</h1>
+          <p data-i18n="intro">جرّب وصول العرض، تغيّر حالة الصفقة ومنع التكرار. هذه محاكاة محلية ببيانات وهمية؛ لا تُرسل رسائل ولا تتصل بالمنصة الحيّة.</p>
+        </div>
+        <div class="hero-side">
+          <span class="offline-badge"><span class="dot" aria-hidden="true"></span><span data-i18n="offline">محلي · بدون اتصال</span></span>
+          <small data-i18n="draftOnly">مسودة مستقلة للمراجعة</small>
+        </div>
+      </section>
+
+      <section class="metrics" aria-label="نتائج المحاكاة" data-i18n-aria="metricsLabel">
+        <div class="metric safe"><small data-i18n="realSends">رسائل حقيقية أُرسلت</small><strong id="metric-real">0</strong></div>
+        <div class="metric safe"><small data-i18n="cost">تكلفة الإرسال</small><strong id="metric-cost">$0.00</strong></div>
+        <div class="metric"><small data-i18n="simulated">محاكاة مكتملة</small><strong id="metric-simulated">—</strong></div>
+        <div class="metric"><small data-i18n="blocked">محظورة بالإعدادات</small><strong id="metric-blocked">—</strong></div>
+        <div class="metric"><small data-i18n="suppressed">إشعارات مُنعت</small><strong id="metric-suppressed">—</strong></div>
+      </section>
+
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+      <div class="workspace">
+        <section class="panel" aria-labelledby="scenario-heading">
+          <div class="panel-head"><h2 id="scenario-heading" data-i18n="scenarioTitle">اختر تجربة</h2><span class="section-number" aria-hidden="true">01</span></div>
+          <div class="panel-body">
+            <label class="field-label" for="scenario" data-i18n="scenarioLabel">الحدث المطلوب اختباره</label>
+            <select id="scenario" aria-describedby="scenario-help"></select>
+            <button type="button" id="run-demo" class="run-button"><span class="play" aria-hidden="true">▶</span><span data-i18n="run">تشغيل المحاكاة</span></button>
+            <p id="scenario-help" class="scenario-help"></p>
+            <p class="small-heading" data-i18n="scopeTitle">أحداث غرفة التداول المهمة فقط</p>
+            <div class="event-chips" id="event-chips"></div>
+            <div class="company">
+              <div class="company-line"><span data-i18n="businessName">هوية الشركة</span><strong>Alpha Traders</strong></div>
+              <div class="company-line"><span data-i18n="companyEmail">بريد الشركة المعتمد للمسودة</span><strong id="business-email">alphatraders@alphatraders.co.il</strong></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel message-panel" aria-labelledby="message-heading">
+          <div class="panel-head"><h2 id="message-heading" data-i18n="messageTitle">شكل الإشعار</h2><span class="section-number" aria-hidden="true">02</span></div>
+          <div class="message-stage">
+            <article class="message-card" aria-label="رسالة تجريبية" data-i18n-aria="sampleMessage">
+              <div class="message-brand"><div class="message-icon" aria-hidden="true">AT</div><div><strong>Alpha Traders</strong><small data-i18n="companyNotification">إشعار من الشركة</small></div><span class="message-tag" data-i18n="sample">معاينة</span></div>
+              <div class="message-content"><h3 id="message-title">—</h3><p id="message-body">—</p><div class="recipient-line"><span data-i18n="sampleRecipient">مستلم تجريبي</span><strong id="message-recipient">AT-DEMO</strong></div></div>
+              <div class="simulated-footer" data-i18n="previewFooter">عرض محلي فقط · لا توجد رسالة مرسلة</div>
+            </article>
+          </div>
+          <p class="message-note"><span class="dot" aria-hidden="true"></span><span data-i18n="privacy">المعاينة لا تعرض أسماء شخصية أو أرقام هواتف أو معلومات دفع. شكل الرسالة لا يعني اعتمادها من واتساب.</span></p>
+        </section>
+      </div>
+
+      <section class="panel results" aria-labelledby="results-heading">
+        <div class="panel-head"><h2 id="results-heading" data-i18n="resultsTitle">نتيجة التجربة</h2><span class="result-count" id="result-count">0</span></div>
+        <div class="result-rows" id="result-rows"></div>
+      </section>
+
+      <div class="bottom-grid">
+        <section class="panel" aria-labelledby="checks-heading">
+          <div class="panel-head"><h2 id="checks-heading" data-i18n="checksTitle">فحوص هذه التجربة</h2><span class="section-number" aria-hidden="true">03</span></div>
+          <div class="panel-body"><ul class="checklist" id="checks-list"></ul></div>
+        </section>
+        <section class="panel" aria-labelledby="audit-heading">
+          <div class="panel-head"><h2 id="audit-heading" data-i18n="auditTitle">سجل القرارات</h2><span class="section-number" aria-hidden="true">04</span></div>
+          <div class="panel-body"><ol class="audit-list" id="audit-list"></ol></div>
+        </section>
+      </div>
+
+      <aside class="boundary" aria-label="حدود المسودة" data-i18n-aria="boundariesLabel">
+        <div><h3 data-i18n="whatsappTitle">واتساب · الإرسال الحقيقي مقفول</h3><p data-i18n="whatsappNote">إشعارات صفقات العملات الرقمية لا تُفعّل بهذه المسودة. تغيير صياغة الرسالة لا يلغي قيود سياسة واتساب؛ الاختبار هنا محلي فقط.</p></div>
+        <div><h3 data-i18n="otpTitle">التحقق برمز OTP · اختبار مستقل</h3><p data-i18n="otpNote">اختبارات التحقق تعمل محلياً خارج هذه المعاينة. لم يُرسل SMS، ولم يتم التحقق من أي رقم هاتف. التحقق الحقيقي يحتاج مزوّداً مؤهلاً خارج Twilio.</p></div>
+      </aside>
+      <p class="sr-only" id="run-announcement" aria-live="polite" aria-atomic="true"></p>
+      <noscript><p class="error-banner">هذه معاينة محلية تحتاج JavaScript لتشغيل المحاكاة. لا يتم إرسال أي رسالة. / JavaScript is required for the local simulation. No messages are sent.</p></noscript>
+    </main>
+    <footer class="page-footer"><strong>Alpha Traders · DRAFT</strong><span data-i18n="footer">بيانات وهمية · بدون اتصال · بدون إرسال · بدون رسوم إرسال</span></footer>
+  </div>
+
+  <script>
+  /*__ALPHA_ENGINE__*/
+
+  (function () {
+    'use strict';
+    const copy = {
+      ar: {
+        title:'معاينة إشعارات الأعمال', intro:'جرّب وصول العرض، تغيّر حالة الصفقة ومنع التكرار. هذه محاكاة محلية ببيانات وهمية؛ لا تُرسل رسائل ولا تتصل بالمنصة الحيّة.', offline:'محلي · بدون اتصال', draftOnly:'مسودة مستقلة للمراجعة', metricsLabel:'نتائج المحاكاة', realSends:'رسائل حقيقية أُرسلت', cost:'تكلفة الإرسال', simulated:'محاكاة مكتملة', blocked:'محظورة بالإعدادات', suppressed:'إشعارات مُنعت', scenarioTitle:'اختر تجربة', scenarioLabel:'الحدث المطلوب اختباره', run:'تشغيل المحاكاة', scopeTitle:'أحداث غرفة التداول المهمة فقط', businessName:'هوية الشركة', companyEmail:'بريد الشركة المعتمد للمسودة', messageTitle:'شكل الإشعار', sampleMessage:'رسالة تجريبية', companyNotification:'إشعار من الشركة', sample:'معاينة', sampleRecipient:'مستلم تجريبي', previewFooter:'عرض محلي فقط · لا توجد رسالة مرسلة', privacy:'المعاينة لا تعرض أسماء شخصية أو أرقام هواتف أو معلومات دفع. شكل الرسالة لا يعني اعتمادها من واتساب.', resultsTitle:'نتيجة التجربة', checksTitle:'فحوص هذه التجربة', auditTitle:'سجل القرارات', boundariesLabel:'حدود المسودة', whatsappTitle:'واتساب · الإرسال الحقيقي مقفول', whatsappNote:'إشعارات صفقات العملات الرقمية لا تُفعّل بهذه المسودة. تغيير صياغة الرسالة لا يلغي قيود سياسة واتساب؛ الاختبار هنا محلي فقط.', otpTitle:'التحقق برمز OTP · اختبار مستقل', otpNote:'اختبارات التحقق تعمل محلياً خارج هذه المعاينة. لم يُرسل SMS، ولم يتم التحقق من أي رقم هاتف. التحقق الحقيقي يحتاج مزوّداً مؤهلاً خارج Twilio.', footer:'بيانات وهمية · بدون اتصال · بدون إرسال · بدون رسوم إرسال', channel:'القناة', recipient:'المستلم', attempts:'المحاولات التجريبية', noRows:'لا توجد عمليات إرسال في هذه التجربة.', noAudit:'لم تُسجّل قرارات إضافية.', noChecks:'لا توجد فحوص مُعلنة لهذه التجربة.', completed:'اكتملت المحاكاة. الرسائل الحقيقية: صفر. تكلفة الإرسال: صفر.', failed:'تعذّر تشغيل المحاكاة المحلية. لم تُرسل أي رسالة.', rows:'سجل', passed:'نجح', failedCheck:'لم ينجح',
+        statuses:{simulated:'محاكاة فقط',blocked:'محظور',suppressed:'مُنع',unknown:'النتيجة غير معروفة',retry_scheduled:'إعادة تجريبية مجدولة',passed:'نجح',failed:'فشل',skipped:'تم التجاوز',accepted:'قُبل تجريبياً'},
+        channels:{in_app:'داخل المنصة · محاكاة',push:'Push · محاكاة',email:'البريد · محاكاة',whatsapp:'WhatsApp · مقفول',sms:'SMS · مقفول',none:'لا توجد قناة'},
+        events:{offer:'عرض جديد',new_offer:'عرض جديد',new_request:'عرض جديد',counter_offer:'عرض مقابل',offer_accepted:'قبول العرض',request_accepted:'قبول العرض',payment_required:'إجراء مطلوب',action_required:'إجراء مطلوب',trade_completed:'اكتمال الصفقة',dispute:'نزاع',dispute_opened:'نزاع',trade_update:'تحديث الصفقة',chat:'رسالة دردشة',trade_room_message:'رسالة دردشة',otp:'رمز تحقق',phone_verification:'التحقق من الهاتف'},
+        scenarios:{offer:['عرض جديد','إشعار للطرف الصحيح عند وصول عرض جديد إلى إعلان تجريبي.'],counter_offer:['عرض مقابل','تغيّر العرض يحتاج إشعاراً واضحاً للطرف المعني فقط.'],duplicate:['تكرار نفس الحدث','إعادة نفس الحدث تُختبر للتأكد من منع الإشعار المكرر.'],read:['قراءة الإشعار قبل الإرسال','تُختبر إزالة التنبيه الذي قرأه المستلم قبل معالجته.'],revoked:['إلغاء موافقة المستلم','تُختبر الاستجابة لإلغاء الاشتراك قبل معالجة الإشعار.'],stale:['حدث قديم أو صفقة تغيّرت','تُختبر مطابقة الإشعار مع أحدث حالة للصفقة.'],outsider:['مستلم خارج الصفقة','تُختبر حماية الإشعار من الوصول لشخص ليس طرفاً في الصفقة.'],timeout:['مهلة انتهت والنتيجة مجهولة','عدم وجود نتيجة مؤكدة لا يُعامل كوصول ناجح.'],retry:['محاولة تجريبية بعد فشل مؤقت','تُختبر إعادة المحاولة ضمن الحدود المحلية المسموحة.'],whatsapp_policy:['حظر واتساب لصفقات العملات','تظل قناة واتساب محظورة لهذا الاستخدام، حتى في بيانات الإعداد التجريبية.'],chat_excluded:['استبعاد الدردشة العادية','تُستبعد رسائل الشات العادية من أحداث الإشعارات المهمة.'],sms_blocked:['حظر إرسال SMS الحقيقي','تُختبر بوابة تمنع أي إرسال SMS أو تكلفة مزوّد في المسودة.']}
+      },
+      en: {
+        title:'Business notification preview', intro:'Rehearse a new offer, a trade update and duplicate suppression. This local simulation uses fictional data. It sends no messages and never connects to the live platform.', offline:'Local · offline', draftOnly:'Independent draft for review', metricsLabel:'Simulation results', realSends:'Real messages sent', cost:'Delivery cost', simulated:'Simulated', blocked:'Blocked by settings', suppressed:'Notifications suppressed', scenarioTitle:'Choose a scenario', scenarioLabel:'Event to test', run:'Run simulation', scopeTitle:'Important Trade Room events only', businessName:'Business identity', companyEmail:'Company email for this draft', messageTitle:'Notification preview', sampleMessage:'Sample notification', companyNotification:'Business notification', sample:'PREVIEW', sampleRecipient:'Fictional recipient', previewFooter:'Local preview only · no message was sent', privacy:'The preview contains no personal names, phone numbers or payment details. The appearance of a message does not imply WhatsApp approval.', resultsTitle:'Scenario results', checksTitle:'Checks for this scenario', auditTitle:'Decision log', boundariesLabel:'Draft boundaries', whatsappTitle:'WhatsApp · real delivery is locked', whatsappNote:'This draft does not enable cryptocurrency trade notifications. Rewording a message does not remove WhatsApp policy restrictions. All testing here is local.', otpTitle:'OTP verification · separate local tests', otpNote:'Verification tests run locally outside this preview. No SMS was sent and no phone was verified. Real verification needs an eligible provider other than Twilio.', footer:'Fictional data · offline · no sending · no delivery fees', channel:'Channel', recipient:'Recipient', attempts:'Simulated attempts', noRows:'This scenario has no delivery operations.', noAudit:'No additional decisions were recorded.', noChecks:'No checks were reported for this scenario.', completed:'Simulation complete. Zero real messages. Zero delivery cost.', failed:'The local simulation could not run. No messages were sent.', rows:'records', passed:'Passed', failedCheck:'Did not pass',
+        statuses:{simulated:'Simulated only',blocked:'Blocked',suppressed:'Suppressed',unknown:'Unknown outcome',retry_scheduled:'Local retry scheduled',passed:'Passed',failed:'Failed',skipped:'Skipped',accepted:'Locally accepted'},
+        channels:{in_app:'In platform · simulated',push:'Push · simulated',email:'Email · simulated',whatsapp:'WhatsApp · locked',sms:'SMS · locked',none:'No channel'},
+        events:{offer:'New offer',new_offer:'New offer',new_request:'New offer',counter_offer:'Counteroffer',offer_accepted:'Offer accepted',request_accepted:'Offer accepted',payment_required:'Action required',action_required:'Action required',trade_completed:'Trade completed',dispute:'Dispute',dispute_opened:'Dispute opened',trade_update:'Trade update',chat:'Chat message',trade_room_message:'Chat message',otp:'Verification code',phone_verification:'Phone verification'},
+        scenarios:{offer:['New offer','A new offer on a fictional listing should notify the correct participant.'],counter_offer:['Counteroffer','An updated offer should notify only the participant who needs to respond.'],duplicate:['Repeat the same event','Replay the same event to check that a duplicate notification is suppressed.'],read:['Read before delivery','Check that a notification read before processing is suppressed.'],revoked:['Recipient withdraws consent','Check that revoking consent takes effect before notification processing.'],stale:['Stale event or changed trade','Compare the notification with the current trade state before processing.'],outsider:['Recipient outside the trade','Check that someone outside the trade cannot receive its notification.'],timeout:['Timeout with unknown outcome','An unconfirmed result must not be presented as successful delivery.'],retry:['Retry a temporary local failure','Exercise a bounded retry using the local simulator only.'],whatsapp_policy:['Currency-trade WhatsApp block','Keep WhatsApp blocked for this use case, including with simulated configuration.'],chat_excluded:['Exclude ordinary chat','Exclude ordinary chat messages from important event notifications.'],sms_blocked:['Block real SMS delivery','Check that the draft blocks all real SMS and provider charges.']}
+      },
+      he: {
+        title:'תצוגה מקדימה של התראות עסקיות', intro:'בדקו הצעה חדשה, שינוי בעסקה ומניעת כפילויות. זו הדמיה מקומית עם נתונים בדויים; לא נשלחות הודעות ואין חיבור לפלטפורמה החיה.', offline:'מקומי · ללא חיבור', draftOnly:'טיוטה עצמאית לבדיקה', metricsLabel:'תוצאות ההדמיה', realSends:'הודעות אמיתיות שנשלחו', cost:'עלות שליחה', simulated:'הדמיות שהושלמו', blocked:'נחסמו בהגדרות', suppressed:'התראות שנמנעו', scenarioTitle:'בחירת תרחיש', scenarioLabel:'האירוע לבדיקה', run:'הפעלת ההדמיה', scopeTitle:'אירועים חשובים בחדר המסחר בלבד', businessName:'זהות העסק', companyEmail:'דוא״ל העסק לטיוטה', messageTitle:'תצוגת ההתראה', sampleMessage:'התראה לדוגמה', companyNotification:'התראה עסקית', sample:'תצוגה', sampleRecipient:'נמען בדוי', previewFooter:'תצוגה מקומית בלבד · לא נשלחה הודעה', privacy:'התצוגה אינה כוללת שמות אישיים, מספרי טלפון או פרטי תשלום. מראה ההודעה אינו מעיד על אישור של WhatsApp.', resultsTitle:'תוצאות התרחיש', checksTitle:'בדיקות לתרחיש הזה', auditTitle:'יומן החלטות', boundariesLabel:'גבולות הטיוטה', whatsappTitle:'WhatsApp · שליחה אמיתית נעולה', whatsappNote:'הטיוטה אינה מפעילה התראות על עסקאות במטבעות דיגיטליים. שינוי נוסח ההודעה אינו מסיר מגבלות מדיניות של WhatsApp. הבדיקות כאן מקומיות בלבד.', otpTitle:'אימות OTP · בדיקות מקומיות נפרדות', otpNote:'בדיקות האימות פועלות מקומית מחוץ לתצוגה הזאת. לא נשלח SMS ולא אומת מספר טלפון. אימות אמיתי דורש ספק מתאים שאינו Twilio.', footer:'נתונים בדויים · ללא חיבור · ללא שליחה · ללא עלות שליחה', channel:'ערוץ', recipient:'נמען', attempts:'ניסיונות מדומים', noRows:'בתרחיש הזה אין פעולות שליחה.', noAudit:'לא נרשמו החלטות נוספות.', noChecks:'לא דווחו בדיקות לתרחיש הזה.', completed:'ההדמיה הושלמה. אפס הודעות אמיתיות. אפס עלות שליחה.', failed:'לא ניתן להפעיל את ההדמיה המקומית. לא נשלחו הודעות.', rows:'רשומות', passed:'עבר', failedCheck:'לא עבר',
+        statuses:{simulated:'הדמיה בלבד',blocked:'נחסם',suppressed:'נמנע',unknown:'תוצאה לא ידועה',retry_scheduled:'ניסיון מקומי מתוזמן',passed:'עבר',failed:'נכשל',skipped:'דולג',accepted:'התקבל בהדמיה'},
+        channels:{in_app:'בפלטפורמה · הדמיה',push:'Push · הדמיה',email:'דוא״ל · הדמיה',whatsapp:'WhatsApp · נעול',sms:'SMS · נעול',none:'ללא ערוץ'},
+        events:{offer:'הצעה חדשה',new_offer:'הצעה חדשה',new_request:'הצעה חדשה',counter_offer:'הצעה נגדית',offer_accepted:'ההצעה התקבלה',request_accepted:'ההצעה התקבלה',payment_required:'נדרשת פעולה',action_required:'נדרשת פעולה',trade_completed:'העסקה הושלמה',dispute:'מחלוקת',dispute_opened:'נפתחה מחלוקת',trade_update:'עדכון עסקה',chat:'הודעת צ׳אט',trade_room_message:'הודעת צ׳אט',otp:'קוד אימות',phone_verification:'אימות טלפון'},
+        scenarios:{offer:['הצעה חדשה','הצעה חדשה במודעה בדויה אמורה להודיע למשתתף הנכון.'],counter_offer:['הצעה נגדית','הצעה מעודכנת אמורה להודיע רק למשתתף שצריך להשיב.'],duplicate:['חזרה על אותו אירוע','הפעילו שוב את אותו אירוע כדי לבדוק מניעת התראה כפולה.'],read:['קריאה לפני השליחה','בדקו שהתראה שנקראה לפני העיבוד אינה מופיעה שוב.'],revoked:['ביטול הסכמת הנמען','בדקו שביטול ההסכמה משפיע לפני עיבוד ההתראה.'],stale:['אירוע ישן או עסקה שהשתנתה','בדקו התאמה בין ההתראה למצב העסקה העדכני.'],outsider:['נמען שאינו צד בעסקה','בדקו שמי שאינו צד בעסקה לא יכול לקבל התראה עליה.'],timeout:['זמן ההמתנה עבר והתוצאה לא ידועה','תוצאה שלא אושרה אינה מוצגת כשליחה שהצליחה.'],retry:['ניסיון חוזר לאחר כשל מקומי זמני','בדקו ניסיון חוזר מוגבל באמצעות ההדמיה המקומית בלבד.'],whatsapp_policy:['חסימת WhatsApp לעסקאות מטבע','ערוץ WhatsApp נשאר חסום לשימוש הזה, גם עם הגדרות מדומות.'],chat_excluded:['החרגת צ׳אט רגיל','הודעות צ׳אט רגילות אינן נכללות בהתראות על אירועים חשובים.'],sms_blocked:['חסימת שליחת SMS אמיתי','בדקו שהטיוטה חוסמת SMS אמיתי וחיובים של ספק.']}
+      }
+    };
+    const scenarioOrder=['offer','counter_offer','duplicate','read','revoked','stale','outsider','timeout','retry','whatsapp_policy','chat_excluded','sms_blocked'];
+    const scopeEvents=['new_offer','counter_offer','offer_accepted','action_required','trade_completed','dispute'];
+    const byId=(id)=>document.getElementById(id);
+    let locale='ar';
+    let scenario='offer';
+    const element=(tag,className,value)=>{const item=document.createElement(tag);if(className)item.className=className;if(value!==undefined)item.textContent=String(value);return item;};
+    const localized=(kind,value)=>{const key=String(value??'');return copy[locale][kind]?.[key]??key;};
+    function clearError(){byId('error-banner').hidden=true;byId('error-banner').textContent='';}
+    function showFailure(){byId('error-banner').textContent=copy[locale].failed;byId('error-banner').hidden=false;byId('run-announcement').textContent=copy[locale].failed;}
+    function setLanguage(next){
+      if(!Object.prototype.hasOwnProperty.call(copy,next))return;
+      locale=next;
+      document.documentElement.lang=locale;
+      document.documentElement.dir=locale==='en'?'ltr':'rtl';
+      document.title='Alpha Traders · '+copy[locale].title;
+      document.querySelectorAll('[data-i18n]').forEach((item)=>{item.textContent=copy[locale][item.dataset.i18n]??item.dataset.i18n;});
+      document.querySelectorAll('[data-i18n-aria]').forEach((item)=>{item.setAttribute('aria-label',copy[locale][item.dataset.i18nAria]??item.dataset.i18nAria);});
+      document.querySelectorAll('[data-locale]').forEach((item)=>item.setAttribute('aria-pressed',String(item.dataset.locale===locale)));
+      const options=scenarioOrder.map((key)=>{const option=element('option','',copy[locale].scenarios[key][0]);option.value=key;return option;});
+      byId('scenario').replaceChildren(...options);
+      byId('scenario').value=scenario;
+      byId('event-chips').replaceChildren(...scopeEvents.map((key)=>element('span','event-chip',localized('events',key))));
+      byId('scenario-help').textContent=copy[locale].scenarios[scenario][1];
+      run(false);
+    }
+    function renderRows(rows){
+      const nodes=rows.map((row)=>{
+        const entry=element('article','delivery-entry');
+        const heading=element('div');heading.append(element('div','entry-title',localized('events',row.eventType)),element('span','entry-id',row.id));
+        const status=element('span','status',localized('statuses',row.status));
+        status.dataset.status=String(row.status??'');
+        const detail=element('div','entry-detail');
+        detail.append(element('span','',copy[locale].channel+': '+localized('channels',row.channel)),element('span','',copy[locale].recipient+': '+String(row.recipientId??'—')),element('span','',copy[locale].attempts+': '+String(row.attempts??0)));
+        entry.append(heading,status,detail);
+        if(row.reason)entry.append(element('div','entry-reason',row.reason));
+        return entry;
+      });
+      byId('result-rows').replaceChildren(...(nodes.length?nodes:[element('p','empty',copy[locale].noRows)]));
+      byId('result-count').textContent=String(rows.length)+' '+copy[locale].rows;
+    }
+    function renderChecks(checks){
+      const nodes=checks.map((check)=>{const item=element('li');const mark=element('span','check-mark'+(check.passed?'':' failed'),check.passed?'✓':'!');mark.setAttribute('aria-hidden','true');const label=element('span','',String(check.label??''));const state=element('span','sr-only',(check.passed?copy[locale].passed:copy[locale].failedCheck)+': ');label.prepend(state);item.append(mark,label);return item;});
+      byId('checks-list').replaceChildren(...(nodes.length?nodes:[element('li','empty',copy[locale].noChecks)]));
+    }
+    function renderAudit(audit){
+      const nodes=audit.map((record)=>{const item=element('li');const action=String(record.action??'');const status=localized('statuses',record.status);item.append(element('strong','',[action,status].filter(Boolean).join(' · ')));const extra=[record.reason,record.channel?localized('channels',record.channel):'',record.eventType?localized('events',record.eventType):''].filter(Boolean).join(' · ');if(extra)item.append(element('span','',extra));return item;});
+      byId('audit-list').replaceChildren(...(nodes.length?nodes:[element('li','empty',copy[locale].noAudit)]));
+    }
+    function run(announce){
+      clearError();
+      try{
+        if(typeof runDraftScenario!=='function')throw new Error('Missing local engine');
+        const result=runDraftScenario(scenario,locale);
+        if(!result||result.mode!=='offline_draft'||result.metrics?.realSends!==0||result.metrics?.costUsd!==0)throw new Error('Invalid offline result');
+        byId('metric-real').textContent='0';
+        byId('metric-cost').textContent='$0.00';
+        byId('metric-simulated').textContent=String(result.metrics.simulated??0);
+        byId('metric-blocked').textContent=String(result.metrics.blocked??0);
+        byId('metric-suppressed').textContent=String(result.metrics.suppressed??0);
+        byId('message-title').textContent=String(result.example?.title??'—');
+        byId('message-body').textContent=String(result.example?.body??'—');
+        byId('message-recipient').textContent=String(result.example?.recipientId??'—');
+        byId('business-email').textContent=String(result.business?.email??'alphatraders@alphatraders.co.il');
+        renderRows(Array.isArray(result.rows)?result.rows:[]);
+        renderChecks(Array.isArray(result.checks)?result.checks:[]);
+        renderAudit(Array.isArray(result.audit)?result.audit:[]);
+        if(announce)byId('run-announcement').textContent=copy[locale].scenarios[scenario][0]+'. '+copy[locale].completed;
+      }catch{showFailure();}
+    }
+    document.querySelectorAll('[data-locale]').forEach((button)=>button.addEventListener('click',()=>setLanguage(button.dataset.locale)));
+    byId('scenario').addEventListener('change',()=>{const next=byId('scenario').value;if(!scenarioOrder.includes(next))return;scenario=next;byId('scenario-help').textContent=copy[locale].scenarios[scenario][1];});
+    byId('run-demo').addEventListener('click',()=>run(true));
+    setLanguage('ar');
+  }());
+  </script>
+</body>
+</html>
