@@ -34,6 +34,7 @@ describe("Twilio WhatsApp templates", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await sendWhatsAppAuthenticationCode({ to: "+972501234567", code: "482901", locale: "ar" });
     expect(result).toEqual({ ok: true, messageId: message, status: "accepted" });
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "error" });
     const payload = new URLSearchParams(String(fetchMock.mock.calls[0][1].body));
     expect(payload.get("To")).toBe("whatsapp:+972501234567");
     expect(payload.get("From")).toBe("whatsapp:+15551234567");
@@ -88,6 +89,23 @@ describe("Twilio WhatsApp templates", () => {
       expect(await sendTwilioWhatsAppTemplate({
         to: "+972501234567", templateName: templateName as unknown as string,
       })).toMatchObject({ ok: false, retryable: false, reason: "invalid_event" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("rejects configured arbitrary aliases and malformed authentication codes before any request", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("TWILIO_WHATSAPP_CONTENT_SIDS", JSON.stringify({
+      alpha_phone_verification: { en: enSid, ar: arSid },
+      unreviewed_alias: { en: enSid, ar: arSid },
+    }));
+    expect(await sendTwilioWhatsAppTemplate({
+      to: "+972501234567", templateName: "unreviewed_alias", code: "482901",
+    })).toMatchObject({ ok: false, retryable: false, reason: "invalid_event" });
+    for (const code of [undefined, "", "12345", "1234567", "12a456", " 123456"]) {
+      expect(await sendTwilioWhatsAppTemplate({
+        to: "+972501234567", templateName: "alpha_phone_verification", code,
+      })).toMatchObject({ ok: false, retryable: false, reason: "invalid_otp" });
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
