@@ -378,7 +378,13 @@ export function SiteFooterContent({ locale, whatsappUrl }: { locale: AppLocale; 
 
       <div className="relative border-t border-white/10 bg-black/40">
         <div className="section-container flex flex-col gap-2 py-4 text-xs text-[#B8BFCC] md:flex-row md:items-center md:justify-between">
-          <p>© {year}{brandText(" Alpha Traders")}</p>
+          <div className="space-y-1">
+            <p>© {year}{brandText(" Alpha Traders")}</p>
+            <p>
+              {isAr ? "المشغّل المسجّل" : "Registered business operator"}{" "}
+              <bdi lang="he" dir="rtl">גוזין מארק</bdi>
+            </p>
+          </div>
           <p>{isAr ? "مبني للمتداولين المحترفين. صُنع بدقة. الإصدار 1.3" : "Built for Professional Traders. Made with precision. Version 1.3"}</p>
           <FooterConnectionCheck isAr={isAr} />
         </div>
