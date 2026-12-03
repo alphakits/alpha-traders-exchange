@@ -1,3 +1,4 @@
+import { isCurrentTradeActionReminderEmail } from "./trade-action-reminder-plan";
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
@@ -98,7 +99,7 @@ async function ensureSchema(pool: Pool) {
 
 type Job = {
   id: string; event: string; recipient_id: string; recipient_email: string; request_body: string;
-  idempotency_key: string; attempts: number; lease_token: string;
+  idempotency_key: string; request_id: string | null; attempts: number; lease_token: string;
 };
 
 export async function prepareMarketplaceEmailOutbox() {
@@ -172,7 +173,7 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
   // Resolve current account state on every attempt. Never send a stored message
   // to an address that is no longer attached to the original account.
   let recipientCondition = "";
-  if (job.event === "trade_completed" || job.event === "trade_room_poke") {
+  if (job.event === "trade_completed" || job.event === "trade_room_poke" || job.event === "trade_action_reminder") {
     recipientCondition = "and job.recipient_id in (trade.buyer_id, trade.seller_id)";
   } else if (job.event === "trade_room_message") {
     // The routes reserve one email for the recipient's burst. Once the full
@@ -212,7 +213,7 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
        where job.id = $1 and job.lease_token = $2 and job.status = 'processing'
          and lower(account.email) = lower(job.recipient_email)
          and coalesce(account.payload->>'disabled', 'false') <> 'true'
-         and ((job.required_trade_statuses is null and job.event not in ('trade_room_message','trade_room_poke','trade_completed','trade_terms_updated')) or exists (
+         and ((job.required_trade_statuses is null and job.event not in ('trade_room_message','trade_room_poke','trade_completed','trade_terms_updated','trade_action_reminder')) or exists (
            select 1 from alpha_exchange.purchase_requests trade
            where trade.id = job.request_id and trade.status = any(job.required_trade_statuses)
              ${recipientCondition}
@@ -222,6 +223,24 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
   if (!eligibility.rows[0]?.eligible) {
     await finish(pool, job, "suppressed", "recipient_no_longer_eligible");
     return "suppressed" as const;
+  }
+  if (job.event === "trade_action_reminder") {
+    // Recompute the decision from its current stage and persisted claim. Read
+    // just the fields the planner needs, excluding chat and financial details.
+    const current = await pool.query<{ request: import("@/types/alpha-exchange").PurchaseRequest }>(
+      `select jsonb_build_object('id', trade.id, 'status', trade.status, 'buyerId', trade.buyer_id, 'sellerId', trade.seller_id,
+         'actionReminderState', payload->'actionReminderState', 'termsProposal', payload->'termsProposal',
+         'createdAt', payload->'createdAt', 'updatedAt', payload->'updatedAt', 'tradeCreatedAt', payload->'tradeCreatedAt',
+         'paymentSentAt', payload->'paymentSentAt', 'fundsReceivedAt', payload->'fundsReceivedAt',
+         'usdtReleaseStartedAt', payload->'usdtReleaseStartedAt', 'usdtSentAt', payload->'usdtSentAt',
+         'timedOutAt', payload->'timedOutAt', 'closedAt', payload->'closedAt', 'completedAt', payload->'completedAt',
+         'timeline', payload->'timeline', 'paymentMethod', payload->'paymentMethod') as request
+       from alpha_exchange.purchase_requests trade where trade.id = $1`, [job.request_id],
+    );
+    if (!current.rows[0] || !isCurrentTradeActionReminderEmail(current.rows[0].request, job.recipient_id, job.idempotency_key)) {
+      await finish(pool, job, "suppressed", "trade_action_no_longer_current");
+      return "suppressed" as const;
+    }
   }
   if (job.event === "usdt_demand_published" || job.event === "usdt_demand_response") {
     const { canDeliverDemandEmail } = await import("./usdt-demand-email");

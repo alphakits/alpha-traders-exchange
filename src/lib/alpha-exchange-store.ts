@@ -138,6 +138,7 @@ import {
   resolveListingPaymentMethods,
 } from "@/lib/marketplace-payment-methods";
 import { tradeProposalNotice } from "@/lib/trade-proposal-notice";
+import { tradeActionReminderEmailKey, tradeActionReminderPlan } from "@/lib/trade-action-reminder-plan";
 import {
   getIsraeliBankOptions,
   MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
@@ -3784,17 +3785,6 @@ export async function runAlphaExchangeMaintenance() {
 export const TRADE_ACTION_REMINDER_INTERVAL_MS = 60 * 60_000;
 const TRADE_ACTION_REMINDER_REASON = "automatic_trade_action_reminder";
 
-type TradeActionReminderSide = "buyer" | "seller";
-
-type TradeActionReminderPlan = {
-  stage: TradeActionReminderState["stage"];
-  actionStartedAt: string;
-  recipients: Array<{ side: TradeActionReminderSide; userId: string }>;
-  title: MarketplaceEmailLocalizedText;
-  message: MarketplaceEmailLocalizedText;
-  priority: NotificationPriorityLevel;
-};
-
 type TradeActionReminderEmailDelivery = {
   userId: string;
   email: string;
@@ -3812,173 +3802,6 @@ type ClaimedTradeActionReminders = {
   publications: DeferredNotificationPublication[];
   emailDeliveries: TradeActionReminderEmailDelivery[];
 };
-
-function validReminderTimestamp(...values: Array<string | null | undefined>) {
-  for (const value of values) {
-    if (!value) continue;
-    const timestamp = new Date(value).getTime();
-    if (Number.isFinite(timestamp) && timestamp > 0) return new Date(timestamp).toISOString();
-  }
-  return null;
-}
-
-function latestTradeTimelineTimestamp(request: PurchaseRequest, eventTypes: TradeTimelineEventType[]) {
-  const wanted = new Set(eventTypes);
-  return [...(request.timeline ?? [])]
-    .filter((entry) => wanted.has(entry.type))
-    .map((entry) => validReminderTimestamp(entry.createdAt))
-    .filter((entry): entry is string => Boolean(entry))
-    .sort((left, right) => new Date(right).getTime() - new Date(left).getTime())[0] ?? null;
-}
-
-function tradeActionReminderPlan(request: PurchaseRequest): TradeActionReminderPlan | null {
-  if (request.timedOutAt || request.closedAt || request.completedAt) return null;
-
-  const referenceLabel = request.tradeId ?? request.id;
-  const title = {
-    ar: "إجراء مطلوب في صفقتك",
-    en: "Action Required on Your Trade",
-  };
-  const stageTimestamp = (primary: string | undefined, timelineTypes: TradeTimelineEventType[]) =>
-    validReminderTimestamp(
-      primary,
-      latestTradeTimelineTimestamp(request, timelineTypes),
-      request.updatedAt,
-      request.createdAt,
-    );
-
-  if (request.status === "pending") {
-    const actionStartedAt = validReminderTimestamp(request.createdAt, request.updatedAt);
-    if (!actionStartedAt) return null;
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "seller", userId: request.sellerId }],
-      title,
-      message: {
-        ar: `طلب الصفقة ${referenceLabel} ما زال بانتظار قبولك أو رفضك. افتح غرفة الصفقة الآن لاتخاذ إجراء.`,
-        en: `Trade request ${referenceLabel} is still waiting for you to accept or decline it. Open the Trade Room and take action now.`,
-      },
-      priority: "high",
-    };
-  }
-
-  if (request.status === "accepted") {
-    const actionStartedAt = stageTimestamp(request.tradeCreatedAt, ["request_accepted", "price_offer_accepted"]);
-    if (!actionStartedAt) return null;
-    const faceToFace = isFaceToFacePaymentMethod(request.paymentMethod);
-    const cardlessAtm = isCardlessAtmPaymentMethod(request.paymentMethod);
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "buyer", userId: request.buyerId }],
-      title,
-      message: faceToFace
-        ? {
-            ar: `الصفقة ${referenceLabel} بانتظار تأكيدك أنك سلّمت النقد للبائع. لا يلزم رفع صورة. افتح غرفة الصفقة الآن.`,
-            en: `Trade ${referenceLabel} is waiting for you to confirm that you handed the cash to the seller. No photo is required. Open the Trade Room now.`,
-          }
-        : cardlessAtm
-          ? {
-              ar: `الصفقة ${referenceLabel} بانتظار تأكيدك أنك أرسلت رمز السحب دون بطاقة. لا يلزم رفع صورة. افتح غرفة الصفقة الآن.`,
-              en: `Trade ${referenceLabel} is waiting for you to confirm that you sent the cardless withdrawal code. No photo is required. Open the Trade Room now.`,
-            }
-        : {
-            ar: `الصفقة ${referenceLabel} بانتظار رفع إثبات الدفع وتأكيد إرسال الدفعة منك. افتح غرفة الصفقة الآن.`,
-            en: `Trade ${referenceLabel} is waiting for you to upload payment proof and mark payment sent. Open the Trade Room now.`,
-          },
-      priority: "high",
-    };
-  }
-
-  if (request.status === "payment_sent") {
-    const actionStartedAt = stageTimestamp(request.paymentSentAt, ["payment_sent"]);
-    if (!actionStartedAt) return null;
-    const cardlessAtm = isCardlessAtmPaymentMethod(request.paymentMethod);
-    const faceToFace = isFaceToFacePaymentMethod(request.paymentMethod);
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "seller", userId: request.sellerId }],
-      title,
-      message: cardlessAtm
-        ? {
-            ar: `الصفقة ${referenceLabel} بانتظار سحبك للنقد من الصراف وتأكيد الاستلام. لا يلزم رفع صورة.`,
-            en: `Trade ${referenceLabel} is waiting for you to collect the ATM cash and confirm receipt. No photo is required.`,
-          }
-        : faceToFace
-          ? {
-              ar: `الصفقة ${referenceLabel} بانتظار تأكيدك أن النقد بحوزتك فعليًا. لا يلزم رفع صورة.`,
-              en: `Trade ${referenceLabel} is waiting for you to confirm that the cash is physically in your possession. No photo is required.`,
-            }
-          : {
-              ar: `الصفقة ${referenceLabel} بانتظار تحققك من وصول الأموال وتأكيد الاستلام. افتح غرفة الصفقة الآن.`,
-              en: `Trade ${referenceLabel} is waiting for you to verify the funds and confirm receipt. Open the Trade Room now.`,
-            },
-      priority: "critical",
-    };
-  }
-
-  if (request.status === "funds_received") {
-    const actionStartedAt = stageTimestamp(request.fundsReceivedAt, ["seller_confirmed_funds", "buyer_confirmed_funds"]);
-    if (!actionStartedAt) return null;
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "seller", userId: request.sellerId }],
-      title,
-      message: isCashTradePaymentMethod(request.paymentMethod)
-        ? {
-            ar: `تم فتح عنوان محفظة المشتري في الصفقة ${referenceLabel}. أرسل USDT ثم اضغط زر تأكيد الإرسال الآن.`,
-            en: `The buyer wallet is now revealed in trade ${referenceLabel}. Send USDT, then confirm that it was sent.`,
-          }
-        : {
-            ar: `الصفقة ${referenceLabel} بانتظار بدء إرسال USDT منك. افتح غرفة الصفقة الآن وأكمل الخطوة التالية.`,
-            en: `Trade ${referenceLabel} is waiting for you to start the USDT release. Open the Trade Room and complete the next step now.`,
-          },
-      priority: "critical",
-    };
-  }
-
-  if (request.status === "usdt_release_pending") {
-    const actionStartedAt = stageTimestamp(request.usdtReleaseStartedAt, ["usdt_release_started"]);
-    if (!actionStartedAt) return null;
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "seller", userId: request.sellerId }],
-      title,
-      message: isCashTradePaymentMethod(request.paymentMethod)
-        ? {
-            ar: `الصفقة ${referenceLabel} بانتظار تأكيدك أنك أرسلت USDT. بعد التأكيد يمكنك إكمال الصفقة. لا يلزم رفع صورة.`,
-            en: `Trade ${referenceLabel} is waiting for you to confirm that you sent USDT. You can complete it immediately afterward. No photo is required.`,
-          }
-        : {
-            ar: `الصفقة ${referenceLabel} بانتظار إتمام إرسال USDT ورفع إثبات الإرسال منك. افتح غرفة الصفقة الآن.`,
-            en: `Trade ${referenceLabel} is waiting for you to finish sending USDT and upload release evidence. Open the Trade Room now.`,
-          },
-      priority: "critical",
-    };
-  }
-
-  if (request.status === "usdt_sent") {
-    const actionStartedAt = stageTimestamp(request.usdtSentAt, ["usdt_sent"]);
-    if (!actionStartedAt) return null;
-    return {
-      stage: request.status,
-      actionStartedAt,
-      recipients: [{ side: "seller", userId: request.sellerId }],
-      title,
-      message: {
-        ar: `تم تسجيل إرسال USDT في الصفقة ${referenceLabel}. أكمل الصفقة الآن لفتح التقييم وتسجيل العمولة.`,
-        en: `USDT was marked sent for trade ${referenceLabel}. Complete the trade now to open review and record the commission.`,
-      },
-      priority: "critical",
-    };
-  }
-
-  return null;
-}
 
 function claimDueTradeActionReminders(
   db: AlphaExchangeDb,
@@ -4016,7 +3839,7 @@ function claimDueTradeActionReminders(
         : Number.NaN;
       if (
         Number.isFinite(priorSentAtMs)
-        && priorSentAtMs + TRADE_ACTION_REMINDER_INTERVAL_MS > nowMs
+        && (plan.priority !== "critical" || priorSentAtMs + TRADE_ACTION_REMINDER_INTERVAL_MS > nowMs)
       ) {
         continue;
       }
@@ -4065,14 +3888,7 @@ function claimDueTradeActionReminders(
         referenceLabel: request.tradeId ?? request.id,
         title: plan.title,
         message: plan.message,
-        idempotencyKey: [
-          "trade-action-reminder",
-          request.id,
-          plan.stage,
-          String(actionStartedAtMs),
-          recipient.side,
-          String(reminderCount),
-        ].join(":"),
+        idempotencyKey: tradeActionReminderEmailKey(request.id, plan, recipient.side, reminderCount),
       });
     }
 
@@ -4097,6 +3913,7 @@ function claimDueTradeActionReminders(
 async function deliverClaimedTradeActionReminder(delivery: TradeActionReminderEmailDelivery) {
   const result = await sendMarketplaceEmail({
     event: "trade_action_reminder",
+    recipientId: delivery.userId,
     to: delivery.email,
     recipientName: delivery.recipientName,
     recipientLocale: delivery.recipientLocale,

@@ -191,7 +191,7 @@ describe("automatic hourly Trade Room action reminders", () => {
       reason: "automatic_trade_action_reminder",
       actionHref: `/trade-room/request-${status}`,
       actionLabel: "Open Trade Room",
-      titleAr: "إجراء مطلوب في صفقتك",
+      titleAr: status === "pending" ? "تذكير بمراجعة طلب الصفقة" : "إجراء مطلوب في صفقتك",
     });
     expect(mocks.sendMarketplaceEmail).toHaveBeenCalledWith(expect.objectContaining({
       event: "trade_action_reminder",
@@ -201,8 +201,8 @@ describe("automatic hourly Trade Room action reminders", () => {
     expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
   });
 
-  it("waits a full hour, deduplicates retries, and repeats only after another full hour", async () => {
-    currentSnapshot().purchaseRequests.push(requestForStatus("accepted"));
+  it("waits a full hour, deduplicates retries, and repeats critical payment reminders only after another full hour", async () => {
+    currentSnapshot().purchaseRequests.push(requestForStatus("payment_sent"));
 
     await runTradeActionReminders({ now: NOW });
     await runTradeActionReminders({ now: NOW });
@@ -219,7 +219,41 @@ describe("automatic hourly Trade Room action reminders", () => {
     await runTradeActionReminders({ now: nextHour });
     expect(currentSnapshot().notifications).toHaveLength(2);
     expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(2);
-    expect(currentSnapshot().purchaseRequests[0]?.actionReminderState?.buyer?.reminderCount).toBe(2);
+    expect(currentSnapshot().purchaseRequests[0]?.actionReminderState?.seller?.reminderCount).toBe(2);
+  });
+
+  it.each(["pending", "accepted"] as const)("sends one reminder per unchanged pre-payment decision in %s", async status => {
+    currentSnapshot().purchaseRequests.push(requestForStatus(status));
+    await runTradeActionReminders({ now: NOW });
+    await runTradeActionReminders({ now: new Date(NOW.getTime() + 4 * TRADE_ACTION_REMINDER_INTERVAL_MS) });
+    expect(currentSnapshot().notifications).toHaveLength(1);
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["pending", "counter_offer", "counteroffer"],
+    ["pending", "amount_correction", "different amount"],
+    ["accepted", "amount_correction", "different amount"],
+  ] as const)("waits for the buyer's decision on a %s %s", async (status, kind, expected) => {
+    const proposal = { id: "proposal-1", kind, status: "pending" as const, pricePerUsdt: "3.30", usdtAmount: "100", fiatAmount: "330", createdAt: NOW.toISOString() };
+    currentSnapshot().purchaseRequests.push(requestForStatus(status, { termsProposal: proposal }));
+    const due = new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: new Date(due.getTime() - 1) })).notificationsCreated).toBe(0);
+    expect((await runTradeActionReminders({ now: due })).notificationsCreated).toBe(1);
+    expect(currentSnapshot().notifications[0]).toMatchObject({
+      userId: BUYER_ID, titleEn: "Trade terms to review", titleAr: "تذكير بمراجعة شروط الصفقة",
+      messageEn: expect.stringContaining(expected), priority: "normal",
+    });
+    expect(currentSnapshot().notifications[0].messageEn).not.toMatch(/payment proof|payment sent|take action now/i);
+    const later = new Date(due.getTime() + 2 * TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: later })).notificationsCreated).toBe(0);
+    const request = currentSnapshot().purchaseRequests[0]!;
+    request.termsProposal = { ...proposal, status: "withdrawn", resolvedAt: later.toISOString() };
+    expect((await runTradeActionReminders({ now: later })).notificationsCreated).toBe(0);
+    const resumed = new Date(later.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: resumed })).notificationsCreated).toBe(1);
+    expect(currentSnapshot().notifications[0].userId).toBe(status === "accepted" ? BUYER_ID : SELLER_ID);
+    expect(currentSnapshot().purchaseRequests[0].actionReminderState?.actionStartedAt).toBe(later.toISOString());
   });
 
   it("does not let chat activity, reconnects, or refresh timestamps postpone the required action", async () => {

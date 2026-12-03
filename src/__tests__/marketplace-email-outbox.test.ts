@@ -372,6 +372,39 @@ describe("durable marketplace email delivery", () => {
     expect((await rows()).rows[0].status).toBe(expected ? "sent" : "suppressed");
   });
 
+  it.each([
+    ["unchanged proposal", "pending", "buyer", true],
+    ["wrong actor", "pending", "seller", false],
+    ["replaced proposal", "pending", "buyer", false],
+    ["resolved proposal", "accepted", "buyer", false],
+    ["old stage", "payment_sent", "buyer", false],
+    ["old repeated noncritical claim", "accepted", "buyer", false],
+    ["unchanged post-payment claim", "payment_sent", "seller", true],
+  ] as const)("revalidates an automatic action reminder at delivery: %s", async (scenario, status, side, expected) => {
+    const start = "2026-09-10T09:00:00.000Z";
+    const after = "2026-09-10T10:00:00.000Z";
+    const count = scenario.includes("noncritical") || scenario.includes("post-payment") ? 2 : 1;
+    const claimStage = scenario === "old stage" ? "accepted" : status;
+    const payload = {
+      createdAt: start, tradeCreatedAt: start, paymentSentAt: start, paymentMethod: "Bank Transfer",
+      termsProposal: status === "pending" || scenario === "resolved proposal" ? {
+        id: "proposal", kind: status === "pending" ? "counter_offer" : "amount_correction",
+        status: scenario === "resolved proposal" ? "withdrawn" : "pending",
+        createdAt: scenario === "replaced proposal" ? after : start,
+        ...(scenario === "resolved proposal" ? { resolvedAt: after } : {}),
+      } : undefined,
+      actionReminderState: { stage: claimStage, actionStartedAt: start, [side]: { userId: side, lastSentAt: after, reminderCount: count } },
+    };
+    await db.exec("insert into alpha_exchange.users values ('seller','seller@example.com','{}')");
+    await db.query("insert into alpha_exchange.purchase_requests values ('room',$1,'buyer','seller',$2)", [status, JSON.stringify(payload)]);
+    const send = sender();
+    await enqueueMarketplaceEmail({ ...email, event: "trade_action_reminder", recipientId: side,
+      recipientEmail: side + "@example.com", requestId: "room", requiredTradeStatuses: ["pending", "accepted", "payment_sent"],
+      idempotencyKey: `trade-action-reminder:room:${claimStage}:${Date.parse(start)}:${side}:${count}` }, send);
+    expect(send).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect((await rows()).rows[0].status).toBe(expected ? "sent" : "suppressed");
+  });
+
   it("bootstraps an absent queue schema before accepting messages", async () => {
     await db.exec("drop table alpha_exchange.marketplace_email_outbox, alpha_exchange.marketplace_email_gate");
     mocks.pool = { query: pool.query.bind(pool), connect: pool.connect.bind(pool) } as Pool;
