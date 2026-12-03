@@ -17326,7 +17326,7 @@ export async function submitSellerCommissionWalletPayment(input: {
   if (current.sellerId !== input.sellerUserId) {
     throw new Error("You can only settle your own commission.");
   }
-  if (normalizeCommissionPaymentStatus(current.paymentStatus, current.dueAt) === "paid") {
+  if (commissionIsResolved(current)) {
     throw new Error("This commission is already settled.");
   }
   if ((current.onchainRoute !== undefined || current.checkoutPolicy !== undefined)) throw new Error("Use the original commission checkout for this payment.");
@@ -17347,7 +17347,7 @@ export async function submitSellerCommissionWalletPayment(input: {
   if (current.sellerId !== input.sellerUserId) {
     throw new Error("You can only settle your own commission.");
   }
-  if (normalizeCommissionPaymentStatus(current.paymentStatus, current.dueAt) === "paid") {
+  if (commissionIsResolved(current)) {
     throw new Error("This commission is already settled.");
   }
   const dbReadMs = Date.now() - dbReadStartedAt;
@@ -17433,7 +17433,7 @@ export async function submitSellerCommissionWalletPayment(input: {
     if (canonicalRecord.sellerId !== input.sellerUserId) {
       throw new Error("You can only settle your own commission.");
     }
-    if (normalizeCommissionPaymentStatus(canonicalRecord.paymentStatus, canonicalRecord.dueAt) === "paid") {
+    if (commissionIsResolved(canonicalRecord)) {
       throw new Error("This commission is already settled.");
     }
     const canonicalPaymentSignature = canonicalRecord.paymentSignature

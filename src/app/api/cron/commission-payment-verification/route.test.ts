@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commissionHistoryTestPool } from "@/test/commission-history-pool";
 const SECRET = "test-cron-secret-that-is-at-least-32-characters";
 const TX = "a".repeat(64);
-const mocks = vi.hoisted(() => ({ pool: vi.fn(), records: vi.fn(), retry: vi.fn(), recoverEmails: vi.fn(), submit: vi.fn(), tron: vi.fn(), bsc: vi.fn(), binance: vi.fn() }));
+const mocks = vi.hoisted(() => ({ pool: vi.fn(), cutoff: vi.fn(), records: vi.fn(), retry: vi.fn(), recoverEmails: vi.fn(), submit: vi.fn(), tron: vi.fn(), bsc: vi.fn(), binance: vi.fn() }));
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: mocks.pool }));
+vi.mock("@/lib/commission-tron-storage", () => ({ commissionRecipientCutoverAt: mocks.cutoff }));
 vi.mock("@/lib/alpha-exchange-store", () => ({ getCommissionRecordsForAutomaticReconciliation: mocks.records,
   reverifyPendingCommissionPayments: mocks.retry, recoverPendingCommissionPaymentConfirmationEmails: mocks.recoverEmails,
   submitSellerCommissionWalletPayment: mocks.submit }));
@@ -21,6 +22,7 @@ describe("commission scheduler", () => {
   beforeEach(() => {
     vi.clearAllMocks(); vi.stubEnv("CRON_SECRET", SECRET);
     mocks.pool.mockReturnValue(commissionHistoryTestPool());
+    mocks.cutoff.mockResolvedValue(null);
     mocks.records.mockResolvedValue([candidate()]); mocks.tron.mockResolvedValue(scan()); mocks.bsc.mockResolvedValue(scan());
     mocks.binance.mockResolvedValue(scan([], { configured: false, complete: false, pages: 0 }));
     mocks.submit.mockResolvedValue({ verification: { verified: true } });
@@ -218,6 +220,50 @@ describe("commission scheduler", () => {
     // Out-of-range observations are now rejected before attribution begins.
     expect(body.autoReconciliation).toMatchObject({ verified: shouldMatch ? 1 : 0, beforeIntent: 0 });
   });
+  it("honours the last payable millisecond and assignment skew without claiming another seller's payment", async () => {
+    const cutoff = Date.now() - 3_600_000;
+    const skew = 5 * 60_000;
+    mocks.cutoff.mockResolvedValue(cutoff);
+    mocks.records.mockResolvedValue([
+      candidate({ sellerId: "eligible", paymentExpectedAmountAssignedAt: new Date(cutoff + skew - 1).toISOString() }),
+      candidate({ id: "after", sellerId: "later-seller", paymentExpectedAmountAssignedAt: new Date(cutoff + skew).toISOString() }),
+    ]);
+    mocks.tron.mockResolvedValue(scan([deposit({ timestamp: cutoff - 1 }), deposit({ signature: "c".repeat(64), timestamp: cutoff })]));
+    const body = await (await GET(request())).json();
+    expect(mocks.tron).toHaveBeenCalledWith(cutoff - 1, { until: cutoff - 1 });
+    expect(body.autoReconciliation).toMatchObject({ candidates: 1, verified: 1 });
+    expect(mocks.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sellerUserId: "eligible", observedDepositTimestamp: cutoff - 1 }));
+  });
+
+  it("skips waived and wholly post-retirement obligations without claiming scan coverage for open work", async () => {
+    const cutoff = Date.now() - 3_600_000;
+    mocks.cutoff.mockResolvedValue(cutoff);
+    mocks.records.mockResolvedValue([
+      candidate({ paymentStatus: "waived", paymentExpectedAmountAssignedAt: new Date(cutoff - 60_000).toISOString() }),
+      candidate({ id: "later" }),
+    ]);
+    expect((await (await GET(request())).json()).autoReconciliation).toMatchObject({ candidates: 0, matched: 0 });
+    expect(mocks.tron).not.toHaveBeenCalled();
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(mocks.retry).toHaveBeenCalled();
+  });
+
+  it("keeps a waived historical reference from attributing its amount to another seller", async () => {
+    mocks.records.mockResolvedValue([candidate(),
+      candidate({ id: "original", sellerId: "former-seller", paymentStatus: "waived" })]);
+    mocks.tron.mockResolvedValue(scan([deposit()]));
+    expect((await (await GET(request())).json()).autoReconciliation).toMatchObject({ candidates: 1, ambiguous: 1, matched: 0 });
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
+  it("leaves conflicting observations of one signature unclaimed across sellers", async () => {
+    mocks.records.mockResolvedValue([candidate(), candidate({ id: "other", sellerId: "other", paymentExpectedAmount: 7.250001 })]);
+    mocks.tron.mockResolvedValue(scan([deposit()]));
+    mocks.binance.mockResolvedValue(scan([deposit({ signature: "0x" + TX.toUpperCase(), amountMicros: 7250001 })]));
+    expect((await (await GET(request())).json()).autoReconciliation).toMatchObject({ ambiguous: 1, matched: 0 });
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
   it("preserves pending and grandfathered original submissions", async () => {
     mocks.records.mockResolvedValue([candidate({ paymentSignature: TX, paymentVerificationStatus: "pending_verification" }),
       candidate({ id: "legacy", paymentSignature: TX, paymentVerificationStatus: "failed", paymentExpectedAmountMode: "legacy_base" })]);

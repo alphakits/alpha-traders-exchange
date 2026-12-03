@@ -145,6 +145,7 @@ export async function getCommissionCheckoutRuntime() {
       const evmRoutes = new Map<string, EvmRoute>();
       let missingRouteStorage = false;
       for (const checkout of pending) {
+        if (!checkout.onchainRoute && retiredAt !== null && Date.parse(checkout.createdAt) >= retiredAt) continue;
         if (checkout.onchainRoute?.version === 3) {
           evmRoutes.set(evmScope(checkout.onchainRoute), checkout.onchainRoute);
           continue;
@@ -161,7 +162,7 @@ export async function getCommissionCheckoutRuntime() {
       const store = postgresCommissionHistoryStore(pool);
       const histories = await Promise.all([...groups].map(([scope, group]) => {
         const address = group[0].onchainRoute?.recipient;
-        return discoverCommissionHistory({ scope, since: Math.min(...group.map(checkout => Date.parse(checkout.createdAt))),
+        return discoverCommissionHistory({ scope, retiredAt: scope === "checkout" ? retiredAt ?? undefined : undefined, since: Math.min(...group.map(checkout => Date.parse(checkout.createdAt))),
           networks: [...new Set(group.map(checkout => checkout.network).filter((network): network is "TRC20" | "BEP20" => network !== "ERC20"))], store,
           scanners: { TRC20: address ? (since, progress) => scanTronCommissionDeposits(since, progress, address) : scanTronCommissionDeposits,
             BEP20: scanBep20CommissionDeposits, BINANCE_DEPOSITS: scanBinanceCommissionDeposits } });

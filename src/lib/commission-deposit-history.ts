@@ -71,7 +71,17 @@ type DiscoveryInput = {
   store: HistoryStore;
   scanners: Record<Provider, Scanner>;
   now?: number;
+  /** Exclusive retirement time of the original receiving addresses. */
+  retiredAt?: number;
 };
+
+function legacyHistoryHorizon(input: DiscoveryInput, wallNow: number) {
+  if (input.retiredAt === undefined) return wallNow;
+  if ((input.scope !== "legacy" && input.scope !== "checkout") || !Number.isSafeInteger(input.retiredAt) || input.retiredAt < 1) {
+    throw new Error("Invalid commission recipient retirement bound");
+  }
+  return Math.min(wallNow, input.retiredAt - 1);
+}
 
 function validateHistoryCheckpoint(saved: Awaited<ReturnType<HistoryStore["load"]>>, now: number) {
   if (saved && (saved.state.schema !== 1 || !Number.isSafeInteger(saved.version) || saved.version < 1
@@ -84,14 +94,18 @@ function validateHistoryCheckpoint(saved: Awaited<ReturnType<HistoryStore["load"
 }
 
 async function discoverCommissionHistoryWindow(input: DiscoveryInput) {
-  const now = input.now ?? Date.now();
+  const wallNow = input.now ?? Date.now();
+  const now = legacyHistoryHorizon(input, wallNow);
   if (!Number.isSafeInteger(input.since) || input.since < 0 || input.since > now) throw new Error("Invalid commission history bounds");
   const routeRecipient = input.scope.startsWith("checkout:tron-v2:") ? input.scope.slice("checkout:tron-v2:".length) : null;
   if (routeRecipient !== null && (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(routeRecipient)
     || input.networks.length !== 1 || input.networks[0] !== "TRC20")) throw new Error("Invalid recipient scan scope");
   const saved = await input.store.load(input.scope);
-  validateHistoryCheckpoint(saved, now);
+  validateHistoryCheckpoint(saved, wallNow);
+  // A pre-upgrade cursor can be anchored after retirement. Re-scan from
+  // the original lower bound under the same CAS version, never reuse that cursor.
   const state: HistoryState = !saved || saved.state.consumed || input.since < saved.state.since
+    || saved.state.until > now || saved.state.scanSince > now
     ? { schema: 1, since: input.since, scanSince: input.since, until: now, consumed: false, deposits: [], providers: {} }
     : structuredClone(saved.state);
   if (state.until === 0) state.until = now; // Begin the catch-up window now, not when the prior run ended.
@@ -137,7 +151,7 @@ async function discoverCommissionHistoryWindow(input: DiscoveryInput) {
   const fresh = state.until >= now;
   const completeNetworks = input.networks.filter(network => coverage[network] && fresh);
   const allCovered = input.networks.every(network => coverage[network]);
-  const deposits = state.deposits.filter(deposit => deposit.timestamp >= input.since &&
+  const deposits = state.deposits.filter(deposit => deposit.timestamp >= input.since && deposit.timestamp <= now &&
     (routeRecipient ? deposit.network === "TRC20" && deposit.recipient === routeRecipient && /^[a-f0-9]{64}$/i.test(deposit.signature)
       : deposit.recipient === undefined));
   if (allCovered && !fresh) {
@@ -159,9 +173,10 @@ async function discoverCommissionHistoryWindow(input: DiscoveryInput) {
 export async function discoverCommissionHistory(input: DiscoveryInput) {
   const networks = [...new Set(input.networks)];
   if (input.scope !== "legacy" || networks.length < 2) return discoverCommissionHistoryWindow(input);
-  const now = input.now ?? Date.now();
+  const wallNow = input.now ?? Date.now();
+  const now = legacyHistoryHorizon(input, wallNow);
   const saved = await input.store.load(input.scope);
-  validateHistoryCheckpoint(saved, now);
+  validateHistoryCheckpoint(saved, wallNow);
   const stored = saved?.state.networkWindows;
   if (stored !== undefined && (!stored || typeof stored !== "object" || Array.isArray(stored)
     || Object.keys(stored).some(key => key !== "TRC20" && key !== "BEP20"))) {
@@ -199,7 +214,7 @@ export async function discoverCommissionHistory(input: DiscoveryInput) {
         return true;
       },
     };
-    const result = await discoverCommissionHistoryWindow({ ...input, now, networks: [network], store,
+    const result = await discoverCommissionHistoryWindow({ ...input, now: wallNow, networks: [network], store,
       scanners: { ...scanners, [network === "TRC20" ? "BEP20" : "TRC20"]: unavailable } });
     return { network, result };
   }));

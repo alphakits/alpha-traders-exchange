@@ -90,7 +90,7 @@ export async function getCommissionBatchRuntime() {
       const snapshot = await repository.loadSelectedSnapshot(["commissions", "audit_logs"]);
       const pending = getPendingCommissionBatches(snapshot);
       return { pending, reserved: getCommissionBatchReceiptReservations(snapshot),
-        earliestTimestamp: pending.length ? Math.min(...pending.flatMap((batch) => batch.expectedCommissions.map((item) => Date.parse(item.createdAt)))) : null };
+        earliestTimestamp: pending.length ? Math.min(...pending.map(batch => Math.max(...batch.expectedCommissions.map(item => Date.parse(item.createdAt))))) : null };
     },
     async ownerState() {
       const snapshot = await repository.loadSelectedSnapshot(["users", "commissions", "audit_logs"]);

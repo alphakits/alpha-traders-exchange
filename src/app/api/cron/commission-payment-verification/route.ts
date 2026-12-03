@@ -11,6 +11,8 @@ import {
 } from "@/lib/commission-deposit-discovery";
 import { discoverCommissionHistory, getCommissionHistoryStore } from "@/lib/commission-deposit-history";
 import { normalizeTransactionHash } from "@/lib/tx-hash-utils";
+import { commissionIsResolved } from "@/lib/commission-owner-resolution";
+import { commissionRecipientCutoverAt } from "@/lib/commission-tron-storage";
 import { logEvent } from "@/lib/structured-logging";
 import { COMMISSION_PAYMENT_CLOCK_SKEW_MS } from "@/lib/commission-config";
 
@@ -50,23 +52,27 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
     ? await (await import("@/lib/commission-batch-runtime")).getCommissionBatchRuntime() : null;
   const batchContext = batchRuntime ? await batchRuntime.scanContext() : null;
   const records = await getCommissionRecordsForAutomaticReconciliation();
-  const candidates = records.filter((record) => (
-    (record.onchainRoute === undefined && record.checkoutPolicy === undefined) && record.id && record.sellerId && record.paymentStatus !== "paid" && record.paymentVerificationStatus !== "verified"
+  const eligible = records.filter((record) => (
+    (record.onchainRoute === undefined && record.checkoutPolicy === undefined) && record.id && record.sellerId && !commissionIsResolved(record) && record.paymentVerificationStatus !== "verified"
     && (!record.paymentSignature || (record.paymentVerificationStatus === "failed" && record.paymentExpectedAmountMode === "unique_v1"))
     && expectedMicros(record) !== null && Number.isFinite(lowerBound(record)) && lowerBound(record) > 0
   ));
+  if (!eligible.length && !batchContext?.pending.length) return summary;
+  const retiredAt = await commissionRecipientCutoverAt();
+  const candidates = retiredAt === null ? eligible : eligible.filter(record => lowerBound(record) - COMMISSION_PAYMENT_CLOCK_SKEW_MS < retiredAt);
   summary.candidates = candidates.length;
   const lowerBounds = candidates.map(lowerBound);
-  if (batchContext?.earliestTimestamp !== null && batchContext?.earliestTimestamp !== undefined) lowerBounds.push(batchContext.earliestTimestamp);
+  if (batchContext?.earliestTimestamp !== null && batchContext?.earliestTimestamp !== undefined
+    && (retiredAt === null || batchContext.earliestTimestamp - COMMISSION_PAYMENT_CLOCK_SKEW_MS < retiredAt)) {
+    lowerBounds.push(batchContext.earliestTimestamp);
+  }
   if (!lowerBounds.length) return summary;
   const minTimestamp = Math.min(...lowerBounds) - COMMISSION_PAYMENT_CLOCK_SKEW_MS;
-  const history = await discoverCommissionHistory({ scope: "legacy", since: minTimestamp, networks: ["TRC20", "BEP20"],
+  const history = await discoverCommissionHistory({ scope: "legacy", since: minTimestamp, retiredAt: retiredAt ?? undefined, networks: ["TRC20", "BEP20"],
     store: getCommissionHistoryStore(), scanners: { TRC20: scanTronCommissionDeposits,
       BEP20: scanBep20CommissionDeposits, BINANCE_DEPOSITS: scanBinanceCommissionDeposits } });
   const binance = history.providers.BINANCE_DEPOSITS;
   const binanceHistoryComplete = binance?.configured && binance.complete;
-  const { commissionRecipientCutoverAt } = await import("@/lib/commission-tron-storage");
-  const retiredAt = await commissionRecipientCutoverAt();
   const deposits = retiredAt === null ? history.deposits : history.deposits.filter(receipt => receipt.timestamp < retiredAt);
   summary.historyComplete = history.complete;
   for (const provider of ["TRC20", "BEP20", "BINANCE_DEPOSITS"] as const) {
@@ -103,6 +109,23 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
     const amount = expectedMicros(record)!;
     byAmount.set(amount, [...(byAmount.get(amount) ?? []), record]);
   }
+  // Waiving a fee ends collection, but its previously issued amount stays
+  // reserved. An imported duplicate cannot identify a different seller.
+  for (const record of records) {
+    if (record.paymentStatus !== "waived" || record.checkoutPolicy !== undefined || record.onchainRoute !== undefined) continue;
+    const amount = expectedMicros(record);
+    if (amount !== null && Number.isFinite(lowerBound(record))) byAmount.get(amount)?.push(record);
+  }
+  // Providers can observe the same transfer. A disagreement about its
+  // amount or network must never pick a seller by provider iteration order.
+  const observed = new Map<string, { amountMicros: number; network: string }>();
+  const conflicting = new Set<string>();
+  for (const deposit of deposits) {
+    const key = signatureKey(deposit.signature);
+    const previous = observed.get(key);
+    if (previous && (previous.amountMicros !== deposit.amountMicros || previous.network !== deposit.network)) conflicting.add(key);
+    else observed.set(key, deposit);
+  }
   const depositQueue = deposits.map((deposit) => ({
     deposit,
     previouslyRejected: (byAmount.get(deposit.amountMicros) ?? []).find((record) => (
@@ -124,6 +147,7 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
     if (seen.has(key)) continue;
     seen.add(key);
     if (reserved.has(key)) { summary.skippedUsed++; continue; }
+    if (conflicting.has(key)) { summary.ambiguous++; continue; }
     const amountMatches = byAmount.get(deposit.amountMicros) ?? [];
     if (!amountMatches.length) {
       summary.unmatchedAmount++;
@@ -134,7 +158,7 @@ async function reconcileUnsubmittedCommissionPayments(deadline: number) {
     if (!matches.length) { summary.beforeIntent++; continue; }
     // Check ambiguity before removing used candidates: do not resolve an
     // ambiguous shared amount merely by processing one other transfer first.
-    if (matches.length !== 1) { summary.ambiguous++; continue; }
+    if (matches.length !== 1 || commissionIsResolved(matches[0])) { summary.ambiguous++; continue; }
     const record = matches[0];
     if (used.has(record.id)) continue;
     used.add(record.id);

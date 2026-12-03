@@ -32,6 +32,35 @@ describe("durable receiving history", () => {
     await db.exec("ALTER TABLE alpha_exchange.commissions DISABLE TRIGGER check_onchain_fee_settlement");
     expect(await readTronFeeStorageReady(pool)).toBe(false);
   });
+  it.each(["legacy", "checkout"] as const)("restarts a too-new %s checkpoint, then resumes only its retired range and discovers late indexing", async scope => {
+    const dbStore = store();
+    const newer = { schema: 1 as const, since: 1, scanSince: 1, until: 240_000, consumed: false,
+      deposits: [receipt({ timestamp: 230_000 })], providers: { TRC20: { configured: true, complete: false,
+        progress: { until: 240_000, fingerprint: "too-new" } } } };
+    await dbStore.save(scope, null, scope === "legacy" ? { ...newer, networkWindows: { TRC20: newer, BEP20: newer } } : newer);
+    const tron = vi.fn(async (_since: number, progress?: DepositScanProgress) => {
+      if (!progress?.fingerprint && tron.mock.calls.length === 1) {
+        return { configured: true, complete: false, pages: 1, deposits: [receipt()],
+          continuation: { until: 199_999, fingerprint: "old-range-page-2" } };
+      }
+      return { configured: true, complete: true, pages: 1, deposits: [
+        receipt({ signature: "b".repeat(64), timestamp: 199_999 }),
+        receipt({ signature: "c".repeat(64), timestamp: 200_000 }),
+        ...(tron.mock.calls.length > 2 ? [receipt({ signature: "d".repeat(64), timestamp: 175_000 })] : []),
+      ] };
+    });
+    const run = (now: number) => discoverCommissionHistory({ scope, since: 1, now, retiredAt: 200_000, networks: ["TRC20", "BEP20"],
+      store: dbStore, scanners: { TRC20: tron, BEP20: empty, BINANCE_DEPOSITS: unavailable } });
+    expect(await run(300_000)).toMatchObject({ complete: false, deposits: [] });
+    expect(tron.mock.calls[0]).toEqual([1, { until: 199_999 }]);
+    const covered = await run(310_000);
+    expect(covered.complete).toBe(true);
+    expect(covered.deposits.map(item => item.timestamp).sort()).toEqual([100_000, 199_999]);
+    expect(tron.mock.calls[1]).toEqual([1, { until: 199_999, fingerprint: "old-range-page-2" }]);
+    expect((await run(400_000)).deposits.map(item => item.timestamp)).toContain(175_000);
+    expect(tron.mock.calls[2]).toEqual([1, { until: 199_999 }]);
+  });
+
   it("isolates recipient-bound progress from incomplete legacy receiving history", async () => {
     await db.exec(readFileSync(resolve("supabase/migrations/20261127000100_recipient_bound_commission_scan_scope.sql"), "utf8"));
     const recipient = "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB";

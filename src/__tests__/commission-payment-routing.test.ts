@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
+import { applyOwnerCommissionResolution } from "@/lib/commission-owner-resolution";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 
 vi.mock("@/lib/postgres-runtime", () => ({
@@ -218,6 +219,31 @@ describe("commission wallet payment routing", () => {
     globalThis.__alphaExchangeMemorySnapshot = undefined as never;
     globalThis.__alphaExchangeMemoryEvidenceContent = undefined as never;
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
+  });
+
+  it.each(["before verification", "during verification"])("preserves a waiver %s and records no payment", async phase => {
+    const initial = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    addCommissionRequest(initial, "request-1", "listing-1");
+    initial.users.push({ ...initial.users[0], id: "waiver-owner", role: "owner", roles: ["owner"] });
+    const waive = async () => {
+      const repository = await getAlphaExchangeRepository();
+      const current = await repository.loadSnapshot();
+      applyOwnerCommissionResolution(current, { commissionId: COMMISSION_ID, actorUserId: "waiver-owner", outcome: "waived",
+        reason: "Synthetic owner waiver", operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }, new Date().toISOString());
+      await repository.saveSnapshot(current, { selectedTables: ["commissions", "audit_logs"] });
+    };
+    if (phase === "before verification") await waive();
+    const fetch = vi.fn(async () => {
+      await waive();
+      return jsonResponse(tronReceipt({ txId: VERIFIED_TRON_TX_A, amountMicros: BigInt(5_000_001) }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(submitSellerCommissionWalletPayment({ sellerUserId: SELLER_ID, commissionId: COMMISSION_ID,
+      network: "TRC20", payerWalletAddress: "", paymentSignature: VERIFIED_TRON_TX_A })).rejects.toThrow(/already settled/);
+    expect(fetch).toHaveBeenCalledTimes(phase === "before verification" ? 0 : 1);
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    expect(snapshot.commissionRecords[0].paymentStatus).toBe("waived");
+    expect(snapshot.auditLogs.some(item => item.action === "commission_paid")).toBe(false);
   });
 
   it("sees a newly assigned commission even when this instance cached the seller as clear", async () => {
