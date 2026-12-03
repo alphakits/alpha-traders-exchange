@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   requireApiUser: vi.fn(),
   beginProfilePhoneVerification: vi.fn(),
   sendPhoneVerificationCode: vi.fn(),
+  recordWhatsAppOtpDispatch: vi.fn(),
   checkSharedRateLimit: vi.fn(),
   createRateLimitResponse: vi.fn(),
   phoneVerificationDeliveryPreflight: vi.fn(),
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/api-auth", () => ({ requireApiUser: mocks.requireApiUser }));
 vi.mock("@/lib/alpha-exchange-store", () => ({
   beginProfilePhoneVerification: mocks.beginProfilePhoneVerification,
+  recordWhatsAppOtpDispatch: mocks.recordWhatsAppOtpDispatch,
 }));
 vi.mock("@/lib/phone-verification-delivery", () => ({
   sendPhoneVerificationCode: mocks.sendPhoneVerificationCode,
@@ -35,11 +37,12 @@ describe("profile phone verification code delivery", () => {
       user: { id: "user-1", role: "buyer" },
       unauthorized: null,
     });
+    mocks.recordWhatsAppOtpDispatch.mockReset().mockResolvedValue(undefined);
     mocks.checkSharedRateLimit.mockReset().mockResolvedValue({ allowed: true });
     mocks.phoneVerificationDeliveryPreflight.mockReset().mockReturnValue(null);
     mocks.beginProfilePhoneVerification.mockReset().mockResolvedValue({
       phone: "+972541234567",
-      code: "482901",
+      code: "482901", challengeId: "fixture-challenge",
     });
     mocks.sendPhoneVerificationCode.mockReset().mockResolvedValue({
       ok: true,
@@ -76,13 +79,20 @@ describe("profile phone verification code delivery", () => {
     expect(await response.json()).toMatchObject({ ok: true, channel: "whatsapp" });
   });
 
-  it.each(["sms", "whatsapp"])("passes an explicit %s choice to delivery", async channel => {
+  it.each(["sms", "whatsapp"])("binds the persisted challenge to the selected %s channel", async channel => {
+    mocks.sendPhoneVerificationCode.mockResolvedValue({ ok: true, channel });
     const response = await POST(new NextRequest("https://example.test/api/alpha-exchange/phone/send-code", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: "+972541234567", channel }),
     }));
     expect(response.status).toBe(200);
+    expect(mocks.beginProfilePhoneVerification).toHaveBeenCalledExactlyOnceWith({ userId: "user-1", phone: "+972541234567", channel });
     expect(mocks.sendPhoneVerificationCode).toHaveBeenCalledWith(expect.objectContaining({ channel }));
+    if (channel === "whatsapp") {
+      expect(mocks.recordWhatsAppOtpDispatch).toHaveBeenCalledExactlyOnceWith({ userId: "user-1", phone: "+972541234567", code: "482901", challengeId: "fixture-challenge" });
+    } else {
+      expect(mocks.recordWhatsAppOtpDispatch).not.toHaveBeenCalled();
+    }
   });
 
   it("rejects an invalid choice before creating an account challenge", async () => {
@@ -150,6 +160,7 @@ describe("profile phone verification code delivery", () => {
       locale: "ar",
     });
     expect(payload).toEqual(expect.objectContaining({ ok: true, channel: "whatsapp" }));
+    expect(JSON.stringify(payload)).not.toContain("fixture-challenge");
     expect(JSON.stringify(payload)).not.toContain("482901");
   });
 
@@ -171,6 +182,7 @@ describe("profile phone verification code delivery", () => {
     const payload = await response.json();
 
     expect(response.status).toBe(503);
+    expect(mocks.recordWhatsAppOtpDispatch).not.toHaveBeenCalled();
     expect(payload).toEqual({
       error: "Phone verification delivery is temporarily unavailable.",
       supportCode: "OTP_PROVIDER_CONFIGURATION",

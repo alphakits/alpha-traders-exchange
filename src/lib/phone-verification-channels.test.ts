@@ -3,7 +3,7 @@ vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ readiness: vi.fn(), whatsapp: vi.fn(), sms: vi.fn() }));
 vi.mock("@/lib/whatsapp-platform", () => ({ getWhatsAppAuthenticationReadiness: mocks.readiness, sendWhatsAppAuthenticationCodeWithRetry: mocks.whatsapp }));
 vi.mock("@/lib/notification-platform", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/notification-platform")>(), sendTwilioMessageWithRetry: mocks.sms }));
-import { getPhoneVerificationChannels, phoneVerificationDeliveryPreflight, sendPhoneVerificationCode } from "./phone-verification-delivery";
+import { getPhoneVerificationChannels, phoneVerificationDeliveryPreflight, resolvePhoneVerificationChannel, sendPhoneVerificationCode } from "./phone-verification-delivery";
 import { getTwilioSmsSender } from "./notification-platform";
 import { parsePhoneVerificationChannel } from "./phone-verification-channel";
 beforeEach(() => {
@@ -80,6 +80,24 @@ describe("member-selected phone verification channels", () => {
     vi.stubEnv("TWILIO_SMS_MESSAGING_SERVICE_SID", `MG${"a".repeat(32)}`);
     expect(getTwilioSmsSender()).toEqual({ MessagingServiceSid: `MG${"a".repeat(32)}` });
   });
+  it("uses the same WhatsApp channel for older clients and challenges, without requiring the marketplace gate to be on", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", "whatsapp");
+    expect(resolvePhoneVerificationChannel()).toBe("whatsapp");
+    expect(getPhoneVerificationChannels()).toEqual({ whatsapp: true, sms: false });
+    expect(await sendPhoneVerificationCode({ phone: "+972501234567", code: "482901" })).toMatchObject({ ok: true, channel: "whatsapp", providerStatus: "accepted" });
+    expect(mocks.whatsapp).toHaveBeenCalledTimes(1);
+    expect(mocks.sms).not.toHaveBeenCalled();
+  });
+
+  it("refuses SMS even when Twilio is configured if proof must come from WhatsApp", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    expect(resolvePhoneVerificationChannel()).toBe("whatsapp");
+    expect(getPhoneVerificationChannels()).toEqual({ sms: false, whatsapp: false });
+    expect(await sendPhoneVerificationCode({ phone: "+972501234567", code: "482901", channel: "sms" })).toMatchObject({ ok: false });
+    expect(mocks.sms).not.toHaveBeenCalled();
+    expect(mocks.whatsapp).not.toHaveBeenCalled();
+  });
+
   it("passes no destination or code into a public channel capability response", () => {
     expect(JSON.stringify(getPhoneVerificationChannels())).toBe('{"sms":true,"whatsapp":false}');
   });

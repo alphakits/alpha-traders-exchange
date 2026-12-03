@@ -210,6 +210,19 @@ describe("marketplace listing publication broadcasts", () => {
     vi.unstubAllGlobals();
   });
 
+  it("requires WhatsApp proof for sellers submitting a new listing", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    try {
+      const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
+      await expect(createMarketplaceListing(input)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+      const seller = globalThis.__alphaExchangeMemorySnapshot!.users.find(user => user.id === LISTING_CREATOR_ID)!;
+      const phone = "+972500000001", verifiedAt = new Date().toISOString();
+      Object.assign(seller, { verifiedPhone: phone, phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone, verifiedAt } });
+      invalidateAlphaExchangeStoreCache();
+      await expect(createMarketplaceListing(input)).resolves.toHaveProperty("id");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("publishes no listing or trust notification when the listing transaction fails", async () => {
     const events: RealtimeEvent[] = [];
     const unsubscribe = subscribeRealtimeEvents(event => events.push(event));

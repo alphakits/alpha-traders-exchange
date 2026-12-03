@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { submitBuyerTradeReview, submitSellerReviewResponse, submitSellerBuyerReview } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/structured-logging";
 
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
     });
   }
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) {
     logEvent("warn", {
       event: "trade_review_submission",

@@ -11,7 +11,7 @@ import {
 } from "@/lib/whatsapp-notifications";
 import type { NotificationPreferences } from "@/types/alpha-exchange";
 import { isTwilioSendEnabled } from "@/lib/notification-platform";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { hasMarketplaceWhatsAppProof, isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { getPhoneVerificationChannels } from "@/lib/phone-verification-delivery";
 
 const traditionalPreferenceKeys = [
@@ -33,10 +33,12 @@ const whatsappPreferenceKeys = [
   "whatsappConsentVersion",
 ] as const;
 
-function phonePayload(user: { verifiedPhone?: string; phoneVerifiedAt?: string }) {
+function phonePayload(user: { verifiedPhone?: string; phoneVerifiedAt?: string; whatsappPhoneVerification?: { phone: string; verifiedAt: string } }) {
+  const verified = isMarketplaceWhatsAppVerificationRequired() || getPhoneVerificationChannels().whatsapp
+    ? hasMarketplaceWhatsAppProof(user) : Boolean(user.verifiedPhone && user.phoneVerifiedAt);
   return {
-    verified: Boolean(user.verifiedPhone && user.phoneVerifiedAt),
-    masked: user.verifiedPhone ? `${user.verifiedPhone.slice(0, 3)}•••${user.verifiedPhone.slice(-2)}` : null,
+    verified,
+    masked: verified && user.verifiedPhone ? `${user.verifiedPhone.slice(0, 3)}•••${user.verifiedPhone.slice(-2)}` : null,
   };
 }
 
@@ -90,7 +92,7 @@ export async function GET(request: NextRequest) {
     whatsapp: await whatsappPayload(user.id, user.preferredLocale),
     phone: phonePayload(user),
     capabilities: {
-      phoneVerification: isMarketplacePhoneVerificationRequired(),
+      phoneVerification: isMarketplacePhoneVerificationRequired() || isMarketplaceWhatsAppVerificationRequired() || getPhoneVerificationChannels().whatsapp,
       phoneVerificationChannels: getPhoneVerificationChannels(),
       sms: isTwilioSendEnabled(),
     },
@@ -188,7 +190,8 @@ export async function PATCH(request: NextRequest) {
       whatsapp,
       phone: phonePayload(user),
       capabilities: {
-        phoneVerification: isMarketplacePhoneVerificationRequired(),
+        phoneVerification: isMarketplacePhoneVerificationRequired() || isMarketplaceWhatsAppVerificationRequired() || getPhoneVerificationChannels().whatsapp,
+        phoneVerificationChannels: getPhoneVerificationChannels(),
         sms: isTwilioSendEnabled(),
       },
     });

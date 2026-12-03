@@ -110,7 +110,9 @@ import { getSmsTemplate, isTwilioSendEnabled, normalizeE164, resolveSmsDeliveryS
 import { normalizeIsraeliPhone, canonicalPhoneNumber } from "@/lib/phone-number-normalization";
 import { normalizePhoneVerificationCode } from "@/lib/phone-verification-code";
 import { assertAccountPhoneAvailable } from "@/lib/account-phone-ownership";
-import { isMarketplacePhoneVerificationEnabled, needsMarketplacePhoneVerification } from "@/lib/phone-verification";
+import { isMarketplacePhoneVerificationEnabled, needsMarketplacePhoneVerification, needsMarketplaceWhatsAppVerification, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
+import { resolvePhoneVerificationChannel } from "@/lib/phone-verification-delivery";
+import type { PhoneVerificationChannel } from "@/lib/phone-verification-channel";
 import { ADULT_CONFIRMATION_METHOD, hasAdultConfirmation, needsAdultConfirmation } from "@/lib/age-eligibility";
 import { normalizeSellerLevel } from "@/types/alpha-exchange";
 import { accountRoleIdentity } from "@/lib/account-role-identity";
@@ -397,6 +399,23 @@ export class TradeBlockedError extends Error {
     this.code = code;
     this.purchaseRequestId = purchaseRequestId;
     this.details = details;
+  }
+}
+
+const WHATSAPP_TRADING_MESSAGE = "Verify your WhatsApp number before starting a new trade.";
+
+function assertTradingWhatsAppProof(db: AlphaExchangeDb, userId: string) {
+  if (needsMarketplaceWhatsAppVerification(db.users.find(user => user.id === userId))) {
+    throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", WHATSAPP_TRADING_MESSAGE);
+  }
+}
+
+function assertTradeParticipantsWhatsAppProof(db: AlphaExchangeDb, buyerId: string, sellerId: string, actorId: string) {
+  if (!isMarketplaceWhatsAppVerificationRequired()) return;
+  const participantIds = [buyerId, sellerId];
+  if (participantIds.includes(actorId)) assertTradingWhatsAppProof(db, actorId);
+  if (participantIds.some(id => id !== actorId && needsMarketplaceWhatsAppVerification(db.users.find(user => user.id === id)))) {
+    throw new TradeBlockedError("TRADE_PARTICIPANT_UNAVAILABLE", "The other participant is currently unavailable for new trades.");
   }
 }
 
@@ -1638,6 +1657,7 @@ function assertSellerListingActor(db: AlphaExchangeDb, sellerId: string, actorUs
 }
 
 function assertSellerListingActivationCapacity(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  assertTradingWhatsAppProof(db, listing.sellerId);
   // Pausing releases a listing slot. Restoring that offer must acquire a slot
   // again, just like creation, while renewing an already-counted offer does not.
   if (!isListingCountedAgainstCreateLimit(listing.status)
@@ -1720,6 +1740,7 @@ function getSellerEnforcementRestrictionMessage(db: AlphaExchangeDb, sellerId: s
 }
 
 function getSellerListingBlockReason(db: AlphaExchangeDb, sellerId: string) {
+  if (needsMarketplaceWhatsAppVerification(db.users.find(user => user.id === sellerId))) return WHATSAPP_TRADING_MESSAGE;
   const enforcementRestriction = getSellerEnforcementRestrictionMessage(db, sellerId);
   if (enforcementRestriction) {
     return enforcementRestriction;
@@ -4682,10 +4703,13 @@ async function writeDbForListingCreation(
   delta: ListingCreationWriteDelta,
   fromCache: boolean,
 ) {
-  if (delta.newListing.bankTransferProvider === "wise") {
+  if (delta.newListing.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired()) {
     const validate = (snapshot: AlphaExchangeDb) => {
-      assertWiseListingShape(delta.newListing);
-      getReviewedWiseAccount(snapshot.users.find(user => user.id === delta.newListing.sellerId), delta.newListing.wiseAccountId);
+      assertTradingWhatsAppProof(snapshot, delta.newListing.sellerId);
+      if (delta.newListing.bankTransferProvider === "wise") {
+        assertWiseListingShape(delta.newListing);
+        getReviewedWiseAccount(snapshot.users.find(user => user.id === delta.newListing.sellerId), delta.newListing.wiseAccountId);
+      }
     };
     await writeDb(db, { selectedTables: ["listings", "audit_logs", "notifications", "activity_logs", "trust_snapshots", "trust_score_history"],
       validateLatestBeforeCommit: validate, validateBeforeCommit: validate, cacheResult: false });
@@ -6717,15 +6741,20 @@ export async function assertRegistrationPhoneAvailable(phone: string) {
 
 export { normalizeIsraeliPhone };
 
-function hashPhoneOtp(phone: string, code: string, salt: string) {
-  return createHash("sha256").update(`${phone}:${code}:${salt}`).digest("hex");
+function hashPhoneOtp(phone: string, code: string, salt: string, channel: PhoneVerificationChannel, accountId: string) {
+  // Retain already-issued SMS digests across a rollout. WhatsApp challenges
+  // have a separate digest domain and cannot be relabelled from an SMS code.
+  const scope = channel === "whatsapp" ? `whatsapp:${accountId}:` : "";
+  return createHash("sha256").update(`${scope}${phone}:${code}:${salt}`).digest("hex");
 }
 
-export async function beginProfilePhoneVerification(input: { userId: string; phone: string }) {
+export async function beginProfilePhoneVerification(input: { userId: string; phone: string; channel?: PhoneVerificationChannel }) {
   if (!isMarketplacePhoneVerificationEnabled()) throw new Error("Phone verification is disabled.");
   const phone = canonicalPhoneNumber(input.phone);
   if (!phone) throw new Error("Enter a valid international E.164 phone number.");
   const db = await readDbForSelectedTables(["users"]);
+  const channel = resolvePhoneVerificationChannel(input.channel);
+  if (isMarketplaceWhatsAppVerificationRequired() && channel !== "whatsapp") throw new Error("Choose WhatsApp for account verification.");
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const salt = randomBytes(16).toString("hex");
   const issueCode = (snapshot: AlphaExchangeDb) => {
@@ -6742,7 +6771,8 @@ export async function beginProfilePhoneVerification(input: { userId: string; pho
     const sendsToday = user.phoneOtpSendsDate === today ? Math.max(0, Number(user.phoneOtpSendsToday ?? 0)) : 0;
     if (sendsToday >= 5) throw new Error("OTP send limit reached for today.");
     snapshot.users[index] = {
-      ...user, phoneOtpPhone: phone, phoneOtpChannel: "sms", phoneOtpSalt: salt, phoneOtpHash: hashPhoneOtp(phone, code, salt),
+      ...user, phoneOtpPhone: phone, phoneOtpChannel: channel, phoneOtpSalt: salt,
+      phoneOtpHash: hashPhoneOtp(phone, code, salt, channel, input.userId), phoneOtpDispatchConfirmedAt: undefined,
       phoneOtpExpiresAt: new Date(now + 10 * 60_000).toISOString(), phoneOtpAttempts: 0,
       phoneOtpRequestedAt: new Date(now).toISOString(), phoneOtpSendsDate: today, phoneOtpSendsToday: sendsToday + 1,
       updatedAt: new Date(now).toISOString(),
@@ -6753,7 +6783,23 @@ export async function beginProfilePhoneVerification(input: { userId: string; pho
   // Recheck under the repository's transaction lock if another instance wrote
   // first. The cooldown and daily counter apply across every OTP endpoint.
   await writeDb(db, { selectedTables: ["users"], rebaseTables: ["users"], rebaseOnLatest: issueCode, cacheResult: false });
-  return { phone, code };
+  return { phone, code, challengeId: salt };
+}
+
+/** Bind a successful provider response to the exact outstanding WhatsApp challenge. */
+export async function recordWhatsAppOtpDispatch(input: { userId: string; phone: string; code: string; challengeId: string }) {
+  return mutateCanonicalAccountRecords(AUTH_USER_READ_TABLES, USER_PROFILE_TABLES, db => {
+    const user = db.users.find(account => account.id === input.userId);
+    if (!user || user.disabled || user.phoneOtpChannel !== "whatsapp" || user.phoneOtpPhone !== input.phone
+      || !user.phoneOtpHash || !user.phoneOtpSalt || user.phoneOtpSalt !== input.challengeId || !(Date.parse(user.phoneOtpExpiresAt ?? "") > Date.now())
+      || !constantTimeHexEquals(user.phoneOtpHash, hashPhoneOtp(input.phone, input.code, user.phoneOtpSalt, "whatsapp", input.userId))) {
+      throw new Error("This verification code is no longer current. Request another code.");
+    }
+    if (user.phoneOtpDispatchConfirmedAt) return { changed: false, result: undefined };
+    user.phoneOtpDispatchConfirmedAt = nowIso();
+    user.updatedAt = nowIsoAfter(user.updatedAt);
+    return { changed: true, result: undefined };
+  });
 }
 
 export async function confirmProfilePhoneVerification(input: { userId: string; phone: string; code: string }) {
@@ -6774,23 +6820,29 @@ export async function confirmProfilePhoneVerification(input: { userId: string; p
     const expiresAt = Date.parse(user.phoneOtpExpiresAt ?? "");
     if (user.disabled === true) throw new Error("This account is disabled.");
     const attempts = Math.max(0, Number(user.phoneOtpAttempts ?? 0));
-    if (user.phoneOtpChannel !== "sms" || user.phoneOtpPhone !== phone || !user.phoneOtpHash || !user.phoneOtpSalt || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || attempts >= 5) {
+    const channel = user.phoneOtpChannel;
+    if ((channel !== "whatsapp" && channel !== "sms") || (channel === "whatsapp" && !user.phoneOtpDispatchConfirmedAt)
+      || (isMarketplaceWhatsAppVerificationRequired() && channel !== "whatsapp")
+      || user.phoneOtpPhone !== phone || !user.phoneOtpHash || !user.phoneOtpSalt || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || attempts >= 5) {
       throw new Error("Verification code expired or invalid. Request a new code.");
     }
     const expected = Buffer.from(user.phoneOtpHash, "hex");
-    const actual = Buffer.from(hashPhoneOtp(phone, code, user.phoneOtpSalt), "hex");
+    const actual = Buffer.from(hashPhoneOtp(phone, code, user.phoneOtpSalt, channel, input.userId), "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
       snapshot.users[index] = { ...user, phoneOtpAttempts: attempts + 1, updatedAt: nowIso() };
       return snapshot;
     }
     assertAccountPhoneAvailable(snapshot.users, user, phone);
     phoneChanged = canonicalPhoneNumber(user.verifiedPhone ?? user.whatsappNumber) !== phone;
-    // Successful SMS verification activates buying in the same durable write.
+    const verifiedAt = nowIso();
+    // Successful verification activates buying in the same durable write.
     // Keep learning, seller and owner roles; guest is only the pre-verification
     // state. Recompute from the locked snapshot on retries, never stale input.
     const roles = addRole(removeRole([...(user.roles ?? []), user.role], "guest"), "buyer");
     snapshot.users[index] = {
-      ...user, verifiedPhone: phone, phoneVerifiedAt: nowIso(), whatsappNumber: phone,
+      ...user, verifiedPhone: phone, phoneVerifiedAt: verifiedAt, whatsappNumber: phone,
+      whatsappPhoneVerification: channel === "whatsapp" ? { phone, verifiedAt } : undefined,
+      phoneOtpDispatchConfirmedAt: undefined,
       roles: dedupeRoles(roles), role: resolvePrimaryRole(roles), buyerVerificationStatus: "verified",
       onboardingSelection: !user.onboardingSelection || user.onboardingSelection === "guest" ? "buyer" : user.onboardingSelection,
       onboardingCompletedAt: user.onboardingCompletedAt ?? nowIso(),
@@ -6856,6 +6908,7 @@ export async function activateBuyerOnboardingWithoutPhone(input: {
     if (user.disabled) throw new Error("Account access is restricted.");
     // The legacy function name predates mandatory SMS. All callers, including
     // native onboarding, must now prove phone verification before granting Buyer.
+    if (needsMarketplaceWhatsAppVerification(user)) throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", "Verify your WhatsApp number before activating Buyer access.");
     if (needsMarketplacePhoneVerification(user)) throw new Error("Verify your phone number before activating Buyer access.");
     if (needsAdultConfirmation(user)) throw new Error("Confirm that you are 18 or older before activating Buyer access.");
     const firstName = input.firstName.trim();
@@ -6931,6 +6984,9 @@ export async function completeBuyerVerification(input: { userId: string; phone: 
     if (user.disabled) throw new Error("Account access is restricted.");
     const normalizedPhone = normalizeIsraeliPhone(input.phone);
     if (!normalizedPhone) throw new Error("Invalid Israeli phone number.");
+    if (user.verifiedPhone !== normalizedPhone || !user.phoneVerifiedAt || needsMarketplaceWhatsAppVerification(user)) {
+      throw new Error("Complete the phone verification challenge first.");
+    }
     assertAccountPhoneAvailable(db.users, user, normalizedPhone);
 
     const roles = addRole(removeRole(user.roles ?? [user.role], "guest"), "buyer");
@@ -6939,7 +6995,7 @@ export async function completeBuyerVerification(input: { userId: string; phone: 
       roles,
       role: resolvePrimaryRole(roles),
       verifiedPhone: normalizedPhone,
-      phoneVerifiedAt: nowIso(),
+      phoneVerifiedAt: user.phoneVerifiedAt,
       buyerVerificationStatus: "verified",
       buyerVerificationAttempts: Math.max(0, Number(user.buyerVerificationAttempts ?? 0)),
       onboardingSelection: "buyer",
@@ -7545,19 +7601,23 @@ export async function updateUserSellerSettings(input: {
     const verifiedPhoneChanged = input.whatsappNumber !== undefined
       && Boolean(user.verifiedPhone)
       && canonicalPhoneNumber(nextContact) !== canonicalPhoneNumber(user.verifiedPhone);
+    const pendingPhoneChanged = verifiedPhoneChanged || (input.whatsappNumber !== undefined && Boolean(user.phoneOtpPhone)
+      && canonicalPhoneNumber(nextContact) !== user.phoneOtpPhone);
     snapshot.users[index] = {
       ...user,
       fullName: nextFullName,
       profileNameChangedAt: nameChanged ? timestamp : user.profileNameChangedAt,
       whatsappNumber: nextContact,
       verifiedPhone: verifiedPhoneChanged ? undefined : user.verifiedPhone,
+      whatsappPhoneVerification: verifiedPhoneChanged ? undefined : user.whatsappPhoneVerification,
+      phoneOtpDispatchConfirmedAt: pendingPhoneChanged ? undefined : user.phoneOtpDispatchConfirmedAt,
       phoneVerifiedAt: verifiedPhoneChanged ? undefined : user.phoneVerifiedAt,
       buyerVerificationStatus: verifiedPhoneChanged ? "not_started" : user.buyerVerificationStatus,
-      phoneOtpHash: verifiedPhoneChanged ? undefined : user.phoneOtpHash,
-      phoneOtpSalt: verifiedPhoneChanged ? undefined : user.phoneOtpSalt,
-      phoneOtpPhone: verifiedPhoneChanged ? undefined : user.phoneOtpPhone,
-      phoneOtpChannel: verifiedPhoneChanged ? undefined : user.phoneOtpChannel,
-      phoneOtpExpiresAt: verifiedPhoneChanged ? undefined : user.phoneOtpExpiresAt,
+      phoneOtpHash: pendingPhoneChanged ? undefined : user.phoneOtpHash,
+      phoneOtpSalt: pendingPhoneChanged ? undefined : user.phoneOtpSalt,
+      phoneOtpPhone: pendingPhoneChanged ? undefined : user.phoneOtpPhone,
+      phoneOtpChannel: pendingPhoneChanged ? undefined : user.phoneOtpChannel,
+      phoneOtpExpiresAt: pendingPhoneChanged ? undefined : user.phoneOtpExpiresAt,
       preferredNetworks: input.preferredNetworks ?? user.preferredNetworks,
       profilePhotoUrl: input.profilePhotoUrl?.trim() ?? user.profilePhotoUrl,
       coverBannerUrl: input.coverBannerUrl?.trim() ?? user.coverBannerUrl,
@@ -8014,6 +8074,10 @@ export async function createSellerApplication(input: {
   const now = nowIso();
   const user = db.users.find((item) => item.id === input.userId);
   if (!user) throw new Error("Account not found.");
+  assertTradingWhatsAppProof(db, user.id);
+  if (isMarketplaceWhatsAppVerificationRequired() && canonicalPhoneNumber(whatsappNumber) !== user.verifiedPhone) {
+    throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", "Use the WhatsApp number verified on your account.");
+  }
   if (isAlphaExchangeOwnerEmail(user.email)) throw new Error("Owner accounts cannot submit seller applications.");
   if (hasRole(user, "admin")) throw new Error("Administrator accounts cannot submit seller applications.");
   if (!hasRole(user, "buyer")) throw new Error("Buyer verification required before seller application.");
@@ -9750,6 +9814,7 @@ export async function createMarketplaceListing(input: {
     throw new Error("You must confirm Alpha Traders commission policy (1% buyer + 1% seller = 2% total) before publishing a listing.");
   }
   const blockReason = getSellerListingBlockReason(db, input.sellerId);
+  if (blockReason === WHATSAPP_TRADING_MESSAGE) throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", blockReason);
   if (blockReason) throw new Error(blockReason);
   logProfile("getSellerListingBlockReason");
   const now = nowIso();
@@ -10050,6 +10115,7 @@ export async function updateMarketplaceListingForSeller(input: {
     && new Date(requestedExpiry).getTime() > new Date(current.expiresAt).getTime());
   const addsInventory = input.availableAmount !== undefined
     && toNumber(input.availableAmount) > toNumber(current.availableAmount);
+  if (shouldResubmitForApproval || extendsExpiry || addsInventory) assertTradingWhatsAppProof(db, input.sellerId);
   if ((input.status === "active" || shouldResubmitForApproval || extendsExpiry || addsInventory)
     && getSellerPendingCommissionCount(db, input.sellerId) > 0) {
     throw new Error(listingCommissionRequiredMessage());
@@ -10691,6 +10757,7 @@ export async function reviewMarketplaceListingByOwner(input: {
   if (index === -1) throw new Error("Listing not found.");
   const current = db.marketplaceListings[index];
   const trimmedReason = String(input.reason ?? "").trim();
+  if (input.decision === "approve") assertTradingWhatsAppProof(db, current.sellerId);
   if (current.bankTransferProvider === "wise" && input.decision === "approve") {
     assertWiseListingShape(current);
     getReviewedWiseAccount(db.users.find(user => user.id === current.sellerId), current.wiseAccountId);
@@ -10785,14 +10852,17 @@ export async function reviewMarketplaceListingByOwner(input: {
       input.decision === "approve" ? "Listing approved" : input.decision === "reject" ? "Listing rejected" : "Listing changes requested",
     triggeredBy: input.ownerUserId,
   });
-  const validateWiseApproval = current.bankTransferProvider === "wise" && input.decision === "approve"
+  const validateApproval = input.decision === "approve" && (current.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired())
     ? (snapshot: AlphaExchangeDb) => {
-        assertWiseListingShape(current);
+        assertTradingWhatsAppProof(snapshot, current.sellerId);
         assertAccountAdministrationActor(snapshot, input.ownerUserId, false);
-        getReviewedWiseAccount(snapshot.users.find(user => user.id === current.sellerId), current.wiseAccountId);
+        if (current.bankTransferProvider === "wise") {
+          assertWiseListingShape(current);
+          getReviewedWiseAccount(snapshot.users.find(user => user.id === current.sellerId), current.wiseAccountId);
+        }
       }
     : undefined;
-  await writeDb(db, { selectedTables: LISTING_TRUST_WRITE_TABLES, validateLatestBeforeCommit: validateWiseApproval, validateBeforeCommit: validateWiseApproval });
+  await writeDb(db, { selectedTables: LISTING_TRUST_WRITE_TABLES, validateLatestBeforeCommit: validateApproval, validateBeforeCommit: validateApproval });
   priceAlertPublications.forEach(publishNotificationPublication);
   publishArchivedNotifications(archivedAdminNotifications);
   return db.marketplaceListings[index];
@@ -11101,6 +11171,9 @@ export async function updateTradeTerms(input: {
       const expected = input.action === "accept_amount" ? "accepted" : input.action === "withdraw_terms" ? "withdrawn" : "declined";
       if (proposal.status === expected && (input.action === "withdraw_terms" ? seller : !seller)) { committed = request; return snapshot; }
     }
+    if (request.status === "pending" && (creating || input.action === "accept_amount")) {
+      assertTradeParticipantsWhatsAppProof(snapshot, request.buyerId, request.sellerId, input.actorUserId);
+    }
     if (creating && (!input.expectedUpdatedAt || request.updatedAt !== input.expectedUpdatedAt)) throw new TradeBlockedError("trade-terms-invalid", "Trade changed. Refresh before proposing new terms.", input.requestId);
     const listing = snapshot.marketplaceListings.find((item) => item.id === request.listingId);
     if (!listing) throw new TradeBlockedError("trade-terms-invalid", "Listing is no longer available.", input.requestId);
@@ -11217,6 +11290,7 @@ export async function recalculateCardlessTradeAmount(input: { requestId: string;
 
 /** The new demand flow reuses the existing financial and feedback eligibility rules. */
 export function assertBuyerEligibleForDemand(db: AlphaExchangeDb, userId: string) {
+  assertTradingWhatsAppProof(db, userId);
   assertDemandActor(db.users.find(u => u.id === userId));
   if (db.purchaseRequests.some(t => t.buyerId === userId && isDemandReservedTrade(t))) throw new TradeBlockedError("ACTIVE_TRADE_EXISTS", "Complete or cancel your current trade first.");
   if (getBuyerPendingFeedbackTrade(db, userId)) throw new TradeBlockedError("PENDING_BUYER_FEEDBACK", "Complete your previous trade feedback first.");
@@ -11386,6 +11460,7 @@ export async function createPurchaseRequest(input: {
   }
   if (listing.sellerId === input.buyerId) throw new Error("You cannot submit a purchase request to your own listing.");
   const seller = db.users.find((user) => user.id === listing.sellerId);
+  assertTradeParticipantsWhatsAppProof(db, input.buyerId, listing.sellerId, input.buyerId);
   if (seller && isUserInteractionBlocked(db, input.buyerId, seller.id)) {
     throw new TradeBlockedError(
       "USER_INTERACTION_BLOCKED",
@@ -11641,6 +11716,7 @@ export async function createPurchaseRequest(input: {
       if (demandInput && demandMarket) validateDemandMatch(snapshot, demandInput, demandMarket);
       const canonicalListing = snapshot.marketplaceListings.find((candidate) => candidate.id === input.listingId);
       const canonicalSeller = snapshot.users.find((candidate) => candidate.id === sellerId);
+      assertTradeParticipantsWhatsAppProof(snapshot, input.buyerId, sellerId, input.buyerId);
       assertWiseTradeSnapshotCurrent(snapshot, canonicalListing, request);
       const canonicalBuyer = snapshot.users.find((candidate) => candidate.id === input.buyerId);
       const canonicalBankAccount = canonicalListing?.bankAccountId && canonicalSeller
@@ -11805,6 +11881,7 @@ export async function createPurchaseRequest(input: {
         );
       }
 
+      assertTradeParticipantsWhatsAppProof(snapshot, input.buyerId, sellerId, input.buyerId);
       const canonicalSeller = snapshot.users.find((candidate) => candidate.id === sellerId);
       const canonicalBuyer = snapshot.users.find((candidate) => candidate.id === input.buyerId);
       const canonicalBankAccount = canonicalListing?.bankAccountId && canonicalSeller
@@ -15072,6 +15149,7 @@ async function updatePurchaseRequestStatusAttempt(
   };
 
   if (input.nextStatus === "accepted") {
+    assertTradeParticipantsWhatsAppProof(db, request.buyerId, request.sellerId, input.actorUserId);
     if (acceptingCounter && (areTradeAmountsLocked(request) || hasIrreversibleTradeProgress(db, request))) throw new TradeBlockedError("trade-terms-invalid", "Trade amounts and price are locked at this stage.", request.id);
     if (acceptingCounter && request.termsProposal) {
       const quote = acceptedCounterQuote(request, listing);
@@ -16020,6 +16098,7 @@ async function updatePurchaseRequestStatusAttempt(
         }
 
         if (input.nextStatus === "accepted") {
+          assertTradeParticipantsWhatsAppProof(canonicalSnapshot, canonicalRequest.buyerId, canonicalRequest.sellerId, input.actorUserId);
           assertWiseTradeSnapshotCurrent(canonicalSnapshot, canonicalListing, canonicalRequest);
           if (acceptingCounter) acceptedCounterQuote(canonicalRequest, canonicalListing);
           if (canonicalListing) assertSellerTradeCapacity(canonicalSnapshot, canonicalListing, next.usdtAmount, canonicalRequest.id);

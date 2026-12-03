@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { getTradeEvidenceForRequest, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { prepareTradeEventEmails } from "@/lib/marketplace-email-events";
 import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
@@ -40,7 +41,7 @@ function normalizeBase64Payload(value: string) {
 export async function GET(_request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return withPrivateNoStoreHeaders(unauthorized);
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return withPrivateNoStoreHeaders(emailVerificationRequired);
   try {
     const { requestId } = await context.params;
@@ -67,7 +68,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
     });
   }
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return withPrivateNoStoreHeaders(emailVerificationRequired);
   const rate = await checkSharedRateLimit({
     headers: request.headers,

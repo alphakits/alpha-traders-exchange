@@ -326,12 +326,18 @@ export function SellerWorkspaceScreen() {
               <Text style={[styles.sectionBody, isRTL && styles.rtlText]}>
                 {isRTL ? "أنشئ عرضًا جديدًا وأدره مباشرة داخل التطبيق." : "Create and manage a new listing directly inside the app."}
               </Text>
-              <GoldButton
-                disabled={Boolean(workspace && !workspace.summary.canCreateListing)}
-                onPress={() => router.push("/seller/new")}
-              >
-                {isRTL ? "إنشاء عرض" : "Create listing"}
-              </GoldButton>
+              {workspace?.summary.requiresWhatsAppVerification ? (
+                <GoldButton onPress={() => router.push("/settings")}>
+                  {isRTL ? "وثّق رقم واتساب لإنشاء عرض" : "Verify WhatsApp to create a listing"}
+                </GoldButton>
+              ) : (
+                <GoldButton
+                  disabled={Boolean(workspace && !workspace.summary.canCreateListing)}
+                  onPress={() => router.push("/seller/new")}
+                >
+                  {isRTL ? "إنشاء عرض" : "Create listing"}
+                </GoldButton>
+              )}
               <GoldButton onPress={() => router.push("/seller/bank-accounts")} variant="outline">
                 {isRTL ? "إدارة الحسابات البنكية" : "Manage bank accounts"}
               </GoldButton>

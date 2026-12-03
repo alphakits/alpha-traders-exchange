@@ -3,6 +3,7 @@ import type { AlphaExchangeDb, AlphaExchangeUser } from "@/types/alpha-exchange"
 import type { DemandTerms, UsdtDemand, DemandWorkspace } from "@/types/usdt-demand";
 import type { MarketSnapshot } from "@/types/market";
 import { hasSellerOperationalAccess } from "@/lib/seller-approval-verification";
+import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { formatIls, formatUsdt } from "@/lib/usdt-demand-format";
 import { demandIdentityProjector } from "@/lib/usdt-demand-identity";
 import { isWisePaymentsEnabled, getWisePaymentsMode } from "@/lib/wise-payments-capability";
@@ -221,6 +222,7 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
 }
 export function respondToDemand(db: AlphaExchangeDb, userId: string, id: string, body: unknown, market: MarketSnapshot) {
   const input = demandOfferSchema.parse(body); const seller = actor(db, userId);
+  if (needsMarketplaceWhatsAppVerification(seller)) throw new DemandError("WHATSAPP_VERIFICATION_REQUIRED", "Verify your WhatsApp number before making an offer.", 403);
   const demand = (db.usdtDemands ?? []).find(d => d.id === id);
   if (!demand || !canRespond(db, seller, demand.requesterId)) throw new DemandError("NOT_FOUND", "Request not found.", 404);
   const previous = demand.offers.find(o => o.sellerId === userId && o.operationId === input.operationId);

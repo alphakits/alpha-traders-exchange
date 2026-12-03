@@ -140,6 +140,9 @@ export async function POST(request: NextRequest) {
       outcome: "failed",
       reason: message,
     });
+    if (error instanceof Error && "code" in error && error.code === "WHATSAPP_VERIFICATION_REQUIRED") {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+    }
     if (error instanceof Error) {
       if (Object.prototype.hasOwnProperty.call(SELLER_APPLICATION_ERROR_STATUS, error.message)) {
         const mappedStatus = SELLER_APPLICATION_ERROR_STATUS[error.message];

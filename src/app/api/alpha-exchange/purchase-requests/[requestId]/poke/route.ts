@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { postTradeRoomPoke, TradeRoomPokeError } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { prepareTradeRoomConversationEmail } from "@/lib/marketplace-email-events";
 import { logEvent } from "@/lib/structured-logging";
 
@@ -11,7 +12,7 @@ type RouteContext = {
 export async function POST(request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return emailVerificationRequired;
 
   try {

@@ -16,7 +16,7 @@ import { normalizeRolesForUser, resolvePrimaryRole } from "@/lib/roles";
 import { isVerified } from "@/lib/verification-bypass";
 import { isAccountPhoneVerificationExempt } from "@/lib/phone-verification-exemptions";
 import { hasAdultConfirmation } from "@/lib/age-eligibility";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { hasMarketplaceWhatsAppProof, isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
 
 /**
  * The intentionally small, browser-safe representation of the current user.
@@ -53,6 +53,8 @@ export type ClientSessionUser = {
   isFoundingSeller?: boolean;
   emailVerified?: boolean;
   isPhotoVerified?: boolean;
+  /** Only a confirmed WhatsApp challenge sets this field. */
+  whatsappPhoneVerified?: boolean;
   /** Server-resolved phone OTP access policy; false only during an explicit outage mode. */
   phoneVerificationRequired?: boolean;
   adultConfirmed?: boolean;
@@ -184,6 +186,7 @@ export function toClientSessionUser(
     isFoundingSeller: user.isFoundingSeller,
     emailVerified: user.emailVerified === true,
     isPhotoVerified: options.isPhotoVerified ?? isVerified(user),
+    whatsappPhoneVerified: hasMarketplaceWhatsAppProof(user),
     phoneVerificationRequired: isMarketplacePhoneVerificationRequired(),
     adultConfirmed: hasAdultConfirmation(user),
     phoneVerificationExempt: isAccountPhoneVerificationExempt(user),

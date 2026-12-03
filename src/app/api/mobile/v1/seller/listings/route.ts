@@ -6,10 +6,12 @@ import {
   getMyMarketplaceListings,
   getSellerListingWorkspaceSummary,
 } from "@/lib/alpha-exchange-store";
+import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { requireMobileApiUser } from "@/lib/mobile-api-auth";
 import {
   createMobileRequestId,
   mobileError,
+  mobileMarketplaceAccessError,
   mobileJson,
   mobilePaginationResult,
   parseMobileClientMetadata,
@@ -97,6 +99,7 @@ export async function GET(request: NextRequest) {
         openTradeCount: rawSummary.openTradeCount,
         pendingCommissionCount: rawSummary.pendingCommissionCount,
         canCreateListing: rawSummary.canCreateListing,
+        ...(!rawSummary.canCreateListing && needsMarketplaceWhatsAppVerification(auth.user) ? { requiresWhatsAppVerification: true } : {}),
       },
     }, requestId);
   } catch (error) {
@@ -201,6 +204,8 @@ export async function POST(request: NextRequest) {
     return mobileJson({ listing: toMobileSellerListing(listing) }, requestId, { status: 201 });
   } catch (error) {
     if (error instanceof FxReferenceUnavailableError) return mobileError("SERVICE_UNAVAILABLE", requestId, locale, 503);
+    const access = mobileMarketplaceAccessError(error);
+    if (access) return mobileError(access.code, requestId, locale, access.status);
     logEvent("error", {
       event: "mobile_seller_listing_create",
       outcome: "failed",

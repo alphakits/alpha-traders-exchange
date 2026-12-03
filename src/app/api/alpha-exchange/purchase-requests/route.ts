@@ -260,6 +260,13 @@ export async function POST(request: NextRequest) {
       },
     );
   } catch (error) {
+    if (error instanceof TradeBlockedError && ["WHATSAPP_VERIFICATION_REQUIRED", "TRADE_PARTICIPANT_UNAVAILABLE"].includes(error.code)) {
+      const self = error.code === "WHATSAPP_VERIFICATION_REQUIRED";
+      const message = resolveSupportedRequestLocale(request.headers, "en") === "ar"
+        ? self ? "تحقّق من رقم واتساب قبل بدء صفقة جديدة." : "الطرف الآخر غير متاح حاليًا لصفقات جديدة."
+        : error.message;
+      return denied(message, self ? 403 : 409, error.code);
+    }
     if (error instanceof PrivateContactError) {
       const message = resolveSupportedRequestLocale(request.headers, "en") === "ar"
         ? "أضف رقم هاتف أو واتساب صالحًا في ملفك الشخصي حتى يتمكن المالك من التواصل معك عند الحاجة. الرقم خاص بك وبالمالك فقط."

@@ -14,9 +14,9 @@ const replace = vi.fn();
 const originalLocation = window.location;
 const privateMount = vi.fn();
 function PrivatePage() { privateMount(); return <p>Private trade history</p>; }
-function renderPage(initialSessionUser: ClientSessionUser | null = null, phoneVerificationRequired = false) {
+function renderPage(initialSessionUser: ClientSessionUser | null = null, phoneVerificationRequired = false, room?: { userId: string; requestId: string }) {
   return render(<CanonicalSessionProvider initialSessionUser={initialSessionUser}>
-    <ProtectedPageBoundary locale="en" phoneVerificationRequired={phoneVerificationRequired}><PrivatePage /></ProtectedPageBoundary>
+    <ProtectedPageBoundary locale="en" phoneVerificationRequired={phoneVerificationRequired} adultConfirmationRequired={Boolean(room)} whatsappVerificationRequired={Boolean(room)} fundedRoomAccess={room}><PrivatePage /></ProtectedPageBoundary>
   </CanonicalSessionProvider>);
 }
 beforeEach(() => {
@@ -31,6 +31,26 @@ afterEach(() => {
 });
 
 describe("protected page access", () => {
+  it.each([
+    { requestId: "paid", userId: user.id, adultConfirmed: true, visible: true },
+    { requestId: "other", userId: user.id, adultConfirmed: true, visible: false },
+    { requestId: "paid", userId: "other-user", adultConfirmed: true, visible: false },
+    { requestId: "paid", userId: user.id, adultConfirmed: false, visible: false },
+  ])("binds a previously authorized room to the current account and current adult status %j", async ({ requestId, userId, adultConfirmed, visible }) => {
+    navigation.pathname = "/en/trade-room/paid";
+    const buyer = { ...user, emailVerified: true, adultConfirmed, isPhotoVerified: false };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ user: buyer })));
+    renderPage(buyer, true, { userId, requestId });
+    await act(async () => {});
+    if (visible) {
+      expect(screen.getByText("Private trade history")).toBeTruthy();
+      expect(replace).not.toHaveBeenCalled();
+    } else {
+      expect(privateMount).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledWith(adultConfirmed ? navigation.pathname : "/en/verify-account?redirectTo=%2Fen%2Ftrade-room%2Fpaid");
+    }
+  });
+
   it.each(["/en/trades", "/en/dashboard"])("never mounts %s for a student with a legacy buyer status", async pathname => {
     navigation.pathname = pathname;
     const student = { ...user, role: "student" as const, roles: ["student" as const] };

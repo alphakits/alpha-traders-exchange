@@ -24,6 +24,7 @@ type Props = {
   initialPhoneVerificationRecovery?: PhoneVerificationRecovery | null;
   phoneVerificationEnabled: boolean;
   phoneVerificationRequired?: boolean;
+  whatsappVerificationRequired?: boolean;
   adultConfirmationRequired?: boolean;
   phoneVerificationChannels?: PhoneVerificationChannels;
 };
@@ -59,6 +60,7 @@ function AccountVerificationContent({
   initialPhoneVerificationRecovery,
   phoneVerificationEnabled,
   phoneVerificationRequired = false,
+  whatsappVerificationRequired = false,
   adultConfirmationRequired = false,
   phoneVerificationChannels,
   session,
@@ -84,9 +86,10 @@ function AccountVerificationContent({
     : user?.email?.toLowerCase() === initialEmail.toLowerCase();
   // Server props can survive a client account change. Only the exact account
   // that owns this metadata may resume its challenge, never an email match.
+  const phoneVerified = whatsappVerificationRequired ? user?.whatsappPhoneVerified === true : user?.isPhotoVerified === true;
   const recovery = phoneVerificationEnabled && initialUserId === user?.id
     && initialPhoneVerificationRecovery?.accountId === user?.id
-    && user?.isPhotoVerified !== true ? initialPhoneVerificationRecovery : null;
+    && !phoneVerified ? initialPhoneVerificationRecovery : null;
   const pendingChallenge = recovery?.pendingChallenge;
   const remainingFromSnapshot = (timestamp: string | null | undefined) => {
     const remaining = Date.parse(timestamp ?? "") - Date.parse(recovery?.observedAt ?? "");
@@ -110,7 +113,7 @@ function AccountVerificationContent({
   // Server-relative durations keep hydration stable and do not trust the phone's
   // wall clock. Once mounted, monotonic elapsed time advances the countdown.
   const [cooldownSeconds, setCooldownSeconds] = useState(Math.ceil(remainingFromSnapshot(recovery?.resendAvailableAt) / 1000));
-  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>("sms");
+  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>(phoneVerificationChannels?.whatsapp && !phoneVerificationChannels.sms ? "whatsapp" : "sms");
   const phoneRequest = useRef<AbortController | null>(null);
   const emailRequest = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -171,7 +174,6 @@ function AccountVerificationContent({
   const verificationReturn = `/${locale}/verify-account?redirectTo=${encodeURIComponent(`/${locale}${target === "/" ? "" : target}`)}`;
   const signInHref = `/login?redirectTo=${encodeURIComponent(verificationReturn)}`;
   const emailVerified = user?.emailVerified === true;
-  const phoneVerified = user?.isPhotoVerified === true;
   const adultConfirmed = user?.adultConfirmed === true;
   const verificationComplete = !loading && !sessionError && emailVerified
     && (!phoneVerificationRequired || phoneVerified) && (!adultConfirmationRequired || adultConfirmed);

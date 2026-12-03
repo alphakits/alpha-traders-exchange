@@ -7,7 +7,8 @@ import {
   normalizeE164,
   sendTwilioMessageWithRetry,
 } from "@/lib/notification-platform";
-import { isMarketplacePhoneVerificationEnabled } from "@/lib/phone-verification";
+import { isMarketplacePhoneVerificationEnabled, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
+import { getWhatsAppAuthenticationReadiness, sendWhatsAppAuthenticationCodeWithRetry } from "@/lib/whatsapp-platform";
 import { logEvent } from "@/lib/structured-logging";
 import { normalizeIsraeliPhone } from "@/lib/phone-number-normalization";
 import type { PhoneVerificationChannel, PhoneVerificationChannels } from "@/lib/phone-verification-channel";
@@ -24,6 +25,7 @@ export type PhoneVerificationDeliveryResult =
     ok: true;
     provider: PhoneVerificationProvider;
     channel: PhoneVerificationChannel;
+    providerStatus?: "accepted";
   }
   | {
     ok: false;
@@ -39,8 +41,8 @@ export function getPhoneVerificationProvider(
   if (!isMarketplacePhoneVerificationEnabled(env)) return "disabled";
   const configured = env.ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER?.trim().toLowerCase();
   if (!configured || configured === "disabled") return "disabled";
-  if (configured === "whatsapp") return "disabled";
-  if (configured === "twilio") return isTwilioOtpSendEnabled(env) ? "twilio" : "disabled";
+  if (configured === "whatsapp") return getWhatsAppAuthenticationReadiness(env).readyToSend ? "whatsapp" : "disabled";
+  if (configured === "twilio") return !isMarketplaceWhatsAppVerificationRequired(env) && isTwilioOtpSendEnabled(env) ? "twilio" : "disabled";
   return null;
 }
 
@@ -54,12 +56,21 @@ function twilioIsConfigured(env: NodeJS.ProcessEnv = process.env) {
 
 export function getPhoneVerificationChannels(env: NodeJS.ProcessEnv = process.env): PhoneVerificationChannels {
   const provider = env.ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER?.trim().toLowerCase();
-  if (!isMarketplacePhoneVerificationEnabled(env) || provider !== "twilio") return { sms: false, whatsapp: false };
-  return { sms: isTwilioOtpSendEnabled(env) && twilioIsConfigured(env), whatsapp: false };
+  if (!isMarketplacePhoneVerificationEnabled(env)) return { sms: false, whatsapp: false };
+  return {
+    sms: provider === "twilio" && !isMarketplaceWhatsAppVerificationRequired(env) && isTwilioOtpSendEnabled(env) && twilioIsConfigured(env),
+    whatsapp: provider === "whatsapp" && getWhatsAppAuthenticationReadiness(env).readyToSend,
+  };
+}
+
+export function resolvePhoneVerificationChannel(channel?: PhoneVerificationChannel): PhoneVerificationChannel {
+  if (channel) return channel;
+  if (isMarketplaceWhatsAppVerificationRequired()) return "whatsapp";
+  return process.env.ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER?.trim().toLowerCase() === "whatsapp" ? "whatsapp" : "sms";
 }
 
 export function phoneVerificationDeliveryPreflight(phone: string, channel?: PhoneVerificationChannel): Extract<PhoneVerificationDeliveryResult, { ok: false }> | null {
-  const selected = channel ?? "sms";
+  const selected = resolvePhoneVerificationChannel(channel);
   const provider = selected === "whatsapp" ? "whatsapp" : "twilio";
   if (!getPhoneVerificationChannels()[selected]) return unavailable(provider);
   const normalized = normalizeIsraeliPhone(phone) ?? normalizeE164(phone);
@@ -79,10 +90,7 @@ function unavailable(provider?: PhoneVerificationProvider): Extract<PhoneVerific
   };
 }
 
-/**
- * SMS is the only available verification transport. WhatsApp requests fail
- * before a provider call, including requests from older app clients.
- */
+/** A requested verification uses one selected channel and one provider attempt. */
 export async function sendPhoneVerificationCode(input: {
   phone: string;
   code: string;
@@ -102,9 +110,24 @@ export async function sendPhoneVerificationCode(input: {
 
   const configuredProvider = getPhoneVerificationProvider();
   if (!input.channel && (!configuredProvider || configuredProvider === "disabled")) return unavailable(configuredProvider ?? undefined);
-  const provider = input.channel ? (input.channel === "sms" ? "twilio" : "whatsapp") : configuredProvider!;
-  const preflight = phoneVerificationDeliveryPreflight(phone, input.channel);
+  const selected = resolvePhoneVerificationChannel(input.channel);
+  const provider = selected === "sms" ? "twilio" : "whatsapp";
+  const preflight = phoneVerificationDeliveryPreflight(phone, selected);
   if (preflight) return preflight;
+
+  if (selected === "whatsapp") {
+    const result = await sendWhatsAppAuthenticationCodeWithRetry({ to: phone, code: input.code, locale: input.locale, maxAttempts: 1 });
+    if (result.ok) return { ok: true, provider: "whatsapp", channel: "whatsapp", providerStatus: "accepted" };
+    logEvent("warn", {
+      event: "phone_verification_delivery_failed",
+      outcome: "failed",
+      reason: "WhatsApp authentication message rejected or unavailable",
+      metadata: { provider: "whatsapp", httpStatus: result.httpStatus ?? null, attempts: result.attempts, retryable: result.retryable },
+    });
+    if (result.reason === "not_ready") return unavailable("whatsapp");
+    return { ok: false, provider: "whatsapp", retryable: result.retryable,
+      supportCode: "OTP_PROVIDER_DELIVERY", error: "WhatsApp could not confirm the verification request. Please try again." };
+  }
 
   if (!twilioIsConfigured()) return unavailable(provider);
   const result = await sendTwilioMessageWithRetry({

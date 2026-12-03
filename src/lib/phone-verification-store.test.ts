@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlphaExchangeDb, AlphaExchangeUser } from "@/types/alpha-exchange";
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
-import { activateBuyerOnboardingWithoutPhone, assertRegistrationPhoneAvailable, createUser, upsertUserProfileForAuth, beginProfilePhoneVerification, confirmProfilePhoneVerification, findUserById, invalidateAlphaExchangeStoreCache, updateAccountProfileData } from "@/lib/alpha-exchange-store";
+import { hasMarketplaceWhatsAppProof, needsMarketplaceWhatsAppVerification } from "./phone-verification";
+import { createSellerApplication, completeBuyerVerification, recordWhatsAppOtpDispatch, activateBuyerOnboardingWithoutPhone, assertRegistrationPhoneAvailable, createUser, upsertUserProfileForAuth, beginProfilePhoneVerification, confirmProfilePhoneVerification, findUserById, invalidateAlphaExchangeStoreCache, updateAccountProfileData } from "@/lib/alpha-exchange-store";
 
 const phone = "+972521234567";
 const now = "2026-10-01T12:00:00.000Z";
@@ -38,6 +39,77 @@ afterEach(() => {
   vi.useRealTimers(); vi.unstubAllEnvs();
 });
 
+describe("account-bound WhatsApp verification", () => {
+  const requiredFlag = "ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED";
+
+  it("requires provider acceptance and a matching current code before marking a guest verified", async () => {
+    vi.stubEnv(requiredFlag, "true");
+    const account = globalThis.__alphaExchangeMemorySnapshot!.users[0];
+    Object.assign(account, { role: "guest", roles: ["guest"] });
+    const challenge = await beginProfilePhoneVerification({ userId: account.id, phone });
+    const command = { userId: account.id, ...challenge };
+    await expect(confirmProfilePhoneVerification(command)).rejects.toThrow("expired or invalid");
+    await expect(recordWhatsAppOtpDispatch({ ...command, userId: "test-two" })).rejects.toThrow("no longer current");
+    await recordWhatsAppOtpDispatch(command);
+    expect(hasMarketplaceWhatsAppProof(await findUserById(account.id))).toBe(false);
+    const wrong = challenge.code === "000000" ? "111111" : "000000";
+    await expect(confirmProfilePhoneVerification({ ...command, code: wrong })).rejects.toThrow("Invalid verification code");
+    const verified = await confirmProfilePhoneVerification(command);
+    expect(verified).toMatchObject({ role: "buyer", whatsappPhoneVerification: { phone, verifiedAt: now } });
+    vi.setSystemTime(Date.now() + 1_000);
+    const onboarded = await completeBuyerVerification({ userId: account.id, phone });
+    expect(hasMarketplaceWhatsAppProof(onboarded)).toBe(true);
+    invalidateAlphaExchangeStoreCache();
+    expect(hasMarketplaceWhatsAppProof(await findUserById(account.id))).toBe(true);
+    await expect(confirmProfilePhoneVerification(command)).rejects.toThrow("expired or invalid");
+    await updateAccountProfileData({ userId: account.id, whatsappNumber: "+972541234567" });
+    expect(needsMarketplaceWhatsAppVerification(await findUserById(account.id))).toBe(true);
+  });
+
+  it("discards a late provider receipt after a second WhatsApp challenge replaces the first", async () => {
+    const first = await beginProfilePhoneVerification({ userId: "test-one", channel: "whatsapp", phone });
+    vi.setSystemTime(Date.now() + 61_000);
+    const secondPhone = "+972541234567";
+    const second = await beginProfilePhoneVerification({ userId: "test-one", channel: "whatsapp", phone: secondPhone });
+    await expect(recordWhatsAppOtpDispatch({ userId: "test-one", ...first })).rejects.toThrow("no longer current");
+    await expect(confirmProfilePhoneVerification({ userId: "test-one", phone: secondPhone, code: second.code })).rejects.toThrow("expired or invalid");
+    await expect(recordWhatsAppOtpDispatch({ userId: "test-one", ...second, challengeId: first.challengeId })).rejects.toThrow("no longer current");
+    await recordWhatsAppOtpDispatch({ userId: "test-one", ...second });
+    expect(hasMarketplaceWhatsAppProof(await confirmProfilePhoneVerification({ userId: "test-one", phone: secondPhone, code: second.code }))).toBe(true);
+  });
+
+  it("requires the seller application to use the account's verified WhatsApp number", async () => {
+    vi.stubEnv(requiredFlag, "true");
+    const input = { userId: "test-one", fullName: "Seller Example", email: "seller@example.test", whatsappNumber: phone, preferredNetworks: ["TRC20"], expectedMonthlyTradingVolume: "", additionalNotes: "" };
+    await expect(createSellerApplication(input)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    const issued = await beginProfilePhoneVerification({ userId: input.userId, phone });
+    await recordWhatsAppOtpDispatch({ userId: input.userId, ...issued });
+    await confirmProfilePhoneVerification({ userId: input.userId, phone, code: issued.code });
+    await expect(createSellerApplication({ ...input, whatsappNumber: "+972541234567" })).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    await expect(createSellerApplication(input)).resolves.toMatchObject({ userId: input.userId, whatsappNumber: phone });
+  });
+
+  it("invalidates an outstanding first verification if the saved contact changes", async () => {
+    const challenge = await beginProfilePhoneVerification({ userId: "test-one", channel: "whatsapp", phone });
+    await recordWhatsAppOtpDispatch({ userId: "test-one", ...challenge });
+    await updateAccountProfileData({ userId: "test-one", whatsappNumber: "+972541234567" });
+    await expect(confirmProfilePhoneVerification({ userId: "test-one", phone, code: challenge.code })).rejects.toThrow("expired or invalid");
+  });
+
+  it("requires a fresh WhatsApp challenge even for an SMS-verified account", async () => {
+    const old = await beginProfilePhoneVerification({ userId: "test-one", channel: "sms", phone });
+    const verified = await confirmProfilePhoneVerification({ userId: "test-one", phone, code: old.code });
+    expect(hasMarketplaceWhatsAppProof(verified)).toBe(false);
+    vi.setSystemTime(Date.now() + 61_000);
+    const sms = await beginProfilePhoneVerification({ userId: "test-one", channel: "sms", phone });
+    vi.stubEnv(requiredFlag, "true");
+    expect(needsMarketplaceWhatsAppVerification(verified)).toBe(true);
+    await expect(completeBuyerVerification({ userId: "test-one", phone })).rejects.toThrow();
+    await expect(confirmProfilePhoneVerification({ userId: "test-one", phone, code: sms.code })).rejects.toThrow();
+    await expect(beginProfilePhoneVerification({ userId: "test-one", channel: "sms", phone })).rejects.toThrow();
+    expect(hasMarketplaceWhatsAppProof({ ...verified, whatsappPhoneVerification: { phone: "+972541234567", verifiedAt: now } })).toBe(false);
+  });
+});
 describe("persisted SMS verification challenges", () => {
   it("prevents legacy onboarding from granting Buyer before mandatory phone verification", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_REQUIRED", "true");

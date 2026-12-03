@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/api-auth";
-import { beginBuyerVerification, beginProfilePhoneVerification } from "@/lib/alpha-exchange-store";
+import { beginBuyerVerification, beginProfilePhoneVerification, recordWhatsAppOtpDispatch } from "@/lib/alpha-exchange-store";
 import { phoneVerificationDeliveryPreflight, sendPhoneVerificationCode } from "@/lib/phone-verification-delivery";
 import { parsePhoneVerificationChannel } from "@/lib/phone-verification-channel";
 import { isMarketplacePhoneVerificationEnabled } from "@/lib/phone-verification";
@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    const otp = await beginProfilePhoneVerification({ userId: user.id, phone: started.phone });
+    const otp = await beginProfilePhoneVerification({ userId: user.id, phone: started.phone, ...(channel ? { channel } : {}) });
     const sent = await sendPhoneVerificationCode({ phone: otp.phone, code: otp.code, locale, ...(channel ? { channel } : {}) });
     if (!sent.ok) {
       logEvent("warn", {
@@ -107,6 +107,7 @@ export async function POST(request: NextRequest) {
         { status: sent.supportCode === "OTP_PHONE_INVALID" ? 400 : 503 },
       );
     }
+    if (sent.channel === "whatsapp") await recordWhatsAppOtpDispatch({ userId: user.id, ...otp });
     logEvent("info", {
       event: "buyer_verification_otp_send",
       actorUserId: user.id,

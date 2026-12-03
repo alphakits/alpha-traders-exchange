@@ -150,6 +150,20 @@ describe("mobile seller workspace routes", () => {
     expect(mutation).not.toHaveBeenCalled();
   });
 
+  it.each(["create", "update"] as const)("returns account verification recovery when the seller cannot %s", async action => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    mutation.mockRejectedValueOnce(Object.assign(new Error("details for internal use"), {
+      name: "TradeBlockedError", code: "WHATSAPP_VERIFICATION_REQUIRED",
+    }));
+    const response = await submitListing(action, "3.20");
+    expect(response.status).toBe(403);
+    const { error } = await response.json();
+    expect(error.code).toBe("WHATSAPP_VERIFICATION_REQUIRED");
+    expect(error.message).toMatch(/https:\/\/www\.alphatraders\.co\.il\/(ar|en)\/verify-account/);
+    expect(error.message).not.toContain("details for internal use");
+  });
+
   it("refuses resumption without a quote but still permits pausing", async () => {
     mocks.getUsdtIlsReferenceRate.mockRejectedValue(new FxReferenceUnavailableError());
     mocks.getMarketplaceListingById.mockResolvedValue(listing({ status: "paused" }));
@@ -227,6 +241,24 @@ describe("mobile seller workspace routes", () => {
       "private-phone-marker",
     ]) {
       expect(serialized).not.toContain(privateValue);
+    }
+  });
+
+  it("offers a verification route only to sellers who need WhatsApp proof to publish", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    try {
+      mocks.getSellerListingWorkspaceSummary.mockResolvedValue({ canCreateListing: false });
+      const unverified = await GET(collectionRequest());
+      expect((await unverified.json()).summary).toMatchObject({ canCreateListing: false, requiresWhatsAppVerification: true });
+      const verifiedAt = "2026-10-01T10:00:00Z";
+      const phone = "+972501234567";
+      mocks.requireMobileApiUser.mockResolvedValueOnce({ user: {
+        id: "seller-1", verifiedPhone: phone, phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone, verifiedAt },
+      } });
+      const restricted = await GET(collectionRequest());
+      expect((await restricted.json()).summary).not.toHaveProperty("requiresWhatsAppVerification");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

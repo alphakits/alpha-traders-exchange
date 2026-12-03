@@ -13,7 +13,7 @@ function mockAccount(send?: () => Promise<Response>) {
   });
 }
 function panel(locale: "en" | "ar" = "en") {
-  render(<AccountSettingsPanel locale={locale} phoneVerificationEnabled phoneVerificationChannels={{ sms: true, whatsapp: true }} initialTab="notifications" />);
+  render(<AccountSettingsPanel locale={locale} phoneVerificationEnabled phoneVerificationChannels={{ sms: true, whatsapp: false }} initialTab="notifications" />);
 }
 describe("phone channel choice and send controls", () => {
   it("sends SMS only, disables WhatsApp, and blocks resend for sixty seconds", async () => {
@@ -31,6 +31,20 @@ describe("phone channel choice and send controls", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Phone number" }), { target: { value: "+972509999999" } });
     expect((screen.getByRole("button", { name: "Verify" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("textbox", { name: "Verification code" }) as HTMLInputElement).value).toBe("");
+  });
+  it("selects WhatsApp and keeps SMS out of the verification flow when only WhatsApp is provisioned", async () => {
+    const fetchMock = mockAccount(() => Promise.resolve(Response.json({ ok: true, channel: "whatsapp" })));
+    render(<AccountSettingsPanel locale="en" phoneVerificationEnabled phoneVerificationChannels={{ sms: false, whatsapp: true }} initialTab="notifications" />);
+    const phone = screen.getByRole("textbox", { name: "Phone number" });
+    await waitFor(() => expect((phone as HTMLInputElement).disabled).toBe(false));
+    fireEvent.change(phone, { target: { value: "+972501234567" } });
+    expect(screen.getByText(/Open WhatsApp or WhatsApp Business/)).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "SMS" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+    await screen.findByText("Verification code sent via WhatsApp.");
+    const sends = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("phone/send-code"));
+    expect(sends).toHaveLength(1);
+    expect(JSON.parse(String(sends[0][1]?.body)).channel).toBe("whatsapp");
   });
   it("prevents double taps and recovers from uncertain delivery without bypassing the resend cooldown", async () => {
     let rejectSend!: (reason: Error) => void;

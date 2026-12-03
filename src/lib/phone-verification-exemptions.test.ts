@@ -3,7 +3,7 @@ import { isAccountPhoneVerificationExempt } from "@/lib/phone-verification-exemp
 import { hasVerifiedPhone, isVerified } from "@/lib/verification-bypass";
 import { toClientSessionUser } from "@/lib/client-session-user";
 import { requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
-import { marketplacePhoneVerificationDestination } from "@/lib/phone-verification";
+import { needsMarketplaceWhatsAppVerification, marketplacePhoneVerificationDestination } from "@/lib/phone-verification";
 import type { AlphaExchangeUser } from "@/types/alpha-exchange";
 
 const accounts = [
@@ -32,6 +32,8 @@ describe("owner-authorized existing account exceptions", () => {
     expect(isAccountPhoneVerificationExempt(user)).toBe(true);
     expect(isVerified(user)).toBe(true);
     expect(hasVerifiedPhone(user)).toBe(false);
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    expect(needsMarketplaceWhatsAppVerification(user as AlphaExchangeUser)).toBe(true);
     expect(requireMarketplaceVerificationForTrading(user)).toBeNull();
     for (const path of ["/en/usdt-exchange", "/en/dashboard/seller", "/ar/trade-room/fixture"]) {
       expect(marketplacePhoneVerificationDestination(user, path, "en")).toBeNull();

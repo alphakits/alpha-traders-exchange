@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { GuestOnboarding } from "@/components/auth/guest-onboarding";
 import { getPhoneVerificationChannels } from "@/lib/phone-verification-delivery";
 import { getCurrentSessionUser } from "@/lib/auth";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { hasMarketplaceWhatsAppProof, isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { buildPageMetadata } from "@/lib/seo";
 import { getInterfaceAccess } from "@alpha-traders/contracts";
 import { isOwnerApprovedSeller } from "@/lib/seller-approval";
@@ -35,11 +35,15 @@ export default async function OnboardingPage({
   }
   const hasSelectedRole = Boolean(user.onboardingSelection || user.onboardingCompletedAt);
   const access = getInterfaceAccess(user);
-  const shouldShowOnboarding = !hasSelectedRole && !access.trading && !access.student;
+  const whatsappRequired = isMarketplaceWhatsAppVerificationRequired();
+  const whatsappVerified = hasMarketplaceWhatsAppProof(user);
+  const existingBuyerNeedsVerification = access.buyer && whatsappRequired && !whatsappVerified;
+  const shouldShowOnboarding = existingBuyerNeedsVerification || (!hasSelectedRole && !access.trading && !access.student);
   if (access.administration || (!shouldShowOnboarding && !manageMode)) {
     redirect(`/${locale}${access.dashboardHref}`);
   }
 
+  const channels = getPhoneVerificationChannels();
   return (
     <GuestOnboarding
       locale={locale as "ar" | "en"}
@@ -47,8 +51,10 @@ export default async function OnboardingPage({
       isStudent={access.student}
       sellerStatus={user.sellerStatus}
       sellerApprovalVerified={isOwnerApprovedSeller(user)}
-      phoneVerificationEnabled={isMarketplacePhoneVerificationRequired()}
-      phoneVerificationChannels={getPhoneVerificationChannels()}
+      phoneVerificationEnabled={isMarketplacePhoneVerificationRequired() || whatsappRequired}
+      whatsappVerificationRequired={whatsappRequired}
+      initialWhatsAppVerified={whatsappVerified}
+      phoneVerificationChannels={channels}
     />
   );
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/api-auth";
-import { beginProfilePhoneVerification } from "@/lib/alpha-exchange-store";
+import { beginProfilePhoneVerification, recordWhatsAppOtpDispatch } from "@/lib/alpha-exchange-store";
 import { getPhoneVerificationChannels, phoneVerificationDeliveryPreflight, sendPhoneVerificationCode } from "@/lib/phone-verification-delivery";
 import { parsePhoneVerificationChannel } from "@/lib/phone-verification-channel";
 import { isMarketplacePhoneVerificationEnabled } from "@/lib/phone-verification";
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     const locale = body?.locale === "ar" || request.headers.get("x-locale") === "ar" ? "ar" : "en";
     const unavailable = phoneVerificationDeliveryPreflight(body.phone, channel);
     if (unavailable) return NextResponse.json({ error: locale === "ar" ? "قناة التحقق المختارة غير متاحة حاليًا. تواصل مع الدعم." : unavailable.error, supportCode: unavailable.supportCode }, { status: 503 });
-    const { phone, code } = await beginProfilePhoneVerification({ userId: user.id, phone: String(body?.phone ?? "") });
+    const { phone, code, challengeId } = await beginProfilePhoneVerification({ userId: user.id, phone: String(body?.phone ?? ""), ...(channel ? { channel } : {}) });
     const sent = await sendPhoneVerificationCode({ phone, code, locale, ...(channel ? { channel } : {}) });
     if (!sent.ok) {
       return NextResponse.json(
@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
         { status: sent.supportCode === "OTP_PHONE_INVALID" ? 400 : 503 },
       );
     }
+    if (sent.channel === "whatsapp") await recordWhatsAppOtpDispatch({ userId: user.id, phone, code, challengeId });
     return NextResponse.json({
       ok: true,
       channel: sent.channel,

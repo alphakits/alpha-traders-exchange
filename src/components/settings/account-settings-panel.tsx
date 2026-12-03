@@ -240,7 +240,7 @@ function AccountSettingsContent({
   const [whatsappMessage, setWhatsappMessage, whatsappMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
-  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>("sms");
+  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>(phoneVerificationChannels?.whatsapp && !phoneVerificationChannels.sms ? "whatsapp" : "sms");
   const [phoneBusy, setPhoneBusy] = useState<"send" | "verify" | null>(null);
   const phoneBusyRef = useRef(false);
   const phoneActionRef = useRef<AbortController | null>(null);
@@ -1258,7 +1258,7 @@ function AccountSettingsContent({
                   />
                 </div> : null}
                 {phoneVerificationEnabled ? <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-2">
-                  <p className="text-sm text-[#D1D5DB]">{phoneVerified ? (isAr ? "رقم الهاتف موثّق لخدمات الهاتف وWhatsApp." : "Phone verified for phone and WhatsApp services.") : (isAr ? "وثّق رقم هاتفك مع رمز الدولة." : "Verify your phone number, including its country code.")}</p>
+                  <p className="text-sm text-[#D1D5DB]">{phoneVerified ? (isAr ? "تم التحقق من رقم هاتفك." : "Your phone number is verified.") : (isAr ? "وثّق رقم هاتفك مع رمز الدولة." : "Verify your phone number, including its country code.")}</p>
                   {phoneVerified && verifiedPhoneMasked ? <p className="text-xs text-[#9CA3AF]"><bdi dir="ltr">{verifiedPhoneMasked}</bdi></p> : null}
                   {phoneVerified && !phoneVerificationEditing ? <Button type="button" variant="secondary" disabled={phoneStatus !== "ready" || Boolean(phoneBusy)} onClick={() => { setPhoneVerificationEditing(true); setPhone(""); setPhoneCode(""); setPhoneMessage(null); }}>{isAr ? "إعادة التحقق من الهاتف" : "Reverify phone"}</Button> : null}
                   {(!phoneVerified || phoneVerificationEditing) && <div className="space-y-3">

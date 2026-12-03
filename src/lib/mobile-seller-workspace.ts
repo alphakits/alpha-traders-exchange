@@ -1,5 +1,6 @@
 import type { MobileSellerListing, MobileSellerListingDetail } from "@alpha-traders/contracts";
 import type { MarketplaceListing } from "@/types/alpha-exchange";
+import { mobileMarketplaceAccessError } from "@/lib/mobile-api";
 import { listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
 
 export function toMobileSellerListing(listing: MarketplaceListing): MobileSellerListing {
@@ -45,6 +46,8 @@ export function isIdempotentSellerListingStatus(
 }
 
 export function sellerListingMutationError(error: unknown) {
+  const access = mobileMarketplaceAccessError(error);
+  if (access) return access;
   const message = error instanceof Error ? error.message : "";
   if (/not found|only your own listings/i.test(message)) {
     return { code: "NOT_FOUND" as const, status: 404 };

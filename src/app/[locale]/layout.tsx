@@ -25,10 +25,11 @@ import { NativeAppBridge } from "@/components/mobile/native-app-bridge";
 import { SessionUnavailable } from "@/components/auth/session-unavailable";
 import { logEvent } from "@/lib/structured-logging";
 import { APP_PAGE_PATH_HEADER, getSignedOutPageDestination, isProtectedPage } from "@/lib/protected-page";
-import { isMarketplacePhoneVerificationRequired, marketplacePhoneVerificationDestination } from "@/lib/phone-verification";
+import { isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired, marketplacePhoneVerificationDestination } from "@/lib/phone-verification";
 import { isAdultConfirmationRequired } from "@/lib/age-eligibility";
 import { getInterfacePageDestination } from "@alpha-traders/contracts";
-import { isTradeRoomEntryPath } from "@/lib/trade-room-entry-path";
+import { canContinueFundedTrade } from "@/lib/funded-trade-access";
+import { isTradeRoomEntryPath, tradeRoomRequestIdFromPage } from "@/lib/trade-room-entry-path";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -102,7 +103,15 @@ export default async function LocaleLayout({
     if (roleDestination) redirect(roleDestination);
   }
   const phoneVerificationDestination = marketplacePhoneVerificationDestination(sessionUser, pagePath, appLocale);
-  if (phoneVerificationDestination) redirect(phoneVerificationDestination);
+  const whatsappVerificationRequired = isMarketplaceWhatsAppVerificationRequired();
+  let fundedRoomAccess: { userId: string; requestId: string } | undefined;
+  if (phoneVerificationDestination) {
+    const requestId = tradeRoomRequestIdFromPage(pagePath);
+    if (!whatsappVerificationRequired || !sessionUser || !requestId || !await canContinueFundedTrade(sessionUser, requestId)) {
+      redirect(phoneVerificationDestination);
+    }
+    fundedRoomAccess = { userId: sessionUser.id, requestId };
+  }
 
   return (
     <NextIntlClientProvider messages={messages}>
@@ -121,7 +130,7 @@ export default async function LocaleLayout({
           <TrafficAnalyticsTracker />
           <BuyerContactPrompt locale={appLocale} />
           <SiteHeader locale={appLocale} sessionUser={sessionUser} />
-          <main className="min-h-[calc(100vh-9rem)]"><BrowserPushPrompt locale={appLocale} /><RouteActionFeedback locale={appLocale} /><ProtectedPageBoundary locale={appLocale} phoneVerificationRequired={isMarketplacePhoneVerificationRequired()} adultConfirmationRequired={isAdultConfirmationRequired()}>{children}</ProtectedPageBoundary></main>
+          <main className="min-h-[calc(100vh-9rem)]"><BrowserPushPrompt locale={appLocale} /><RouteActionFeedback locale={appLocale} /><ProtectedPageBoundary locale={appLocale} fundedRoomAccess={fundedRoomAccess} whatsappVerificationRequired={whatsappVerificationRequired} phoneVerificationRequired={isMarketplacePhoneVerificationRequired()} adultConfirmationRequired={isAdultConfirmationRequired()}>{children}</ProtectedPageBoundary></main>
           <SiteFooter locale={appLocale} />
           <MobileBottomNavigation locale={appLocale} />
         </CanonicalSessionProvider>

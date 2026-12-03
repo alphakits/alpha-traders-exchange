@@ -1,6 +1,7 @@
 import { readTradeChatLocation } from "@alpha-traders/contracts";
 import { canBuyerCancelTrade, canSellerCancelTrade, canSellerDeclineTrade } from "@/lib/trade-room-actions";
 import { areTradeAmountsLocked } from "@/lib/trade-amount-lock";
+import { mobileMarketplaceAccessError } from "@/lib/mobile-api";
 import { PrivateContactError } from "@/lib/buyer-contact";
 import type {
   MobileApiErrorCode,
@@ -224,6 +225,8 @@ export function toMobileTradeDetail(
 }
 
 export function mobileTradeErrorCode(error: unknown): MobileApiErrorCode | null {
+  const access = mobileMarketplaceAccessError(error);
+  if (access) return access.code;
   if (error instanceof PrivateContactError) return "PRIVATE_CONTACT_REQUIRED";
   const code = typeof error === "object" && error
     ? String((error as { code?: unknown }).code ?? "")
@@ -283,6 +286,7 @@ export function mobileTradeErrorCode(error: unknown): MobileApiErrorCode | null 
 
 export function mobileTradeErrorStatus(code: MobileApiErrorCode) {
   if (code === "TRADE_NOT_FOUND") return 404;
+  if (code === "WHATSAPP_VERIFICATION_REQUIRED") return 403;
   if (
     code === "TRADE_ACTION_NOT_ALLOWED" || code === "TRADE_CHAT_PENDING"
     || code === "ACTIVE_TRADE_EXISTS"
@@ -291,6 +295,7 @@ export function mobileTradeErrorStatus(code: MobileApiErrorCode) {
     || code === "AWAITING_BUYER_CONFIRMATION"
     || code === "COMMISSION_DUE"
     || code === "LISTING_UNAVAILABLE"
+    || code === "TRADE_PARTICIPANT_UNAVAILABLE"
   ) return 409;
   return 400;
 }

@@ -32,6 +32,8 @@ export type MobileApiErrorCode =
   | "INVALID_CREDENTIALS"
   | "EMAIL_VERIFICATION_REQUIRED"
   | "PHONE_VERIFICATION_REQUIRED"
+  | "WHATSAPP_VERIFICATION_REQUIRED"
+  | "TRADE_PARTICIPANT_UNAVAILABLE"
   | "AGE_CONFIRMATION_REQUIRED"
   | "ACCOUNT_DISABLED"
   | "BUYER_ROLE_REQUIRED"
@@ -824,6 +826,7 @@ export interface MobileSellerWorkspaceSummary {
   openTradeCount: number;
   pendingCommissionCount: number;
   canCreateListing: boolean;
+  requiresWhatsAppVerification?: boolean;
 }
 
 export interface MobileSellerListingsResponse {

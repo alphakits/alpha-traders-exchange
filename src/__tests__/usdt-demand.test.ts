@@ -41,6 +41,23 @@ describe("request rules", () => {
     if (field === "role") Object.assign(user, { role: "guest", roles: [], sellerStatus: "rejected" });
     expect(() => assertDemandActor(user)).toThrow();
   });
+  it("requires WhatsApp proof for new buy requests and seller responses while allowing an existing request to be cancelled", async () => {
+    const d = publish();
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const buyer = db.users.find(user => user.id === "buyer")!;
+    const seller = db.users.find(user => user.id === "seller")!;
+    expect(() => assertDemandActor(buyer)).not.toThrow();
+    await expect(publishDemand("buyer", { terms: demandTestTerms(), operationId: randomUUID() })).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    expect(() => offer(d.id)).toThrow(/WhatsApp/);
+    const verifiedAt = new Date().toISOString();
+    Object.assign(seller, { verifiedPhone: "+972500000001", phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone: "+972500000001", verifiedAt } });
+    expect(canRespond(db, seller, buyer.id)).toBe(false);
+    Object.assign(buyer, { verifiedPhone: "+972500000002", phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone: "+972500000002", verifiedAt } });
+    expect(canRespond(db, seller, buyer.id)).toBe(true);
+    expect(() => offer(d.id)).not.toThrow();
+    delete buyer.whatsappPhoneVerification;
+    expect(changeDemand(db, buyer.id, d.id, { action: "cancel", revision: d.revision }).state).toBe("cancelled");
+  });
   it("obeys the production phone-verification switch for demand actors", () => {
     const user = db.users[0];
     delete user.phoneVerifiedAt;
@@ -242,6 +259,22 @@ describe("canonical trade integration", () => {
     return { d, o, input: { buyerId: "buyer", actorUserId: "buyer", buyerName: "Private buyer", listingId: "listing-seller", usdtAmount: "1000", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
       receivingNetwork: "TRC20", paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" as const, usdtDemandId: d.id, usdtDemandOfferId: o.id, usdtDemandRevision: d.revision } };
   }
+  it("gates the buyer and listing seller on a regular purchase before creating the first trade", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const input = { buyerId: "buyer", actorUserId: "buyer", buyerName: "Private buyer", listingId: "listing-seller", usdtAmount: "1000", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
+      receivingNetwork: "TRC20", paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" as const };
+    await expect(createPurchaseRequest(input)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    const prove = (id: string, phone: string) => {
+      const account = globalThis.__alphaExchangeMemorySnapshot!.users.find(user => user.id === id)!;
+      const verifiedAt = new Date().toISOString();
+      Object.assign(account, { verifiedPhone: phone, phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone, verifiedAt } });
+      invalidateAlphaExchangeStoreCache();
+    };
+    prove("buyer", "+972500000001");
+    await expect(createPurchaseRequest(input)).rejects.toMatchObject({ code: "TRADE_PARTICIPANT_UNAVAILABLE" });
+    prove("seller", "+972500000002");
+    await expect(createPurchaseRequest(input)).resolves.toMatchObject({ request: { buyerId: "buyer", sellerId: "seller", status: "pending" } });
+  });
   it("persists one matched demand and one trade at the agreed price incl. 1%", async () => {
     const { input } = await prepare();
     const first = await createPurchaseRequest(input); const retry = await createPurchaseRequest(input);

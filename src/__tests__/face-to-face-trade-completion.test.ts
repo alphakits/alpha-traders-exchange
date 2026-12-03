@@ -329,6 +329,28 @@ describe("guided cash-trade completion", () => {
   });
 
   afterEach(() => vi.unstubAllEnvs());
+  it("checks both participants before acceptance and permits settlement after payment", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const { requestId } = seedTrade({ status: "pending" });
+    const seller = currentSnapshot().users.find(user => user.id === SELLER_ID)!;
+    const buyer = currentSnapshot().users.find(user => user.id === BUYER_ID)!;
+    const verifiedAt = new Date().toISOString();
+    Object.assign(seller, { verifiedPhone: "+972501111111", phoneVerifiedAt: verifiedAt });
+    Object.assign(buyer, { verifiedPhone: "+972502222222", phoneVerifiedAt: verifiedAt });
+    const accept = { requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" } as const;
+    await expect(updatePurchaseRequestStatus(accept)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    await expect(updatePurchaseRequestStatus({ ...accept, actorUserId: OWNER_ID, actorRole: "owner" })).rejects.toMatchObject({ code: "admin-dedicated-action-required" });
+    seller.whatsappPhoneVerification = { phone: seller.verifiedPhone!, verifiedAt };
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus(accept)).rejects.toMatchObject({ code: "TRADE_PARTICIPANT_UNAVAILABLE" });
+    buyer.whatsappPhoneVerification = { phone: buyer.verifiedPhone!, verifiedAt };
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus(accept)).resolves.toMatchObject({ statusChanged: true });
+    const paid = seedTrade({ status: "payment_sent", requestId: "already-paid" });
+    for (const user of currentSnapshot().users) delete user.whatsappPhoneVerification;
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus({ requestId: paid.requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "funds_received" })).resolves.toMatchObject({ statusChanged: true });
+  });
   it("does not settle inventory or assessed fees without a verifiable financial receipt", async () => {
     const { requestId } = seedTrade({ status: "usdt_sent" });
     currentSnapshot().purchaseRequests[0].fiatAmount = "unavailable";

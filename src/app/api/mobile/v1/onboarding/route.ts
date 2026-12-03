@@ -9,6 +9,7 @@ import { requireMobileApiUser } from "@/lib/mobile-api-auth";
 import {
   createMobileRequestId,
   mobileError,
+  mobileMarketplaceAccessError,
   mobileJson,
   parseMobileClientMetadata,
   readMobileJsonBody,
@@ -65,6 +66,8 @@ export async function POST(request: NextRequest) {
     });
     return mobileJson({ user: toMobileSessionUser(updated) }, requestId);
   } catch (error) {
+    const access = mobileMarketplaceAccessError(error);
+    if (access) return mobileError(access.code, requestId, locale, access.status);
     logEvent("warn", {
       event: "mobile_onboarding_update",
       outcome: "failed",

@@ -1,7 +1,8 @@
 import { after } from "next/server";
 import { NextRequest, NextResponse } from "next/server";
 import { updateTradeTerms, recalculateCardlessTradeAmount, sanitizePurchaseRequestForActor, TradeBlockedError, updatePurchaseRequestStatus } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { deliverCommittedTradeProposalEmail, prepareTradeEventEmails, tradeEmailEventForStatus } from "@/lib/marketplace-email-events";
 import { tradeDestination } from "@/lib/action-destinations";
@@ -40,7 +41,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
     });
   }
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (routeDebug) {
     console.log("[patch-diag] stage=email-verification", { diagId, emailBlocked: Boolean(emailVerificationRequired) });
   }
@@ -269,7 +270,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       details: tradeError?.details,
       stage: "store-threw",
     };
-    const responseStatus = tradeError ? 409 : 400;
+    const responseStatus = tradeError?.code === "WHATSAPP_VERIFICATION_REQUIRED" ? 403 : tradeError ? 409 : 400;
     logEvent("error", {
       event: "trade_room_status_mutation",
       actorUserId: user.id,

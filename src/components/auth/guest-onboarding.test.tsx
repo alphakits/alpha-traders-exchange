@@ -6,7 +6,12 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   replace: vi.fn(),
   useOptionalCanonicalSession: vi.fn(),
+  getCurrentSessionUser: vi.fn(),
 }));
+
+vi.mock("@/lib/auth", () => ({ getCurrentSessionUser: mocks.getCurrentSessionUser }));
+vi.mock("@/lib/phone-verification-delivery", () => ({ getPhoneVerificationChannels: () => ({ whatsapp: true, sms: false }) }));
+vi.mock("@/lib/seo", () => ({ buildPageMetadata: vi.fn() }));
 
 vi.mock("@/i18n/navigation", () => ({
   useRouter: () => ({ replace: mocks.replace }),
@@ -29,6 +34,42 @@ describe("GuestOnboarding canonical session refresh", () => {
     expect(screen.queryByRole("heading", { name: "Become a Buyer" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Continue as Buyer" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Continue as Guest" })).toBeNull();
+  });
+
+  it.each(["en", "ar"] as const)("returns new and existing buyers to localized onboarding after WhatsApp verification in %s", async locale => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const { default: OnboardingPage } = await import("@/app/[locale]/onboarding/page");
+    try {
+      for (const role of ["guest", "buyer"] as const) {
+        mocks.getCurrentSessionUser.mockResolvedValue({
+          id: "buyer-test", role, roles: [role], sellerStatus: "buyer",
+          ...(role === "buyer" ? { onboardingSelection: "buyer", verifiedPhone: "+972501234567", phoneVerifiedAt: "2026-10-01T10:00:00Z" } : {}),
+        });
+        const page = render(await OnboardingPage({ params: Promise.resolve({ locale }), searchParams: Promise.resolve({}) }));
+        const link = screen.getByRole("link", { name: locale === "ar" ? "توثيق رقم واتساب" : "Verify WhatsApp number" });
+        const url = new URL(link.getAttribute("href")!, "https://example.test");
+        expect(url.pathname).toBe(`/${locale}/verify-account`);
+        expect(url.searchParams.get("redirectTo")).toBe(`/${locale}/onboarding?mode=manage`);
+        const buyer = within(link.closest("article")!);
+        expect(buyer.getByText(locale === "ar" ? /واتساب أو واتساب للأعمال/ : /WhatsApp or WhatsApp Business/)).toBeTruthy();
+        expect(buyer.queryByRole("button", { name: locale === "ar" ? "المتابعة كمشتري" : "Continue as Buyer" })).toBeNull();
+        if (role === "buyer") expect(buyer.getByRole("button", { name: locale === "ar" ? "فتح مساحة المشتري" : "Open buyer workspace" })).toBeTruthy();
+        page.unmount();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses the current account proof after verification and restores the normal buyer action", () => {
+    const page = render(<GuestOnboarding locale="en" phoneVerificationEnabled whatsappVerificationRequired />);
+    expect(screen.getByRole("link", { name: "Verify WhatsApp number" })).toBeTruthy();
+    mocks.useOptionalCanonicalSession.mockReturnValue({ refresh: mocks.refresh, user: {
+      role: "buyer", roles: ["buyer"], sellerStatus: "buyer", whatsappPhoneVerified: true,
+    } });
+    page.rerender(<GuestOnboarding locale="en" phoneVerificationEnabled whatsappVerificationRequired />);
+    expect(screen.queryByRole("link", { name: "Verify WhatsApp number" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open buyer workspace" })).toBeTruthy();
   });
 
   it("lets an existing student continue learning without activating the same role", () => {

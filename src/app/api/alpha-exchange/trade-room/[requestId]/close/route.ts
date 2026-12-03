@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { closePurchaseRequestManually } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 
 type RouteContext = {
@@ -11,7 +12,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
 
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return emailVerificationRequired;
 
   const rate = await checkSharedRateLimit({

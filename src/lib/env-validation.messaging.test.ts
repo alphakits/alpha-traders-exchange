@@ -118,11 +118,11 @@ describe("production messaging configuration", () => {
     expect(validateEnv().errors.join("\n")).toContain(key);
   });
 
-  it("retains WhatsApp provider configuration while phone verification remains unavailable", () => {
+  it("exposes the approved authentication sender while transaction notifications stay disabled", () => {
     configureWhatsApp(true);
     expect(getWhatsAppAuthenticationReadiness().readyToSend).toBe(true);
     expect(getWhatsAppCloudReadiness().readyToSend).toBe(false);
-    expect(getPhoneVerificationChannels()).toEqual({ sms: false, whatsapp: false });
+    expect(getPhoneVerificationChannels()).toEqual({ sms: false, whatsapp: true });
     expect(validateEnv().errors).toEqual([]);
   });
 

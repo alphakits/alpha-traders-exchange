@@ -152,6 +152,9 @@ export interface AlphaExchangeUser {
   registeredViaInviteCodeId?: string;
   verifiedPhone?: string;
   phoneVerifiedAt?: string;
+  /** Minted only after a code accepted by the WhatsApp provider is correctly confirmed. */
+  whatsappPhoneVerification?: { phone: string; verifiedAt: string };
+  phoneOtpDispatchConfirmedAt?: string;
   /** Private server-recorded adult confirmation; never inferred from roles or provider metadata. */
   ageEligibility?: import("@/lib/age-eligibility").AdultEligibility;
   phoneOtpHash?: string;

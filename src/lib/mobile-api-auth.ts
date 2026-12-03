@@ -1,7 +1,8 @@
 import type { NextRequest, NextResponse } from "next/server";
 import type { AlphaExchangeUser } from "@/types/alpha-exchange";
 import { findUserById } from "@/lib/alpha-exchange-store";
-import { needsMarketplacePhoneVerification } from "@/lib/phone-verification";
+import { canContinueFundedTrade } from "@/lib/funded-trade-access";
+import { isMarketplaceWhatsAppVerificationRequired, needsMarketplacePhoneVerification } from "@/lib/phone-verification";
 import { needsAdultConfirmation } from "@/lib/age-eligibility";
 import { mobileAuthService, type MobileAuthService } from "@/lib/mobile-auth";
 import {
@@ -75,6 +76,11 @@ export async function requireMobileApiUser(
   }
   if (/^\/api\/mobile\/v1\/(?:marketplace|trades|seller|admin)(?:\/|$)/.test(request.nextUrl.pathname)
     && needsMarketplacePhoneVerification(user)) {
+    if (isMarketplaceWhatsAppVerificationRequired()) {
+      const room = /^\/api\/mobile\/v1\/trades\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})(?:\/(messages|evidence|bank-details|dispute))?\/?$/.exec(request.nextUrl.pathname);
+      if (room && (room[2] ? request.method === "POST" : request.method === "GET" || request.method === "PATCH")
+        && await canContinueFundedTrade(user, room[1])) return { user, accessToken, unauthorized: null };
+    }
     return {
       user: null, accessToken: null,
       unauthorized: mobileError("PHONE_VERIFICATION_REQUIRED", requestId, metadata.locale, 403),

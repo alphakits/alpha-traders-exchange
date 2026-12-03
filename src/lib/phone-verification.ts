@@ -7,6 +7,29 @@ function isExplicitlyEnabled(value: string | undefined) {
   return value?.trim().toLowerCase() === "true";
 }
 
+/** WhatsApp proof for starting new marketplace activity is a separate, opt-in rule. */
+export function isMarketplaceWhatsAppVerificationRequired(env: NodeJS.ProcessEnv = process.env) {
+  return isExplicitlyEnabled(env.ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED);
+}
+
+type WhatsAppProofAccount = {
+  disabled?: boolean;
+  verifiedPhone?: string | null;
+  phoneVerifiedAt?: string | null;
+  whatsappPhoneVerification?: { phone: string; verifiedAt: string };
+};
+
+export function hasMarketplaceWhatsAppProof(user: WhatsAppProofAccount | null | undefined) {
+  const proof = user?.whatsappPhoneVerification;
+  return Boolean(user && !user.disabled && proof && /^\+[1-9]\d{7,14}$/.test(proof.phone)
+    && proof.phone === user.verifiedPhone && proof.verifiedAt === user.phoneVerifiedAt
+    && Number.isFinite(Date.parse(proof.verifiedAt)));
+}
+
+export function needsMarketplaceWhatsAppVerification(user: WhatsAppProofAccount | null | undefined) {
+  return isMarketplaceWhatsAppVerificationRequired() && !hasMarketplaceWhatsAppProof(user);
+}
+
 /**
  * Controls whether the OTP capability is exposed to the application.
  * Production keeps the capability path available; whether verification is

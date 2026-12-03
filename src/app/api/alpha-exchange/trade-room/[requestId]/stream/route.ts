@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { getTradeRoomData, getTradeRoomRevision, type TradeRoomData } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
 import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
 import { SSE_RECONNECT_FRAME, SSE_ROTATION_INTERVAL_MS } from "@/lib/sse-lifecycle";
@@ -39,7 +40,7 @@ function isRelevantTradeRoomEvent(event: RealtimeEvent, requestId: string) {
 export async function GET(request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return emailVerificationRequired;
   const { requestId } = await context.params;
 

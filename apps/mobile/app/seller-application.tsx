@@ -171,7 +171,7 @@ export default function SellerApplicationScreen() {
               autoComplete="tel"
               inputMode="tel"
               isRTL={isRTL}
-              label={isAr ? "رقم واتساب (+972 / 05...)" : "WhatsApp number (+972 / 05...)"}
+              label={isAr ? "رقم واتساب للتواصل (مع رمز الدولة)" : "WhatsApp contact number (include country code)"}
               maxLength={30}
               onChangeText={setWhatsapp}
               textContentType="telephoneNumber"
@@ -229,7 +229,7 @@ export default function SellerApplicationScreen() {
             <View style={styles.reviewNote}>
               <Text style={[styles.reviewTitle, isRTL && styles.rtlText]}>{isAr ? "ماذا يحدث بعد التقديم؟" : "What happens after you apply?"}</Text>
               <Text style={[styles.body, isRTL && styles.rtlText]}>
-                {isAr ? "• يدخل طلبك في مراجعة يدوية.\n• رقم WhatsApp مخصص للتواصل فقط ولن نرسل إليه رمز تحقق.\n• قد نطلب معلومات إضافية قبل الموافقة." : "• Your application enters manual review.\n• The WhatsApp number is for contact only; no verification code will be sent.\n• Additional information may be requested before approval."}
+                {isAr ? "• يدخل طلبك في مراجعة يدوية.\n• استخدم رقم واتساب الخاص بحسابك للتواصل بشأن الطلب. إذا طُلب توثيقه، أكمل التحقق في الإعدادات.\n• قد نطلب معلومات إضافية قبل الموافقة." : "• Your application enters manual review.\n• Give the reviewer the WhatsApp number on your account. If asked to verify it, complete verification in Settings.\n• Additional information may be requested before approval."}
               </Text>
             </View>
 
