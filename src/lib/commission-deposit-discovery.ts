@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac } from "node:crypto";
+import { scanAlchemyBep20Deposits, type AlchemyScanProgress } from "./bep20-alchemy-discovery";
 import {
   BSC_USDT_CONTRACT, CANONICAL_BEP20_COMMISSION_WALLET,
   CANONICAL_TRC20_COMMISSION_WALLET, OFFICIAL_TRON_USDT_CONTRACT,
@@ -53,6 +54,7 @@ export interface BinanceDepositDiagnostics {
 /** Only server-created progress is persisted; no provider URL or credentials. */
 export interface DepositScanProgress {
   until: number;
+  alchemy?: AlchemyScanProgress;
   fingerprint?: string;
   page?: number;
   endBlock?: string;
@@ -144,6 +146,9 @@ function bep20IndexFailure(payload: unknown, fallback: "bep20_index_block_unavai
 
 export async function scanBep20CommissionDeposits(minTimestamp: number, progress?: DepositScanProgress): Promise<DepositScan> {
   const key = process.env.ALPHA_EXCHANGE_ETHERSCAN_API_KEY?.trim();
+  const alchemyKey = process.env.ALPHA_EXCHANGE_ALCHEMY_BSC_API_KEY?.trim();
+  if (!key && alchemyKey) return scanAlchemyBep20Deposits(alchemyKey, minTimestamp, progress);
+  if (progress?.alchemy) progress = { until: progress.until };
   const scan: DepositScan = { deposits: [], pages: 0, complete: false, configured: Boolean(key) };
   if (!key) return scan;
   const signal = AbortSignal.timeout(SCAN_TIMEOUT_MS);
