@@ -51,6 +51,7 @@ describe("native lock-screen push payloads", () => {
   it.each([
     ["New USDT request", "New USDT request", "طلب USDT جديد"],
     ["New response to your USDT request", "New response to your USDT request", "رد جديد على طلب USDT الخاص بك"],
+    ["USDT request terms changed", "Request terms changed", "تغيّرت شروط الطلب"],
     ["USDT request cancelled", "USDT request cancelled", "تم إلغاء طلب USDT"],
     ["Response to your USDT request withdrawn", "Response withdrawn", "تم سحب رد على طلبك"],
     ["Your USDT request expired", "Your USDT request expired", "انتهت صلاحية طلب USDT الخاص بك"],
@@ -89,11 +90,26 @@ describe("native lock-screen push payloads", () => {
       locale: "en",
     });
     const serialized = JSON.stringify(message);
-    expect(message.title).toBe("New Trade Room message");
-    expect(message.body).toBe("Open Alpha Traders to read it securely.");
+    expect(message.title).toBe("New Trade Room message 💬");
+    expect(message.body).toBe("There’s a message for you in the Trade Room. Open the chat to read it.");
     expect(serialized).not.toContain("SENSITIVE_CONTACT_MARKER");
     expect(serialized).not.toContain("SENSITIVE_PAYMENT_MARKER");
     expect(message.data.url).toBe("https://www.alphatraders.co.il/en/trade-room/request-123");
+  });
+
+  it.each([
+    ["New trade request", "New trade request 🤝", "طلب صفقة جديد 🤝"],
+    ["New price offer", "A price offer for your listing 🤝", "عرض سعر جديد لإعلانك 🤝"],
+    ["New Trade Room message", "New Trade Room message 💬", "رسالة جديدة في غرفة الصفقة 💬"],
+    ["Trade proposal — your response needed", "New terms to review 🤝", "شروط جديدة للاطلاع عليها 🤝"],
+    ["Counter-offer accepted", "Your counteroffer was accepted 🤝", "وافق المشتري على عرضك المقابل 🤝"],
+    ["Trade proposal updated", "Your trade terms were updated", "تحديث على شروط صفقتك"],
+  ])("labels %s in both languages without including private trade details", (title, en, ar) => {
+    for (const locale of ["en", "ar"] as const) {
+      const push = buildExpoPushMessage(notification({ title }), { expoPushToken: "ExponentPushToken[abcdefghijklmnop]", locale });
+      expect(push.title).toBe(locale === "ar" ? ar : en);
+      expect(JSON.stringify(push)).not.toContain("SENSITIVE_");
+    }
   });
 
   it("marks the shared buyer/seller completion notification as review eligible", () => {

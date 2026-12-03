@@ -17,7 +17,7 @@ import {
   toMobileTradeDetail,
   toMobileTradeSummary,
 } from "@/lib/mobile-trades";
-import { prepareTradeEventEmails, tradeEmailEventForStatus } from "@/lib/marketplace-email-events";
+import { deliverCommittedTradeProposalEmail, prepareTradeEventEmails, tradeEmailEventForStatus } from "@/lib/marketplace-email-events";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/structured-logging";
 import type { PurchaseRequestStatus } from "@/types/alpha-exchange";
@@ -111,12 +111,14 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       if (!rate.allowed) return mobileError("RATE_LIMITED", requestId, locale, 429);
       const updated = await updateTradeTerms({ clientPlatform: "mobile", requestId: params.requestId, actorUserId: auth.user.id, action: action as Parameters<typeof updateTradeTerms>[0]["action"], value: String(body?.value ?? ""), proposalId: String(body?.proposalId ?? ""), expectedUpdatedAt: String(body?.expectedUpdatedAt ?? ""), safetyAcknowledged: body?.safetyAcknowledged === true,
         cardlessCashAmount: body?.cardlessCashAmount == null ? undefined : String(body.cardlessCashAmount) });
+      after(() => deliverCommittedTradeProposalEmail(updated));
       return mobileJson({ trade: toMobileTradeSummary(updated, auth.user.id), actions: toMobileTradeActions(updated, auth.user.id) }, requestId);
     }
     if (action === "recalculate_cardless_amount") {
       const rate = checkRateLimit({ headers: request.headers, key: "mobile:trade:adjust", identifier: auth.user.id, maxRequests: 20, windowMs: 60_000 });
       if (!rate.allowed) return mobileError("RATE_LIMITED", requestId, locale, 429);
       const updated = await recalculateCardlessTradeAmount({ requestId: params.requestId, actorUserId: auth.user.id, ilsAmount: typeof body?.ilsAmount === "string" ? body.ilsAmount : undefined });
+      after(() => deliverCommittedTradeProposalEmail(updated));
       return mobileJson({ trade: toMobileTradeSummary(updated, auth.user.id), actions: toMobileTradeActions(updated, auth.user.id) }, requestId);
     }
     if (action && action !== "accept_counter_offer" && action !== "complete_cash_trade" && action !== "complete_trade" && action !== "complete_face_to_face" && action !== "submit_cardless_code") {
@@ -178,7 +180,9 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       });
     }
 
-    const emailEvent = updated.statusChanged ? tradeEmailEventForStatus(nextStatus) : null;
+    const emailEvent = updated.statusChanged
+      ? action === "accept_counter_offer" ? "trade_terms_updated" : tradeEmailEventForStatus(nextStatus)
+      : null;
     if (emailEvent || updated.additionallyDeclinedRequests?.length) {
       after(async () => {
         try {

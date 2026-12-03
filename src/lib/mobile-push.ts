@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "crypto";
 import { after } from "next/server";
+import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import type { Pool } from "pg";
 import type { MobileLocale, MobilePlatform } from "@alpha-traders/contracts";
+import { participantPushAlert } from "@/lib/trade-participant-alerts";
 import { toMobileNotification } from "@/lib/mobile-notifications";
 import { getSafeInternalNotificationDestination } from "@/lib/notification-action-destination";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
@@ -329,6 +331,10 @@ export function privacySafeMobilePushCopy(
         en: { title: "New response to your USDT request", body: "Open Alpha Traders to review the response." },
         ar: { title: "رد جديد على طلب USDT الخاص بك", body: "افتح Alpha Traders لمراجعة الرد." },
       },
+      "usdt request terms changed": {
+        en: { title: "Request terms changed", body: "Open Alpha Traders to review the updated terms before responding again." },
+        ar: { title: "تغيّرت شروط الطلب", body: "افتح Alpha Traders لمراجعة الشروط الجديدة قبل الرد مجدداً." },
+      },
       "usdt request cancelled": {
         en: { title: "USDT request cancelled", body: "The request you responded to was cancelled. Open Alpha Traders for details." },
         ar: { title: "تم إلغاء طلب USDT", body: "تم إلغاء الطلب الذي رددت عليه. افتح Alpha Traders لعرض التفاصيل." },
@@ -349,10 +355,9 @@ export function privacySafeMobilePushCopy(
       ? { title: "تم اعتماد حسابك كبائع", body: "حسابك كبائع نشط الآن. افتح Alpha Traders للبدء." }
       : { title: "Your seller account is approved", body: "Your seller account is now active. Open Alpha Traders to get started." };
   }
-  if (normalizedTitle === "new trade room message") {
-    return locale === "ar"
-      ? { title: "رسالة جديدة في غرفة التداول", body: "افتح Alpha Traders لقراءة الرسالة بأمان." }
-      : { title: "New Trade Room message", body: "Open Alpha Traders to read it securely." };
+  if (notification.category === "trade") {
+    const alert = participantPushAlert(normalizedTitle, locale);
+    if (alert) return alert;
   }
   if (normalizedTitle === "trade completed") {
     return locale === "ar"
@@ -682,7 +687,8 @@ const NATIVE_PUSH_RECIPIENT_FILTER = `recipient.payload->>'disabled' is distinct
   and not notification.is_read
   and notification.payload->>'isRead' is distinct from 'true'
   and coalesce(notification.payload->>'state', 'unread') = 'unread'
-  and notification.payload->>'whatsappChannelOnly' is distinct from 'true'`;
+  and notification.payload->>'whatsappChannelOnly' is distinct from 'true'
+  and ${unreadTradeChatPushSql("notification")}`;
 
 // Store revisions are UTC ISO strings from nowIso(). Keep this expression in
 // sync with the recovery index and JS key; notifications has no updated_at column.

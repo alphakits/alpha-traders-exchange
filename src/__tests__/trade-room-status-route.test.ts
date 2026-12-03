@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   checkRateLimit: vi.fn(),
   logEvent: vi.fn(),
   prepareTradeEventEmails: vi.fn(),
+  deliverCommittedTradeProposalEmail: vi.fn(),
   requireApiUser: vi.fn(),
   requireMarketplaceVerificationForTrading: vi.fn(),
   updatePurchaseRequestStatus: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("@/lib/runtime-safety", () => ({ allowsRuntimeDiagnostics: () => false }
 vi.mock("@/lib/action-destinations", () => ({ tradeDestination: () => "/trade-room/purchase-1" }));
 vi.mock("@/lib/marketplace-email-events", () => ({
   prepareTradeEventEmails: mocks.prepareTradeEventEmails,
+  deliverCommittedTradeProposalEmail: mocks.deliverCommittedTradeProposalEmail,
   tradeEmailEventForStatus: (status: string) => status === "funds_received" ? "seller_funds_received" : null,
 }));
 vi.mock("@/lib/alpha-exchange-store", () => ({
@@ -205,6 +207,22 @@ describe("Trade Room status route post-commit reliability", () => {
       requestId: "purchase-1", actorUserId: "seller-1", action: "counter_offer",
       value: "3.40", cardlessCashAmount,
     }));
+    await mocks.after.mock.calls[0]?.[0]();
+    expect(mocks.deliverCommittedTradeProposalEmail).toHaveBeenCalledWith(expect.objectContaining({ id: "purchase-1" }));
+  });
+
+  it("schedules a buyer's counteroffer acceptance as a proposal email after commit", async () => {
+    mocks.prepareTradeEventEmails.mockResolvedValueOnce(vi.fn());
+    const response = await PATCH(actionRequest("accept_counter_offer", { proposalId: "proposal-2" }), {
+      params: Promise.resolve({ requestId: "purchase-1" }),
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.prepareTradeEventEmails).not.toHaveBeenCalled();
+    await mocks.after.mock.calls[0]?.[0]();
+    expect(mocks.prepareTradeEventEmails).toHaveBeenCalledOnce();
+    expect(mocks.prepareTradeEventEmails).toHaveBeenCalledWith({
+      event: "trade_terms_updated", request: expect.objectContaining({ id: "purchase-1" }),
+    });
   });
 
   it("returns a conflict when a fresh ATM code amount differs from the approved cash", async () => {

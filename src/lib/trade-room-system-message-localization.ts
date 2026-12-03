@@ -17,6 +17,14 @@ export type LocalizedTradeRoomSystemMessage = {
 type LocalizedExactTemplate = Record<"ar" | "en", string>;
 
 const EXACT_SYSTEM_MESSAGES: Record<string, LocalizedExactTemplate> = {
+  "Buyer accepted the seller's counteroffer.": {
+    en: "Buyer accepted the seller's counteroffer.",
+    ar: "وافق المشتري على العرض المقابل الذي قدّمه البائع.",
+  },
+  "Buyer accepted the seller's counteroffer. Follow the next step in the Trade Room.": {
+    en: "Buyer accepted the seller's counteroffer. Follow the next step in the Trade Room.",
+    ar: "وافق المشتري على العرض المقابل الذي قدّمه البائع. تابع الخطوة التالية في غرفة الصفقة.",
+  },
   "Admin confirmed this trade as completed. The trade has moved to history and review, and the seller commission is due.": {
     en: "Admin confirmed this trade as completed. The trade has moved to history and review, and the seller commission is due.",
     ar: "أكدت الإدارة اكتمال الصفقة. انتقلت إلى السجل والتقييم وأصبحت عمولة البائع مستحقة.",

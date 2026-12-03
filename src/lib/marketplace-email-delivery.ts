@@ -30,6 +30,7 @@ export type MarketplaceEmailEvent =
   | "seller_usdt_released"
   | "trade_completed"
   | "trade_cancelled"
+  | "trade_terms_updated"
   | "trade_room_message"
   | "trade_room_poke"
   | "trade_action_reminder"
@@ -67,6 +68,7 @@ export type MarketplaceEmailPayload = {
   recipientLocale?: MarketplaceEmailLocale;
   referenceLabel?: string;
   completionReceipt?: TradeCompletionReceipt;
+  tradeProposal?: { id: string; status: "pending" | "accepted" | "declined" | "withdrawn" };
 };
 
 export type MarketplaceEmailAttempt = {
@@ -322,6 +324,7 @@ export async function sendMarketplaceEmail(
   const activeStatuses = ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"];
   const requiredStatuses: Partial<Record<MarketplaceEmailEvent, string[]>> = {
     trade_completed: ["completed", "review_open", "locked"],
+    trade_terms_updated: ["pending", "accepted"],
     new_buy_request: ["pending"], trade_accepted: ["accepted", "payment_sent"],
     buyer_payment_sent: ["payment_sent"], seller_funds_received: ["funds_received"],
     seller_usdt_release_started: ["usdt_release_pending"], seller_usdt_released: ["usdt_sent"],
@@ -336,10 +339,14 @@ export async function sendMarketplaceEmail(
     input.idempotencyKey !== `trade-lifecycle:${requestId}:trade_completed:${input.recipientId}`)) {
     return { ok: false as const, reason: "invalid_receipt_recipient" as const };
   }
+  if (input.event === "trade_terms_updated" && (!requestId || !input.recipientId || !input.tradeProposal?.id
+      || input.idempotencyKey !== `trade-terms:${requestId}:${input.tradeProposal.id}:${input.tradeProposal.status}:${input.recipientId}`)) {
+    return { ok: false as const, reason: "invalid_trade_proposal_recipient" as const };
+  }
   const prepared: PreparedMarketplaceEmail = {
     event: input.event,
     recipientEmail: input.to,
-    ...(input.completionReceipt ? { recipientId: input.recipientId } : {}),
+    ...(input.recipientId ? { recipientId: input.recipientId } : {}),
     idempotencyKey: input.idempotencyKey ?? `marketplace:${randomUUID()}`,
     ...(requestId && requiredStatuses[input.event] ? { requestId, requiredTradeStatuses: requiredStatuses[input.event] } : {}),
     body: JSON.stringify({

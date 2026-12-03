@@ -122,6 +122,31 @@ describe("Trade Room email events", () => {
     sendMarketplaceEmailMock.mockResolvedValue({ ok: true });
   });
 
+  it.each([
+    ["pending", BUYER_ID, "A counteroffer from your seller 🤝"],
+    ["accepted", SELLER_ID, "Your counteroffer was accepted 🤝"],
+    ["declined", SELLER_ID, "The buyer declined your proposal"],
+    ["withdrawn", BUYER_ID, "The seller withdrew their proposal"],
+  ] as const)("sends a %s counteroffer only to the other party with a repeat-safe key", async (status, recipientId, title) => {
+    const request = createRequest();
+    request.termsProposal = {
+      id: "proposal-2", kind: "counter_offer", status, pricePerUsdt: "3.20",
+      usdtAmount: "125", fiatAmount: "400.00", createdAt: request.updatedAt,
+    };
+    const prepare = () => prepareTradeEventEmails({ event: "trade_terms_updated", request });
+    for (let replay = 0; replay < 2; replay++) await (await prepare())();
+    expect(sendMarketplaceEmailMock).toHaveBeenCalledTimes(2);
+    for (const attempt of [1, 2]) {
+      expect(sendMarketplaceEmailMock).toHaveBeenNthCalledWith(attempt, expect.objectContaining({
+        to: `${recipientId}@example.test`, recipientId,
+        title: { en: title, ar: expect.stringMatching(/[\u0600-\u06ff]/) },
+        actionPath: "/trade-room/purchase-1",
+        tradeProposal: { id: "proposal-2", status },
+        idempotencyKey: `trade-terms:purchase-1:proposal-2:${status}:${recipientId}`,
+      }));
+    }
+  });
+
   it("sends separate completion receipts to both participants with stable keys and their own locale", async () => {
     const request = { ...receiptRequest(), buyerId: BUYER_ID, sellerId: SELLER_ID };
     request.completionReceipt = buildTradeReceipt(request, { ...receiptCommission, sellerId: SELLER_ID }, "completion");
@@ -151,7 +176,7 @@ describe("Trade Room email events", () => {
       event: "new_buy_request",
       to: "seller-1@example.test",
       recipientLocale: "en",
-      title: { ar: "طلب شراء جديد", en: "New Buy Request" },
+      title: { ar: "طلب صفقة جديد 🤝", en: "New trade request 🤝" },
       message: {
         ar: `طلب ${publicAccountId({ id: "buyer-1", role: "buyer" })} شراء 125 USDT. راجع الطلب في غرفة الصفقة.`,
         en: `${publicAccountId({ id: "buyer-1", role: "buyer" })} requested 125 USDT. Review the request in your Trade Room.`,
@@ -262,7 +287,7 @@ describe("Trade Room email events", () => {
 
     expect(sendMarketplaceEmailMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
       to: "seller-1@example.test",
-      title: { ar: "عرض سعر جديد", en: "New Price Offer" },
+      title: { ar: "عرض سعر جديد لإعلانك 🤝", en: "A price offer for your listing 🤝" },
       message: expect.objectContaining({ en: expect.stringContaining("₪2.95 per USDT") }),
     }));
     expect(sendMarketplaceEmailMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -293,10 +318,10 @@ describe("Trade Room email events", () => {
       event: "trade_room_message",
       to: "seller-1@example.test",
       recipientLocale: "en",
-      title: { ar: "رسالة جديدة في غرفة الصفقة", en: "New Trade Room message" },
+      title: { ar: "رسالة جديدة في غرفة الصفقة 💬", en: "New Trade Room message 💬" },
       message: {
-        ar: "لديك رسالة جديدة في صفقة نشطة على Alpha Exchange.",
-        en: "You have a new message in your active Alpha Exchange trade.",
+        ar: "وصلتك رسالة في غرفة الصفقة. افتح المحادثة لقراءتها.",
+        en: "There’s a message for you in the Trade Room. Open the chat to read it.",
       },
       actionLabel: { ar: "فتح غرفة الصفقة", en: "Open Trade Room" },
       actionPath: "/trade-room/purchase-1#chat",
@@ -352,10 +377,10 @@ describe("Trade Room email events", () => {
       event: "trade_room_message",
       to: "buyer-1@example.test",
       recipientLocale: "ar",
-      title: { ar: "رسالة جديدة في غرفة الصفقة", en: "New Trade Room message" },
+      title: { ar: "رسالة جديدة في غرفة الصفقة 💬", en: "New Trade Room message 💬" },
       message: {
-        ar: "لديك رسالة جديدة في صفقة نشطة على Alpha Exchange.",
-        en: "You have a new message in your active Alpha Exchange trade.",
+        ar: "وصلتك رسالة في غرفة الصفقة. افتح المحادثة لقراءتها.",
+        en: "There’s a message for you in the Trade Room. Open the chat to read it.",
       },
       actionPath: "/trade-room/purchase-1#chat",
     }));

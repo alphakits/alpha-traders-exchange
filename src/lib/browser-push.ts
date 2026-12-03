@@ -3,6 +3,7 @@ import { createECDH, createHash, timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
 import webpush from "web-push";
 import { getRuntimePostgresPool } from "./postgres-runtime";
+import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import { ensureNotificationEngagementSchema } from "./notification-engagement-schema";
 import { getSafeInternalNotificationDestination } from "./notification-action-destination";
 import { getTradeRoomConversationDestination, isTradeRoomConversationNotification } from "./trade-room-notification-destination";
@@ -198,6 +199,7 @@ async function drain(scope?: BrowserPushScope) {
       and u.payload->'notificationPreferences'->>'browserPush'='true'
       and u.payload->'notificationPreferences'->>'inApp' is distinct from 'false'
       and not n.is_read and n.payload->>'state' is distinct from 'archived'
+      and ${unreadTradeChatPushSql("n")}
       ${scope ? "and n.user_id=$2 and n.id=$3" : ""}
       ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 2) : ""}
       and ${BROWSER_PUSH_REVISION_SQL} >= greatest($1, to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
@@ -234,6 +236,7 @@ async function drain(scope?: BrowserPushScope) {
           ${scope ? "and n.user_id=$3" : ""}
           ${config.previousPublicKey ? "and p.subscription->>'applicationServerKey'=$" + (scope ? 4 : 3) : ""}
           and n.payload->>'state' is distinct from 'archived' and u.payload->>'disabled' is distinct from 'true'
+          and ${unreadTradeChatPushSql("n")}
           and ${BROWSER_PUSH_REVISION_SQL} >= greatest(
             to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`, [row.endpoint_hash, notice.id,

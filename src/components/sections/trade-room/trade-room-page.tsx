@@ -1,5 +1,7 @@
 "use client";
 
+import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
+
 import { isTradeRoomLocale, roomText, type TradeRoomLocale } from "@/lib/trade-room-copy";
 import { TradeRoomLanguageSelect, TradeRoomLocaleProvider, useTradeRoomLocale } from "./trade-room-locale";
 import { confirmsTradeRoomStatus, getSmartTradeGuidance, isKnownTradeRoomStatus } from "@/lib/smart-trade-guidance";
@@ -981,6 +983,8 @@ function timelineStepForEvent(event: TradeTimelineEntry): StepId {
 }
 
 function timelineEventLabel(event: TradeTimelineEntry, isAr: boolean, roomLocale: TradeRoomLocale = isAr ? "ar" : "en") {
+  const counteroffer = buyerCounterofferTimelineLabel(event, roomLocale);
+  if (counteroffer) return counteroffer;
   if (roomLocale === "he") return receiptEventLabel(event.type, roomLocale);
   if (isAr) {
     const labels: Record<TradeTimelineEntry["type"], string> = {
@@ -1212,6 +1216,7 @@ function resolveDeepLinkTarget(actionParam: string | null, hash: string | null):
   }
   if (!actionParam) return null;
   if (actionParam === "accept-trade"
+    || actionParam === "review-proposal"
     || actionParam === "confirm-cash-payment"
     || actionParam === "confirm-money-received"
     || actionParam === "release-usdt"

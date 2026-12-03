@@ -14,6 +14,7 @@ beforeEach(async () => {
   db = new PGlite();
   await db.exec(`create schema alpha_exchange;
     create table alpha_exchange.users(id text primary key,payload jsonb);
+    create table alpha_exchange.purchase_requests(id text primary key,buyer_id text,seller_id text,payload jsonb);
     create table alpha_exchange.sessions(token_hash text primary key,user_id text,expires_at timestamptz,created_at timestamptz not null default now());
     create table alpha_exchange.notifications(id text primary key,user_id text,is_read boolean,created_at timestamptz,payload jsonb);
     insert into alpha_exchange.users values('user','{"notificationPreferences":{"browserPush":true,"inApp":true}}');`);
@@ -47,6 +48,21 @@ describe("browser push delivery", () => {
     expect(JSON.parse(send.mock.calls[0][1]).tag).toBe("selected");
     expect((await db.query<{ delivery_key: string }>("select delivery_key from alpha_exchange.browser_push_deliveries")).rows)
       .toEqual([{ delivery_key: expect.stringMatching(/^selected:/) }]);
+  });
+  it("keeps the inbox notice while suppressing a browser push for a chat already read in the room", async () => {
+    const chat = { ...await notice("chat"), reason: "trade_room_message", eventKey: "trade-message:one:owner", relatedRequestId: "room" };
+    await db.query("update alpha_exchange.notifications set payload=$1 where id='chat'", [JSON.stringify(chat)]);
+    const message = { id: "one", senderUserId: "other", readByUserIds: ["user"] };
+    await db.query("insert into alpha_exchange.purchase_requests values ('room','other','user',$1)", [JSON.stringify({ messages: [message] })]);
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect((await db.query("select is_read from alpha_exchange.notifications where id='chat'")).rows).toEqual([{ is_read: false }]);
+    // A newer unread message in the same room remains eligible.
+    chat.eventKey = "trade-message:two";
+    await db.query("update alpha_exchange.notifications set payload=$1 where id='chat'", [JSON.stringify(chat)]);
+    await db.query("update alpha_exchange.purchase_requests set payload=$1", [JSON.stringify({ messages: [message,
+      { id: "two", senderUserId: "other", readByUserIds: [] }] })]);
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
   });
   it("rejects missing scope before touching storage or attempting global recovery", () => {
     const pool = state.pool as { query: (...args: unknown[]) => Promise<unknown> };

@@ -22,7 +22,7 @@ const eventLabels: Record<MobileTradeTimelineEvent, Record<MobileLocale, string>
   request_submitted: { en: "Purchase request submitted", ar: "تم إرسال طلب الشراء" },
   price_offer_submitted: { en: "Price offer submitted", ar: "تم إرسال عرض السعر" },
   request_accepted: { en: "Seller accepted the request", ar: "قبل البائع الطلب" },
-  price_offer_accepted: { en: "Seller accepted the price offer", ar: "قبل البائع عرض السعر" },
+  price_offer_accepted: { en: "Price offer accepted", ar: "تم قبول عرض السعر" },
   payment_sent: { en: "Buyer submitted payment", ar: "أرسل المشتري الدفعة" },
   buyer_confirmed_funds: { en: "Buyer confirmed the seller received the cash", ar: "أكد المشتري استلام البائع للنقد" },
   seller_confirmed_funds: { en: "Seller confirmed the funds", ar: "أكد البائع استلام الأموال" },

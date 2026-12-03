@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getTradeRoomData: vi.fn(),
   getTradeRoomRevision: vi.fn(),
   prepareTradeEventEmails: vi.fn(),
+  deliverCommittedTradeProposalEmail: vi.fn(),
   requireMobileApiUser: vi.fn(),
   tradeEmailEventForStatus: vi.fn(),
   updatePurchaseRequestStatus: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("@/lib/alpha-exchange-store", () => ({
 }));
 vi.mock("@/lib/marketplace-email-events", () => ({
   prepareTradeEventEmails: mocks.prepareTradeEventEmails,
+  deliverCommittedTradeProposalEmail: mocks.deliverCommittedTradeProposalEmail,
   tradeEmailEventForStatus: mocks.tradeEmailEventForStatus,
 }));
 vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.checkRateLimit }));
@@ -346,6 +348,22 @@ describe("mobile trade detail route", () => {
       requestId: "purchase-1", actorUserId: "private-seller-id", action: "counter_offer",
       value: "3.40", cardlessCashAmount, clientPlatform: "mobile",
     }));
+    await mocks.after.mock.calls[0]?.[0]();
+    expect(mocks.deliverCommittedTradeProposalEmail).toHaveBeenCalledWith(expect.objectContaining({ id: "purchase-1" }));
+  });
+
+  it("schedules a buyer's counteroffer acceptance as a proposal email after commit", async () => {
+    mocks.prepareTradeEventEmails.mockResolvedValueOnce(vi.fn());
+    const response = await PATCH(request("PATCH", { action: "accept_counter_offer", proposalId: "proposal-2" }), {
+      params: Promise.resolve({ requestId: "purchase-1" }),
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.prepareTradeEventEmails).not.toHaveBeenCalled();
+    await mocks.after.mock.calls[0]?.[0]();
+    expect(mocks.prepareTradeEventEmails).toHaveBeenCalledOnce();
+    expect(mocks.prepareTradeEventEmails).toHaveBeenCalledWith({
+      event: "trade_terms_updated", request: expect.objectContaining({ id: "purchase-1" }),
+    });
   });
 
   it("returns a cash-specific conflict for a mismatched replacement withdrawal code", async () => {

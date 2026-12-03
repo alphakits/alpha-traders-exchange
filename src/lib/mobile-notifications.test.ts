@@ -84,6 +84,18 @@ describe("toMobileNotification destinations", () => {
     }), "en").destination).toEqual({ screen: "trade", requestId: "request-from-snapshot" });
   });
 
+  it.each(["pending", "accepted"])("only asks the buyer to act on a pending proposal during %s", (currentStage) => {
+    const snapshot = {
+      requestId: "trade-1", buyerId: "buyer-1", sellerId: "seller-1", currentStage, hasPendingTerms: true,
+      counterpartyName: "Trader", usdtAmount: "100", fiatAmount: "350", currency: "ILS", requiredAction: "",
+    };
+    const buyer = notification({ category: "trade", userId: "buyer-1", tradeSnapshot: snapshot });
+    expect(toMobileNotification(buyer, "en").actionRequired).toBe(true);
+    expect(toMobileNotification({ ...buyer, userId: "seller-1" }, "ar").actionRequired).toBe(false);
+    expect(toMobileNotification({ ...buyer, reason: "trade_room_message" }, "en").actionRequired).toBe(false);
+    expect(toMobileNotification({ ...buyer, state: "archived" }, "en").actionRequired).toBe(false);
+  });
+
   it("recovers a safe trade ID from a localized legacy action href", () => {
     expect(toMobileNotification(notification({
       category: "trade",

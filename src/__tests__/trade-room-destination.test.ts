@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PurchaseRequest } from "@/types/alpha-exchange";
-import { buildTradeRoomDestination } from "@/lib/trade-room-destination";
+import { buildTradeRoomDestination, getTradeRoomSnapshotAction } from "@/lib/trade-room-destination";
 
 function createRequest(status: PurchaseRequest["status"]): PurchaseRequest {
   const now = new Date().toISOString();
@@ -28,6 +28,14 @@ describe("buildTradeRoomDestination", () => {
   it("targets seller acceptance action for pending trades", () => {
     const destination = buildTradeRoomDestination(createRequest("pending"), "seller-1");
     expect(destination).toBe("/trade-room/purchase-1?action=accept-trade#action-required");
+  });
+
+  it("opens the proposal for the buyer and shows the seller the waiting state", () => {
+    const request = createRequest("pending");
+    request.termsProposal = { id: "proposal-1", kind: "counter_offer", status: "pending", pricePerUsdt: "3.50", usdtAmount: "250", fiatAmount: "875", createdAt: request.createdAt };
+    expect(buildTradeRoomDestination(request, request.buyerId)).toBe("/trade-room/purchase-1?action=review-proposal#action-required");
+    expect(buildTradeRoomDestination(request, request.sellerId)).toBe("/trade-room/purchase-1?action=open-trade#status-banner");
+    expect(getTradeRoomSnapshotAction({ requestId: request.id, currentStage: "pending", sellerId: request.sellerId, buyerId: request.buyerId, requiredAction: "Accept or decline the seller proposal" }, request.buyerId)).toBe("review-proposal");
   });
 
   it("targets buyer evidence section for accepted trades", () => {

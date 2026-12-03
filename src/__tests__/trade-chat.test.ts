@@ -278,6 +278,10 @@ describe("Trade Room participant communication", () => {
       userId: SELLER_ID,
       title: "New Trade Room message",
       message: "You have a new message in your active Alpha Exchange trade.",
+      titleEn: "New Trade Room message 💬",
+      titleAr: "رسالة جديدة في غرفة الصفقة 💬",
+      messageEn: "There’s a message for you in the Trade Room. Open the chat to read it.",
+      messageAr: "وصلتك رسالة في غرفة الصفقة. افتح المحادثة لقراءتها.",
       reason: "trade_room_message",
       actionHref: "/trade-room/trade-1#chat",
     });

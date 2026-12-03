@@ -7,6 +7,7 @@ import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recogniti
 import { isOwnerDashboardAttachmentId, OwnerDashboardAttachmentError, ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
 import { parseTradeChatLocation, readTradeChatLocation, TRADE_LOCATION_MESSAGE } from "@alpha-traders/contracts";
 import { canShareTradeLocation, TRADE_LOCATION_UNAVAILABLE } from "@/lib/trade-location-policy";
+import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
 import { buildTradeReceipt } from "@/lib/trade-receipt";
 import { isWisePaymentsEnabled } from "@/lib/wise-payments-capability";
 import { assertDemandActor, assertDemandEnabled, commitDemandMatch, isDemandReservedTrade, parseDemandMatchBinding, validateDemandMatch } from "@/lib/usdt-demand-policy";
@@ -136,6 +137,7 @@ import {
   normalizeMarketplacePaymentMethod,
   resolveListingPaymentMethods,
 } from "@/lib/marketplace-payment-methods";
+import { tradeProposalNotice } from "@/lib/trade-proposal-notice";
 import {
   getIsraeliBankOptions,
   MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
@@ -504,9 +506,10 @@ function normalizeNotificationState(value: unknown, isRead: boolean): Notificati
   return isRead ? "read" : "unread";
 }
 
-function resolveNotificationCenterCategory(notification: Pick<AlphaExchangeNotification, "category" | "title" | "message">): NotificationCenterCategory {
+function resolveNotificationCenterCategory(notification: Pick<AlphaExchangeNotification, "category" | "title" | "message" | "eventKey">): NotificationCenterCategory {
   const text = `${notification.title} ${notification.message}`.toLowerCase();
   if (notification.category === "trade") {
+    if (notification.eventKey?.startsWith("trade-terms:")) return "trades";
     if (text.includes("review")) return "reviews";
     return "trades";
   }
@@ -643,6 +646,7 @@ function buildTradeSnapshotForNotification(db: AlphaExchangeDb, userId: string, 
     currency: request.currency,
     paymentMethod: request.paymentMethod,
     currentStage: request.status,
+    hasPendingTerms: request.termsProposal?.status === "pending",
     requiredAction: resolveTradeRequiredAction(request, recipientIsSeller),
   };
 }
@@ -5608,11 +5612,7 @@ function pushNotification(
     relatedListingId: input.relatedListingId,
   });
   const relatedRequestId = input.relatedRequestId ?? inferredRequest?.id;
-  const centerCategory = resolveNotificationCenterCategory({
-    category: input.category,
-    title: input.title,
-    message: input.message,
-  } as AlphaExchangeNotification);
+  const centerCategory = resolveNotificationCenterCategory(input);
   const inferredPriority = resolveNotificationPriority({
     title: input.title,
     message: input.message,
@@ -11360,7 +11360,15 @@ export async function updateTradeTerms(input: {
     }
     request.updatedAt = now;
     appendSystemTradeMessage(snapshot, request, { senderUserId: input.actorUserId, senderRole: resolveActorRole(snapshot, input.actorUserId), message, createdAt: now });
-    notificationPublication = pushNotification(snapshot, { userId: seller ? request.buyerId : request.sellerId, category: "trade", title: creating ? "Trade proposal — your response needed" : "Trade proposal updated", message, relatedRequestId: request.id, relatedTradeId: request.tradeId, relatedHref: requestDetailsHref(request.id), whatsappEvent: "trade_update", forceInApp: true, deferRealtime: true });
+    const notice = tradeProposalNotice(request, request.termsProposal!);
+    notificationPublication = pushNotification(snapshot, {
+      userId: notice.recipientId, category: "trade", eventKey: notice.eventKey, actionLabel: "Open Trade Room",
+      title: creating ? "Trade proposal — your response needed" : "Trade proposal updated",
+      titleEn: notice.title.en, titleAr: notice.title.ar, message: notice.message.en,
+      messageEn: notice.message.en, messageAr: notice.message.ar,
+      relatedRequestId: request.id, relatedTradeId: request.tradeId, relatedHref: requestDetailsHref(request.id),
+      whatsappEvent: "trade_update", forceInApp: true, deferRealtime: true,
+    });
     await appendAuditLog(snapshot, { action: "admin_override", actorUserId: input.actorUserId, purchaseRequestId: request.id, details: message });
     committed = request;
     return snapshot;
@@ -11762,12 +11770,15 @@ export async function createPurchaseRequest(input: {
       ? `Submitted price offer for trade ${request.tradeId} at ₪${pricePerUsdt} per USDT (listing price ₪${priceBounds.listingPrice}).`
       : `Submitted trade ${request.tradeId}`,
   });
+  const requestAlert = tradeParticipantAlerts[isPriceOffer ? "New price offer" : "New trade request"];
   const sellerNotification = pushNotification(db, {
     userId: sellerId,
     category: "trade",
     forceInApp: true,
     deferRealtime: true,
     title: isPriceOffer ? "New price offer" : "New trade request",
+    titleEn: requestAlert.title.en,
+    titleAr: requestAlert.title.ar,
     message: isPriceOffer
       ? `${request.buyerName} offered ₪${pricePerUsdt} per USDT for ${request.usdtAmount} USDT.`
       : `${request.buyerName} submitted a ${primaryPaymentMethod} trade request.`,
@@ -13233,6 +13244,10 @@ export async function postTradeRoomMessage(input: {
       userId: canonicalRecipientUserId,
       category: "trade",
       title: "New Trade Room message",
+      titleEn: tradeParticipantAlerts["New Trade Room message"].title.en,
+      titleAr: tradeParticipantAlerts["New Trade Room message"].title.ar,
+      messageEn: tradeParticipantAlerts["New Trade Room message"].prompt.en,
+      messageAr: tradeParticipantAlerts["New Trade Room message"].prompt.ar,
       message: "You have a new message in your active Alpha Exchange trade.",
       relatedRequestId: canonicalRequest.id,
       relatedTradeId: canonicalRequest.tradeId,
@@ -15421,15 +15436,7 @@ async function updatePurchaseRequestStatusAttempt(
     next.status = "accepted";
     next.cardlessCodeAwaitingBuyerConfirmation = Boolean(preparedCredential);
     const isPriceOffer = next.priceMode === "buyer_offer";
-    if (acceptingCounter) {
-      pushNotification(db, {
-        userId: request.sellerId, category: "trade", forceInApp: true, title: "Counter-offer accepted",
-        message: "The buyer accepted your counter-offer. Open the Trade Room to continue.",
-        relatedRequestId: request.id, relatedTradeId: next.tradeId,
-        relatedListingId: request.listingId, relatedHref: requestDetailsHref(request.id),
-        whatsappEvent: "trade_update",
-      });
-    }
+    const counterNotice = acceptingCounter && next.termsProposal ? tradeProposalNotice(next, next.termsProposal) : null;
     if (isPriceOffer) {
       next.priceOfferAcceptedAt = now;
     }
@@ -15438,6 +15445,16 @@ async function updatePurchaseRequestStatusAttempt(
     }
     next.tradeId = next.tradeId ?? `trade-${randomUUID()}`;
     next.tradeCreatedAt = now;
+    if (counterNotice) {
+      pushNotification(db, {
+        userId: counterNotice.recipientId, category: "trade", forceInApp: true, eventKey: counterNotice.eventKey,
+        actionLabel: "Open Trade Room",
+        title: "Counter-offer accepted", titleEn: counterNotice.title.en, titleAr: counterNotice.title.ar,
+        message: counterNotice.message.en, messageEn: counterNotice.message.en, messageAr: counterNotice.message.ar,
+        relatedRequestId: request.id, relatedTradeId: next.tradeId,
+        relatedListingId: request.listingId, relatedHref: requestDetailsHref(request.id), whatsappEvent: "trade_update",
+      });
+    }
     listing.status = "matched";
     listing.activeTradeRequestId = request.id;
     listing.lockedAt = now;
@@ -15446,15 +15463,15 @@ async function updatePurchaseRequestStatusAttempt(
       type: isPriceOffer ? "price_offer_accepted" : "request_accepted",
       actorUserId: input.actorUserId,
       actorRole,
-      message: isPriceOffer
-        ? `Seller accepted the price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT`
-        : "Seller accepted request",
+      message: acceptingCounter ? "Buyer accepted the seller's counteroffer."
+        : isPriceOffer ? `Seller accepted the price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT` : "Seller accepted request",
       createdAt: now,
     });
     appendSystemTradeMessage(db, next, {
       senderUserId: input.actorUserId,
       senderRole: actorRole,
-      message: isFaceToFaceTrade
+      message: acceptingCounter ? "Buyer accepted the seller's counteroffer. Follow the next step in the Trade Room."
+        : isFaceToFaceTrade
         ? "Seller accepted the Face-to-Face trade. Buyer hands over the full cash total. Seller can confirm receipt without waiting for the buyer button, then sends the full USDT amount to the revealed wallet and completes the trade. No photo is required."
         : isAtmTrade
           ? "Seller accepted the Cardless ATM trade. Buyer should send the withdrawal code and confirm it with one button; no photo is required. After the seller collects and confirms the cash, the buyer wallet is revealed so the seller can confirm USDT sent and then complete the trade with a separate button."
@@ -15471,26 +15488,28 @@ async function updatePurchaseRequestStatusAttempt(
       purchaseRequestId: request.id,
       details: `Listing ${listing.id} matched with buyer ${request.buyerId}.`,
     });
-    pushNotification(db, {
-      userId: request.buyerId,
-      category: "trade",
-      forceInApp: true,
-      title: isPriceOffer ? "Price offer accepted" : "Trade request accepted",
-      message: isPriceOffer
-        ? `Seller accepted your price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT. You can now continue in the Trade Room.`
-        : isFaceToFaceTrade
-          ? "Your meeting is ready. After handing over the cash, confirm it in the Trade Room. No photo is required."
-          : isAtmTrade
-            ? "Your Cardless ATM trade is active. Send the withdrawal code, then confirm it in the Trade Room. No photo is required."
-          : "Seller accepted your trade request. You can now upload your payment receipt.",
-      relatedTradeId: next.tradeId,
-      relatedListingId: request.listingId,
-      relatedHref: requestDetailsHref(request.id),
-      whatsappEvent: "request_accepted",
-    });
+    if (!acceptingCounter) {
+      pushNotification(db, {
+        userId: request.buyerId,
+        category: "trade",
+        forceInApp: true,
+        title: isPriceOffer ? "Price offer accepted" : "Trade request accepted",
+        message: isPriceOffer
+          ? `Seller accepted your price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT. You can now continue in the Trade Room.`
+          : isFaceToFaceTrade
+            ? "Your meeting is ready. After handing over the cash, confirm it in the Trade Room. No photo is required."
+            : isAtmTrade
+              ? "Your Cardless ATM trade is active. Send the withdrawal code, then confirm it in the Trade Room. No photo is required."
+            : "Seller accepted your trade request. You can now upload your payment receipt.",
+        relatedTradeId: next.tradeId,
+        relatedListingId: request.listingId,
+        relatedHref: requestDetailsHref(request.id),
+        whatsappEvent: "request_accepted",
+      });
+    }
     pushAdminTradeActivityNotifications(db, {
-      title: isPriceOffer ? "Price Offer Accepted" : "Trade Request Accepted",
-      message: isPriceOffer
+      title: acceptingCounter ? "Counteroffer Accepted" : isPriceOffer ? "Price Offer Accepted" : "Trade Request Accepted",
+      message: acceptingCounter ? "The buyer accepted the seller's counteroffer. The trade is now active." : isPriceOffer
         ? `Seller accepted ${request.buyerName}'s offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT for ${request.usdtAmount} USDT. The trade is now active.`
         : `Seller accepted ${request.buyerName}'s ${request.usdtAmount} USDT request. The trade is now active.`,
       request: next,

@@ -1339,8 +1339,16 @@ describe("guided cash-trade completion", () => {
     expect(result.request.termsProposal?.status).toBe("accepted");
     expect((await updatePurchaseRequestStatus(accept)).statusChanged).toBe(false);
     expect(currentSnapshot().marketplaceListings[0].activeTradeRequestId).toBe(offer.id);
+    expect(currentSnapshot().notifications.some(entry => entry.userId === BUYER_ID && entry.whatsappEvent === "request_accepted")).toBe(false);
+    expect(result.request.timeline).toEqual(expect.arrayContaining([expect.objectContaining({
+      type: "price_offer_accepted", actorUserId: BUYER_ID, message: "Buyer accepted the seller's counteroffer.",
+    })]));
+    expect(currentSnapshot().notifications).toEqual(expect.arrayContaining([expect.objectContaining({
+      userId: SELLER_ID, titleEn: "Your counteroffer was accepted 🤝",
+      titleAr: "وافق المشتري على عرضك المقابل 🤝", eventKey: `trade-terms:${offer.id}:${offer.termsProposal!.id}:accepted:${SELLER_ID}`,
+    })]));
     expect(currentSnapshot().notifications.filter((entry) => entry.userId === BUYER_ID && entry.title === "Trade proposal — your response needed"))
-      .toEqual([expect.objectContaining({ whatsappEvent: "trade_update", relatedRequestId: offer.id })]);
+      .toEqual([expect.objectContaining({ centerCategory: "trades", actionLabel: "Open Trade Room", relatedRequestId: offer.id, whatsappEvent: "trade_update" })]);
     expect(currentSnapshot().notifications.filter((entry) => entry.userId === SELLER_ID && entry.title === "Counter-offer accepted"))
       .toEqual([expect.objectContaining({ whatsappEvent: "trade_update", relatedRequestId: offer.id })]);
   });

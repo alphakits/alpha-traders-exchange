@@ -1,5 +1,7 @@
 "use client";
 
+import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
+
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { dismissConfirmedBrowserNotifications } from "@/lib/browser-notification-dismissal";
@@ -347,6 +349,8 @@ export function marketReferenceLabel(reference: string | null | undefined, sourc
 }
 
 export function localizedTimelineMessage(event: TradeTimelineEntry, isAr: boolean) {
+  const counteroffer = buyerCounterofferTimelineLabel(event, isAr ? "ar" : "en");
+  if (counteroffer) return counteroffer;
   if (!isAr) return event.message;
   if (containsArabicText(event.message)) return event.message;
   const offeredPrice = event.message.match(/₪(\d+(?:\.\d{1,2})?)/)?.[1];

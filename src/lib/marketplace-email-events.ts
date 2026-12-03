@@ -1,4 +1,6 @@
+import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
 import { accountNameForViewer } from "@/lib/public-account-identity";
+import { tradeProposalNotice } from "@/lib/trade-proposal-notice";
 import {
   findUserById,
   getListingBroadcastEmailRecipients,
@@ -42,10 +44,7 @@ type TradeRoomConversationEmailEvent = Extract<
   "trade_room_message" | "trade_room_poke"
 >;
 
-// First chat email is delivered immediately. Additional messages for the same
-// recipient in the same Trade Room are suppressed by the PostgreSQL-backed
-// shared limiter for this short server-owned burst window.
-export const TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS = 2 * 60_000;
+export { TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS } from "./marketplace-email-outbox";
 
 function tradePath(requestId: string) {
   return `/trade-room/${encodeURIComponent(requestId)}`;
@@ -67,12 +66,16 @@ export function tradeEmailEventForStatus(status: PurchaseRequest["status"]) {
   return null;
 }
 
-async function deliver(input: Omit<MarketplaceEmailPayload, "recipientName"> & { recipient: EmailRecipient; idempotencyKey?: string }) {
+async function deliver(input: Omit<MarketplaceEmailPayload, "recipientName"> & {
+  recipient: EmailRecipient;
+  idempotencyKey?: string;
+  tradeProposal?: Pick<NonNullable<PurchaseRequest["termsProposal"]>, "id" | "status">;
+}) {
   const { recipient, idempotencyKey, ...payload } = input;
   const result = await sendMarketplaceEmail({
     ...payload,
     to: recipient.email,
-    ...(payload.completionReceipt ? { recipientId: recipient.id } : {}),
+    recipientId: recipient.id,
     recipientName: recipient.fullName,
     recipientLocale: normalizePreferredLocale(recipient.preferredLocale),
     idempotencyKey,
@@ -108,7 +111,7 @@ function tradeEmailContent(
     if (request.priceMode === "buyer_offer") {
       return {
         ...common,
-        title: { ar: "عرض سعر جديد", en: "New Price Offer" },
+        title: tradeParticipantAlerts["New price offer"].title,
         message: {
           ar: `قدّم ${request.buyerName} عرضًا لشراء ${request.usdtAmount} USDT بسعر ₪${request.pricePerUsdt} لكل USDT. وافق على العرض أو ارفضه في غرفة الصفقة.`,
           en: `${request.buyerName} offered ₪${request.pricePerUsdt} per USDT for ${request.usdtAmount} USDT. Accept or decline the offer in the Trade Room.`,
@@ -117,7 +120,7 @@ function tradeEmailContent(
     }
     return {
       ...common,
-      title: { ar: "طلب شراء جديد", en: "New Buy Request" },
+      title: tradeParticipantAlerts["New trade request"].title,
       message: {
         ar: `طلب ${request.buyerName} شراء ${request.usdtAmount} USDT. راجع الطلب في غرفة الصفقة.`,
         en: `${request.buyerName} requested ${request.usdtAmount} USDT. Review the request in your Trade Room.`,
@@ -296,9 +299,25 @@ function tradeEmailContent(
 }
 
 export async function prepareTradeEventEmails(input: {
-  event: LifecycleTradeEmailEvent;
+  event: LifecycleTradeEmailEvent | "trade_terms_updated";
   request: PurchaseRequest;
 }) {
+  if (input.event === "trade_terms_updated") {
+    const proposal = input.request.termsProposal;
+    if (!proposal) return async () => [];
+    const notice = tradeProposalNotice(input.request, proposal);
+    const recipient = await findUserById(notice.recipientId);
+    if (!recipient || recipient.disabled) return async () => [];
+    const payload = {
+      event: input.event, recipient, title: notice.title, message: notice.message,
+      actionPath: tradePath(input.request.id), actionLabel: { ar: "فتح غرفة الصفقة", en: "Open Trade Room" },
+      referenceLabel: input.request.tradeId ?? input.request.id,
+      tradeProposal: { id: proposal.id, status: proposal.status },
+      idempotencyKey: notice.eventKey,
+    };
+    return () => Promise.all([deliver(payload)]);
+  }
+  const event = input.event;
   // Trade lifecycle messages are transactional safety notices and are sent
   // independently of the optional marketplace-listing email preference.
   const [buyer, seller] = await Promise.all([
@@ -317,10 +336,23 @@ export async function prepareTradeEventEmails(input: {
     (user): user is NonNullable<typeof user> => Boolean(user && recipientIds.includes(user.id)),
   );
   return () => Promise.all(recipients.map((recipient) => deliver({
-    ...tradeEmailContent(input.event, { ...input.request, buyerName: accountNameForViewer(buyer ?? { id: input.request.buyerId }, recipient) }),
+    ...tradeEmailContent(event, { ...input.request, buyerName: accountNameForViewer(buyer ?? { id: input.request.buyerId }, recipient) }),
     recipient,
     idempotencyKey: `trade-lifecycle:${input.request.id}:${input.event}:${recipient.id}`,
   })));
+}
+
+/** Schedule only from a route's after() callback, once the trade mutation has committed. */
+export async function deliverCommittedTradeProposalEmail(request: PurchaseRequest) {
+  try {
+    const send = await prepareTradeEventEmails({ event: "trade_terms_updated", request });
+    await send();
+  } catch (error) {
+    logEvent("error", {
+      event: "trade_proposal_email_schedule", resourceId: request.id, outcome: "failed",
+      reason: "post_commit_schedule_failed", metadata: { errorType: error instanceof Error ? error.name : typeof error },
+    });
+  }
 }
 
 export async function prepareTradeRoomConversationEmail(input: {
@@ -344,11 +376,8 @@ export async function prepareTradeRoomConversationEmail(input: {
   const content = input.event === "trade_room_message"
     ? {
         event: input.event,
-        title: { ar: "رسالة جديدة في غرفة الصفقة", en: "New Trade Room message" },
-        message: {
-          ar: "لديك رسالة جديدة في صفقة نشطة على Alpha Exchange.",
-          en: "You have a new message in your active Alpha Exchange trade.",
-        },
+        title: tradeParticipantAlerts["New Trade Room message"].title,
+        message: tradeParticipantAlerts["New Trade Room message"].prompt,
       }
     : {
         event: input.event,

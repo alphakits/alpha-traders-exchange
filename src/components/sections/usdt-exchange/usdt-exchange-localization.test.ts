@@ -105,6 +105,17 @@ describe("USDT exchange localized mobile copy", () => {
     expect(marketTrendAriaLabel("USDT / ILS", false)).toBe("USDT / ILS price trend chart");
   });
 
+  it("localizes current and legacy buyer acceptance without attributing it to the seller", () => {
+    const event: TradeTimelineEntry = {
+      id: "accept-1", type: "price_offer_accepted", actorRole: "buyer", actorUserId: "buyer-1",
+      message: "Seller accepted the price offer of ₪3.10 per USDT", createdAt: "2026-12-03T00:00:00Z",
+    };
+    for (const message of [event.message, "Buyer accepted the seller's counteroffer."]) {
+      expect(localizedTimelineMessage({ ...event, message }, true)).toBe("وافق المشتري على العرض المقابل الذي قدّمه البائع.");
+      expect(localizedTimelineMessage({ ...event, message }, false)).toBe("Buyer accepted the seller's counteroffer.");
+    }
+  });
+
   it("provides Arabic copy for every inline trade timeline event", () => {
     const eventTypes: TradeTimelineEventType[] = [
       "request_submitted",

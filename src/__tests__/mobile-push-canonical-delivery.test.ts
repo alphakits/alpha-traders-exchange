@@ -23,6 +23,7 @@ describe("canonical push delivery under publication bursts", () => {
       create table alpha_exchange.notifications (id text primary key, user_id text, is_read boolean, payload jsonb,
         category text default 'trade', created_at timestamptz default now());
       create table alpha_exchange.users (id text primary key, payload jsonb);
+      create table alpha_exchange.purchase_requests (id text primary key, buyer_id text, seller_id text, payload jsonb);
       create table alpha_exchange.sessions (token_hash text primary key, user_id text, expires_at timestamptz, created_at timestamptz default now());`);
     const query = async (sql: string, args?: unknown[]) => {
       queries.push(sql);
@@ -52,7 +53,7 @@ describe("canonical push delivery under publication bursts", () => {
     receiptGate = undefined;
     receiptFailure = undefined;
     afterClaim = undefined;
-    await db.exec(`delete from alpha_exchange.mobile_push_deliveries; delete from alpha_exchange.mobile_push_subscriptions;
+    await db.exec(`delete from alpha_exchange.purchase_requests; delete from alpha_exchange.mobile_push_deliveries; delete from alpha_exchange.mobile_push_subscriptions;
       delete from alpha_exchange.sessions; delete from alpha_exchange.notifications; delete from alpha_exchange.users;
       insert into alpha_exchange.users values ('buyer','{}'), ('other','{}');`);
     notification.createdAt = new Date(Date.now() - 60_000).toISOString();
@@ -71,6 +72,22 @@ describe("canonical push delivery under publication bursts", () => {
     const { deliverMobilePushNotification } = await import("@/lib/mobile-push");
     await deliverMobilePushNotification(notification, { reconcileReceipts: false });
   }
+
+  it("rechecks the room read receipt between claim and Expo transport", async () => {
+    await subscribe("device");
+    const chat = { ...notification, reason: "trade_room_message", eventKey: "trade-message:one" };
+    const message = { id: "one", senderUserId: "seller", readByUserIds: ["seller"] };
+    await db.query("insert into alpha_exchange.purchase_requests values ('trade','buyer','seller',$1)", [JSON.stringify({ messages: [message] })]);
+    await db.query("update alpha_exchange.notifications set payload=$1 where id=$2", [JSON.stringify(chat), chat.id]);
+    afterClaim = async () => {
+      message.readByUserIds.push("buyer");
+      await db.query("update alpha_exchange.purchase_requests set payload=$1", [JSON.stringify({ messages: [message] })]);
+    };
+    await deliverMobilePushNotification(chat, { reconcileReceipts: false });
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await runMobilePushDeliverySweep()).processed).toBe(0);
+    expect((await db.query("select is_read from alpha_exchange.notifications where id=$1", [chat.id])).rows).toEqual([{ is_read: false }]);
+  });
 
   it("starts delivery on an existing schema without taking DDL locks", async () => {
     await publishFromColdProcess();

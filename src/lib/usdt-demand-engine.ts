@@ -52,34 +52,52 @@ function notice(db: AlphaExchangeDb, user: AlphaExchangeUser, d: UsdtDemand, off
 function notifySellers(db: AlphaExchangeDb, d: UsdtDemand) {
   for (const user of db.users) if (canRespond(db, user, d.requesterId)) notice(db, user, d);
 }
+const demandStatusCopy = {
+  cancelled: {
+    title: "USDT request cancelled",
+    message: "The buyer cancelled the USDT request you responded to. Your response is no longer available.",
+    titleAr: "تم إلغاء طلب USDT",
+    messageAr: "ألغى المشتري طلب USDT الذي رددت عليه. لم يعد ردك متاحاً.",
+  },
+  edited: {
+    title: "USDT request terms changed",
+    message: "The buyer changed the request terms. Review the updated request before submitting a new response.",
+    titleAr: "تغيّرت شروط طلب USDT",
+    messageAr: "غيّر المشتري شروط الطلب. راجع الشروط الجديدة قبل تقديم رد جديد.",
+  },
+  expired: {
+    title: "Your USDT request expired",
+    message: "Your USDT request expired. Open it to review the terms and publish it again if you still need USDT.",
+    titleAr: "انتهت صلاحية طلب USDT الخاص بك",
+    messageAr: "انتهت صلاحية طلب USDT الخاص بك. افتحه لمراجعة الشروط ونشره مجدداً إذا كنت لا تزال بحاجة إلى USDT.",
+  },
+  withdrawn: {
+    title: "Response to your USDT request withdrawn",
+    message: "A seller withdrew their response to your USDT request. Open the request to review other responses.",
+    titleAr: "تم سحب رد على طلب USDT الخاص بك",
+    messageAr: "سحب أحد البائعين رده على طلب USDT الخاص بك. افتح الطلب لمراجعة الردود الأخرى.",
+  },
+};
+
 /** Status changes go only to an existing counterparty, never the seller feed.
  * Keep these separate from demandEmail, whose templates require an open offer. */
 function statusNotice(db: AlphaExchangeDb, demand: UsdtDemand, actorId: string | null, recipientId: string,
-  event: "cancelled" | "withdrawn" | "expired", offerId?: string) {
+  event: keyof typeof demandStatusCopy, offerId?: string) {
   const recipient = db.users.find(user => user.id === recipientId);
   const actor = db.users.find(user => user.id === actorId);
   if (!recipient || recipient.disabled || recipientId === actorId
     || (actorId && recipient.blockedUserIds?.includes(actorId)) || actor?.blockedUserIds?.includes(recipientId)) return false;
   try { assertDemandActor(recipient); } catch { return false; }
-  if (event === "cancelled" && !canRespond(db, recipient, demand.requesterId)) return false;
+  if ((event === "cancelled" || event === "edited") && !canRespond(db, recipient, demand.requesterId)) return false;
   const kind = event === "withdrawn" ? `withdrawn-${offerId}` : event;
   const id = `demand-notice:${demand.id}:${demand.revision}:${kind}:${recipientId}`;
   if (db.notifications.some(notification => notification.id === id)) return false;
   const href = `/usdt-exchange/requests/${encodeURIComponent(demand.id)}${event === "withdrawn" && offerId ? `?offer=${encodeURIComponent(offerId)}` : ""}`;
-  const title = event === "cancelled" ? "USDT request cancelled" : event === "expired"
-    ? "Your USDT request expired" : "Response to your USDT request withdrawn";
-  const message = event === "cancelled"
-    ? "The buyer cancelled the USDT request you responded to. Your response is no longer available."
-    : event === "expired" ? "Your USDT request expired. Open it to review the terms and publish it again if you still need USDT."
-    : "A seller withdrew their response to your USDT request. Open the request to review other responses.";
+  const { title, message, titleAr, messageAr } = demandStatusCopy[event];
   const at = new Date().toISOString();
   db.notifications.push({
     id, userId: recipientId, category: "listing", title, titleEn: title, message, messageEn: message,
-    titleAr: event === "cancelled" ? "تم إلغاء طلب USDT" : event === "expired" ? "انتهت صلاحية طلب USDT الخاص بك" : "تم سحب رد على طلب USDT الخاص بك",
-    messageAr: event === "cancelled"
-      ? "ألغى المشتري طلب USDT الذي رددت عليه. لم يعد ردك متاحاً."
-      : event === "expired" ? "انتهت صلاحية طلب USDT الخاص بك. افتحه لمراجعة الشروط ونشره مجدداً إذا كنت لا تزال بحاجة إلى USDT."
-      : "سحب أحد البائعين رده على طلب USDT الخاص بك. افتح الطلب لمراجعة الردود الأخرى.",
+    titleAr, messageAr,
     reason: event === "withdrawn" ? "buy_request_offer_withdrawn" : `buy_request_${event}`,
     priority: event === "withdrawn" ? "high" : "normal",
     isRead: false, createdAt: at, relatedHref: href, actionHref: href, actionLabel: "View USDT request",
@@ -166,13 +184,11 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
   }
   const now = Date.now(); expire(db, now);
   if (input.action === "cancel" && demand.state === "cancelled") return demand;
-  const cancelledRecipients = input.action === "cancel" && demand.state === "open"
-    ? [...new Set(demand.offers.filter(offer => offer.state === "open" && offer.revision === demand.revision).map(offer => offer.sellerId))]
-    : [];
+  const wasOpen = demand.state === "open";
   // Older clients used renew for both editing and publishing again. A request
   // that is still open always follows edit rules, so retries/old clients cannot
   // extend its lifetime or consume an additional publication by editing it.
-  const editing = input.action !== "cancel" && demand.state === "open";
+  const editing = input.action !== "cancel" && wasOpen;
   if (input.action === "edit" && !editing) throw new DemandError("REQUEST_CHANGED", "This request has closed. Publish it again to receive new responses.");
   if (input.action !== "cancel") {
     if (!market) throw new DemandError("QUOTE_UNAVAILABLE", "A fresh USD/ILS reference is required. Please try again shortly.");
@@ -190,9 +206,14 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
   demand.revision += 1; demand.updatedAt = new Date(now).toISOString();
   const priorTrade = { purchaseRequestId: demand.purchaseRequestId, offerId: demand.acceptedOfferId };
   delete demand.purchaseRequestId; delete demand.acceptedOfferId;
-  for (const offer of demand.offers) if (offer.state === "open") offer.state = "superseded";
+  const affectedSellers = new Set<string>();
+  for (const offer of demand.offers) {
+    if (offer.state !== "open") continue;
+    if (wasOpen && offer.revision === input.revision) affectedSellers.add(offer.sellerId);
+    offer.state = "superseded";
+  }
   demand.history.push({ action: input.action === "cancel" ? "cancelled" : editing ? "edited" : "renewed", actorId: userId, at: demand.updatedAt, revision: demand.revision, ...priorTrade });
-  for (const recipientId of cancelledRecipients) statusNotice(db, demand, userId, recipientId, "cancelled");
+  for (const sellerId of affectedSellers) statusNotice(db, demand, userId, sellerId, editing ? "edited" : "cancelled");
   // Editing is unrestricted by publication quota, so it must not rebroadcast
   // a new-request notice to every seller. Existing cards refresh by revision.
   if (input.action === "renew" && !editing) notifySellers(db, demand);

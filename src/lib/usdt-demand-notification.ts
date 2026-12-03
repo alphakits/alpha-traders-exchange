@@ -1,7 +1,7 @@
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
 
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const noticeKey = new RegExp(`^demand-notice:(demand-${uuid}):[1-9]\\d*:(new|cancelled|expired|offer-${uuid}|withdrawn-offer-${uuid})$`);
+const noticeKey = new RegExp(`^demand-notice:(demand-${uuid}):[1-9]\\d*:(new|cancelled|edited|expired|offer-${uuid}|withdrawn-offer-${uuid})$`);
 
 /** Identify existing notices independently of optional email delivery metadata.
  * Only the generated recipient-bound ID and matching canonical path qualify. */

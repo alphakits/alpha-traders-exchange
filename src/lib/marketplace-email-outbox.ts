@@ -7,6 +7,8 @@ import { isProductionSecurityRuntime } from "@/lib/runtime-safety";
 import { logEvent } from "@/lib/structured-logging";
 import { previewPreparedEmailFailure } from "./email-preview-safety";
 
+export const TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS = 2 * 60_000;
+
 export type PreparedMarketplaceEmail = {
   event: string;
   recipientEmail: string;
@@ -169,9 +171,40 @@ async function finish(pool: Pool, job: Job, status: "sent" | "failed" | "suppres
 async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
   // Resolve current account state on every attempt. Never send a stored message
   // to an address that is no longer attached to the original account.
-  const receiptMembership = job.event === "trade_completed"
-    ? "and job.recipient_id in (trade.buyer_id, trade.seller_id)"
-    : "";
+  let recipientCondition = "";
+  if (job.event === "trade_completed" || job.event === "trade_room_poke") {
+    recipientCondition = "and job.recipient_id in (trade.buyer_id, trade.seller_id)";
+  } else if (job.event === "trade_room_message") {
+    // The routes reserve one email for the recipient's burst. Once the full
+    // window ends, check every incoming message it covers, even if the first
+    // one was read. A retry may find that the whole burst has since been read.
+    recipientCondition = `and job.recipient_id in (trade.buyer_id, trade.seller_id)
+      and exists (
+        with room_messages as (
+          select msg from jsonb_array_elements(
+            case when jsonb_typeof(trade.payload->'messages') = 'array'
+                 then trade.payload->'messages' else '[]'::jsonb end) as msg
+        )
+        select 1 from room_messages anchor, room_messages incoming
+        where job.idempotency_key = 'trade-room-message:' || (anchor.msg->>'id') || ':' || job.recipient_id
+          and anchor.msg->>'senderUserId' <> job.recipient_id
+          and incoming.msg->>'senderUserId' <> job.recipient_id
+          and not (coalesce(incoming.msg->'readByUserIds', '[]'::jsonb) ? job.recipient_id)
+          and (incoming.msg->>'id' = anchor.msg->>'id' or (
+            incoming.msg->>'createdAt' >= anchor.msg->>'createdAt'
+            and incoming.msg->>'createdAt' < to_char((job.created_at + interval '${TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS} milliseconds')
+              at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+      )`;
+  } else if (job.event === "trade_terms_updated") {
+    // Bind the frozen email to the currently effective proposal, its decision,
+    // and the counterparty who should act on it.
+    recipientCondition = `and account.payload->>'emailVerified' = 'true'
+      and job.idempotency_key = 'trade-terms:' || trade.id || ':' || (trade.payload->'termsProposal'->>'id')
+        || ':' || (trade.payload->'termsProposal'->>'status') || ':' || job.recipient_id
+      and job.recipient_id = case trade.payload->'termsProposal'->>'status'
+        when 'pending' then trade.buyer_id when 'withdrawn' then trade.buyer_id
+        when 'accepted' then trade.seller_id when 'declined' then trade.seller_id end`;
+  }
   const eligibility = await pool.query<{ eligible: boolean }>(
     `select exists (
        select 1 from alpha_exchange.marketplace_email_outbox job
@@ -179,10 +212,10 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
        where job.id = $1 and job.lease_token = $2 and job.status = 'processing'
          and lower(account.email) = lower(job.recipient_email)
          and coalesce(account.payload->>'disabled', 'false') <> 'true'
-         and (job.required_trade_statuses is null or exists (
+         and ((job.required_trade_statuses is null and job.event not in ('trade_room_message','trade_room_poke','trade_completed','trade_terms_updated')) or exists (
            select 1 from alpha_exchange.purchase_requests trade
            where trade.id = job.request_id and trade.status = any(job.required_trade_statuses)
-             ${receiptMembership}
+             ${recipientCondition}
          ))
      ) as eligible`, [job.id, job.lease_token],
   );
@@ -241,8 +274,10 @@ export async function enqueueMarketplaceEmail(email: PreparedMarketplaceEmail, s
     await ensureSchema(pool);
     const inserted = await pool.query<{ id: string; status: string }>(
       `insert into alpha_exchange.marketplace_email_outbox
-         (id, recipient_id, event, recipient_email, request_body, idempotency_key, request_id, required_trade_statuses)
-       select $1, id, $2, email, $3, $4, $6, $7::text[] from alpha_exchange.users
+         (id, recipient_id, event, recipient_email, request_body, idempotency_key, request_id, required_trade_statuses, available_at)
+       select $1, id, $2, email, $3, $4, $6, $7::text[],
+         case when $2 = 'trade_room_message' then now() + interval '${TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS} milliseconds' else now() end
+       from alpha_exchange.users
        where lower(email) = lower($5) and coalesce(payload->>'disabled', 'false') <> 'true'
          and ($8::text is null or id = $8)
        order by id limit 1 on conflict (idempotency_key) do nothing returning id, status`,

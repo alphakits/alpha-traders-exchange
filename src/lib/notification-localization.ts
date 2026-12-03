@@ -127,6 +127,8 @@ const ARABIC_ACTION_BY_ENGLISH: Record<string, string> = {
   "continue trade": "متابعة الصفقة",
   "accept or decline this request": "قبول الطلب أو رفضه",
   "accept or decline this price offer": "قبول عرض السعر أو رفضه",
+  "accept or decline the seller proposal": "قبول الشروط المقترحة أو رفضها",
+  "wait for buyer response to your proposal": "انتظار رد المشتري على الشروط المقترحة",
   "wait for seller response": "انتظار رد البائع",
   "wait for seller response to your price offer": "انتظار رد البائع على عرض سعرك",
   "wait for buyer to send the withdrawal code": "انتظار المشتري لإرسال رمز السحب",

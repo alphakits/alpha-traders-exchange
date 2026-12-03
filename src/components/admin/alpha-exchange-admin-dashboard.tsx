@@ -1,5 +1,7 @@
 "use client";
 
+import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
+
 import type { OwnerDashboardOverviewPurchaseRequest } from "@/lib/owner-dashboard-overview-read-model";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { formatMeasuredResponseTime, sellerRatingDisplay, sellerScoreDisplay } from "@alpha-traders/contracts";
@@ -505,6 +507,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     return liveActivityTypeLabel(entry.type);
   }, [isArabic, liveActivityTypeLabel]);
   const timelineEventLabel = useCallback((event: PurchaseRequest["timeline"][number]) => {
+    const counteroffer = buyerCounterofferTimelineLabel(event, isArabic ? "ar" : "en");
+    if (counteroffer) return counteroffer;
     if (!isArabic) return event.message;
     const labels: Record<PurchaseRequest["timeline"][number]["type"], string> = {
       request_submitted: "تم إرسال طلب الشراء", price_offer_submitted: "تم إرسال عرض السعر", request_accepted: "وافق البائع على الطلب", price_offer_accepted: "وافق البائع على عرض السعر", payment_sent: "أكد المشتري إرسال الدفعة",

@@ -143,7 +143,7 @@ describe("request rules", () => {
     expect(o.state).toBe("superseded");
     expect(d.history.at(-1)).toMatchObject({ action: "edited", revision: 2 });
     expect(readDemandWorkspace(db, "buyer", demandTestMarket()).publishing).toEqual(publishing);
-    expect(db.notifications).toEqual(notices);
+    expect(db.notifications).toEqual([...notices, expect.objectContaining({ userId: "seller", reason: "buy_request_edited" })]);
     expect(() => respondToDemand(db, "seller-two", d.id, { listingId: "listing-seller-two", revision: 1, price: "3.20", operationId: randomUUID() }, demandTestMarket())).toThrow(/no longer open/);
   });
   it("treats a legacy renew action on a live request as an edit, including when both slots are used", () => {
