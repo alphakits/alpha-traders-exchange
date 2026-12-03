@@ -52,7 +52,7 @@ describe("phone reverification", () => {
     expect((screen.getByRole("button", { name: "Verify" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Reload phone status" })).toBeNull();
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "alpha-auth-changed" }));
-    expect(screen.getByText("Phone verified for phone and WhatsApp services.")).toBeTruthy();
+    expect(screen.getByText("Your phone number is verified.")).toBeTruthy();
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/alpha-exchange/notification-preferences").every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
     accepted = true;
     fireEvent.change(screen.getByRole("textbox", { name: "Verification code" }), { target: { value: "001234" } });
@@ -78,7 +78,7 @@ describe("phone reverification", () => {
     fireEvent.click(screen.getByRole("button", { name: isAr ? "تحقق" : "Verify" }));
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByRole("button", { name: isAr ? "إعادة تحميل حالة الهاتف" : "Reload phone status" })).toBeNull();
-    expect(screen.getByText(isAr ? "رقم الهاتف موثّق لخدمات الهاتف وWhatsApp." : "Phone verified for phone and WhatsApp services.")).toBeTruthy();
+    expect(screen.getByText(isAr ? "تم التحقق من رقم هاتفك." : "Your phone number is verified.")).toBeTruthy();
   });
 
   it("keeps an arbitrary HTTP 400 outcome uncertain because the route may catch a storage error after a write", async () => {
