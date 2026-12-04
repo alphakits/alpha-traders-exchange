@@ -94,10 +94,15 @@ test.describe("Seller active trade stack", () => {
         await expect(panel).toBeHidden();
         await expect(chat).toHaveValue("");
         await chat.fill(`Unsent draft for trade ${index}`);
-        await trigger.click();
-        await expect(panel.locator(`[data-trade-id="${prefix}${index}"] [aria-current="page"]`)).toBeVisible();
-        await expect(panel.getByRole("link")).toHaveCount(2);
-        await page.keyboard.press("Escape");
+        const roomHeader = page.getByRole("banner");
+        await expect(header).toHaveCount(0);
+        await expect(roomHeader.getByRole("link", { name: locale === "ar" ? "العودة إلى السوق" : "Back to Exchange", exact: true })).toHaveAttribute("href", `/${locale}/usdt-exchange`);
+        await roomHeader.getByRole("button", { name: locale === "ar" ? "فتح القائمة" : "Open menu", exact: true }).click();
+        const myTrades = page.getByRole("dialog").getByRole("link", { name: locale === "ar" ? "صفقاتي" : "My Trades", exact: true });
+        await expect(myTrades).toHaveAttribute("href", `/${locale}/trades`);
+        await myTrades.click();
+        await expect(page).toHaveURL(new RegExp(`/${locale}/trades$`));
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
       }
       const db = await readFixture(page.request);
       db.purchaseRequests = db.purchaseRequests.map(trade => trade.id === `${prefix}1` ? { ...trade, status: "completed", updatedAt: new Date().toISOString() } : trade);

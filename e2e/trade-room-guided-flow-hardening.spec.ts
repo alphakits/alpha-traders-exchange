@@ -1559,7 +1559,7 @@ test("Trade Room Poke is recipient-only, cooldown-protected, reconnect-safe, and
 });
 
 for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"]) {
-  test(`stable trade room across the complete ${paymentMethod} flow`, async ({ browser, browserName }, testInfo) => {
+  test(`stable trade room across the complete ${paymentMethod} flow`, { tag: "@offline-trade" }, async ({ browser, browserName }, testInfo) => {
     test.setTimeout(180_000);
     const api = await pwRequest.newContext({ baseURL: E2E_BASE_URL });
     const buyerContext = await browser.newContext({ viewport: { width: 390, height: 844 } });

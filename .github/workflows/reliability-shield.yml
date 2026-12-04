@@ -646,6 +646,7 @@ jobs:
           })().catch((error) => { console.error(error); process.exitCode = 1; });
           NODE
       - name: Build the release source
+        id: build-release
         env:
           ALPHA_E2E_TEST_SUPPORT: "1"
           ALPHA_E2E_LOOPBACK_ONLY: "1"
@@ -665,6 +666,11 @@ jobs:
           retention-days: 14
       - name: Verify isolated Buy Requests flows without retries
         run: node ./node_modules/playwright/cli.js test --config=playwright.usdt-requests-offline.config.ts --reporter=list,json
+      - name: Verify guarded payment and adjustment lifecycles without retries
+        if: ${{ !cancelled() && steps.build-release.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/guarded-trades-results.json
+        run: node ./node_modules/playwright/cli.js test --config=playwright.guarded-trades.config.ts --reporter=list,json
       - name: Preserve Buy Requests results, accessibility reports and failure traces
         if: always()
         uses: actions/upload-artifact@v4

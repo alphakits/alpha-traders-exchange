@@ -45,22 +45,46 @@ async function mockPushUi(page: Page, config: Config, mode: "prompt" | "blocked"
   const browserPush = { available: true, publicKey: config.browserPush.publicKey
     ?? createECDH("prime256v1").generateKeys().toString("base64url") };
   let enabled = false;
-  await page.route("**/api/alpha-exchange/notification-engagement", async route => {
-    const method = route.request().method();
-    const response = method === "GET"
-      ? { ...config, browserPush, preferences: { ...config.preferences, email: true, browserPush: enabled } }
-      : route.request().postDataJSON()?.action === "snooze" ? { snoozed: true } : { show: false };
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(response) });
-  });
-  await page.route("**/api/alpha-exchange/browser-push", async route => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    registrationRequests.push(body);
+  const session = { expired: false, unauthorizedResponses: 0 };
+  // Once the real worker claims a WebKit page, its fetches can bypass Playwright
+  // routing. Mock only these provider endpoints at the browser fetch boundary.
+  await page.exposeFunction("__pushUiEndpoint", (path: string, method: string, body: Record<string, unknown> | null) => {
+    if (path === "/api/alpha-exchange/notification-engagement") {
+      if (method === "GET" && session.expired) {
+        session.unauthorizedResponses++;
+        return { status: 401, body: { error: "Unauthorized" } };
+      }
+      return { status: 200, body: method === "GET"
+        ? { ...config, browserPush, preferences: { ...config.preferences, email: true, browserPush: enabled } }
+        : body?.action === "snooze" ? { snoozed: true } : { show: false } };
+    }
+    expect(path).toBe("/api/alpha-exchange/browser-push");
+    expect(method).toBe("POST");
+    if (!body) throw new Error("Missing browser-push registration payload.");
     expect(body.expectedUserId).toBe(config.userId);
+    registrationRequests.push(body);
     if (body.action === "subscribe") enabled = true;
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ registered: true }) });
+    return { status: 200, body: { registered: true } };
   });
   await page.addInitScript(({ mode, publicKey }) => {
-    const testWindow = window as Window & { __pushUiCalls?: number; __pushUiPermissionCalls?: number };
+    const testWindow = window as Window & {
+      __pushUiCalls?: number;
+      __pushUiPermissionCalls?: number;
+      __pushUiEndpoint(path: string, method: string, body: unknown): Promise<{ status: number; body: unknown }>;
+    };
+    const fetchResource = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.origin !== location.origin) return fetchResource(input, init);
+      if (url.pathname === "/api/alpha-exchange/notification-push-test") throw new TypeError("Push delivery is isolated in this fixture.");
+      if (url.pathname !== "/api/alpha-exchange/notification-engagement" && url.pathname !== "/api/alpha-exchange/browser-push") return fetchResource(input, init);
+      const request = new Request(input, init);
+      request.signal.throwIfAborted();
+      const body = request.method === "GET" ? null : await request.json();
+      const response = await testWindow.__pushUiEndpoint(url.pathname, request.method, body);
+      request.signal.throwIfAborted();
+      return Response.json(response.body, { status: response.status });
+    };
     testWindow.__pushUiCalls = 0;
     testWindow.__pushUiPermissionCalls = 0;
     if (mode === "unsupported") {
@@ -111,7 +135,7 @@ async function mockPushUi(page: Page, config: Config, mode: "prompt" | "blocked"
       configurable: true, get: () => pushManager,
     });
   }, { mode, publicKey: browserPush.publicKey });
-  return registrationRequests;
+  return { registrationRequests, session };
 }
 
 async function openSetup(page: Page, locale: "en" | "ar") {
@@ -134,7 +158,7 @@ for (const scenario of [
     const pageErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     const config = await login(page, scenario.role);
-    const requests = await mockPushUi(page, config, "prompt");
+    const { registrationRequests: requests } = await mockPushUi(page, config, "prompt");
     const setup = await openSetup(page, scenario.locale);
     expect(await page.evaluate(() => (window as Window & { __pushUiCalls?: number }).__pushUiCalls)).toBe(0);
     expect(await page.evaluate(() => (window as Window & { __pushUiPermissionCalls?: number }).__pushUiPermissionCalls)).toBe(0);
@@ -161,7 +185,7 @@ test("UI only: blocked browser notifications show recovery instructions without 
   const pageErrors: string[] = [];
   page.on("pageerror", error => pageErrors.push(error.message));
   const config = await login(page, "BUYER");
-  const requests = await mockPushUi(page, config, "blocked");
+  const { registrationRequests: requests } = await mockPushUi(page, config, "blocked");
   const setup = await openSetup(page, "en");
   await setup.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(setup.getByRole("status")).toContainText("Open site settings beside the address bar");
@@ -177,7 +201,7 @@ test("UI only: unsupported browser explains device availability and fits a narro
   page.on("pageerror", error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 320, height: 900 });
   const config = await login(page, "SELLER");
-  const requests = await mockPushUi(page, config, "unsupported");
+  const { registrationRequests: requests } = await mockPushUi(page, config, "unsupported");
   const setup = await openSetup(page, "ar");
   await expect(setup).toContainText("غير متاح");
   await expect(setup.getByRole("button", { name: "تفعيل", exact: true })).toHaveCount(0);
@@ -209,7 +233,7 @@ test.describe("iPhone Home Screen push setup", () => {
 
   test("blocked permission explains iPhone settings and Check again recovers Enable", async ({ page }) => {
     const config = await login(page, "BUYER");
-    const registrations = await mockPushUi(page, config, "blocked");
+    const { registrationRequests: registrations } = await mockPushUi(page, config, "blocked");
     const setup = await openSetup(page, "en");
     await setup.getByRole("button", { name: "Settings", exact: true }).click();
     const instructions = setup.getByRole("status");
@@ -219,7 +243,7 @@ test.describe("iPhone Home Screen push setup", () => {
     await expect(instructions).not.toContainText(/address bar/i);
 
     // Model returning from iOS Settings after allowing notifications.
-    await page.evaluate(() => Object.defineProperty(Notification, "permission", { configurable: true, value: "granted" }));
+    await page.evaluate(() => { Object.defineProperty(Notification, "permission", { configurable: true, value: "granted" }); });
     await setup.getByRole("button", { name: "Check again", exact: true }).click();
     await expect(setup.getByRole("button", { name: "Enable", exact: true })).toBeVisible();
     await expect(setup.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
@@ -234,7 +258,7 @@ test.describe("iPhone Home Screen push setup", () => {
 
   test("expired session clears ready state and offers sign-in back to Arabic Alerts", async ({ page, baseURL }) => {
     const config = await login(page, "SELLER");
-    const registrations = await mockPushUi(page, config, "prompt");
+    const { registrationRequests: registrations, session } = await mockPushUi(page, config, "prompt");
     const setup = await openSetup(page, "ar");
     await setup.getByRole("button", { name: "تفعيل", exact: true }).click();
     await expect(setup).toBeHidden();
@@ -243,12 +267,9 @@ test.describe("iPhone Home Screen push setup", () => {
     await expect(sendTest).toBeVisible();
     const beforeExpiry = registrations.length;
 
-    await page.route("**/api/alpha-exchange/notification-engagement", route => route.request().method() === "GET"
-      ? route.fulfill({ status: 401, json: { error: "Unauthorized" } }) : route.fallback());
-    await Promise.all([
-      page.waitForResponse(response => response.url().endsWith("/api/alpha-exchange/notification-engagement") && response.status() === 401),
-      setup.getByRole("button", { name: "إعادة الفحص", exact: true }).click(),
-    ]);
+    session.expired = true;
+    await setup.getByRole("button", { name: "إعادة الفحص", exact: true }).click();
+    await expect.poll(() => session.unauthorizedResponses).toBeGreaterThan(0);
     await expect(sendTest).toHaveCount(0);
     await expect(setup.getByRole("heading", { name: "إشعاراتك مفعّلة" })).toHaveCount(0);
     const signIn = setup.getByRole("link", { name: /تسجيل الدخول/ });

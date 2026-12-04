@@ -44,6 +44,9 @@ async function blockExternalBrowserRequests(context: BrowserContext) {
   };
   for (const page of context.pages()) observePage(page);
   context.on("page", observePage);
+  // Playwright's HTTP interception does not cover live market WebSockets.
+  await context.routeWebSocket(url => !["127.0.0.1", "localhost"].includes(url.hostname),
+    socket => socket.close({ code: 1000, reason: "Offline fixture" }));
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
     return ["127.0.0.1", "localhost"].includes(url.hostname) ? route.continue() : route.abort("blockedbyclient");
@@ -781,6 +784,9 @@ for (const locale of ["en", "ar"] as const) {
     const buyer = await browser.newContext({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
     const seller = await browser.newContext({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
     await blockExternalBrowserRequests(buyer); await blockExternalBrowserRequests(seller);
+    // Load the bundled scanner in each new document before the app starts. A
+    // later page.addScriptTag can misattribute a concurrent WebKit CSP event.
+    await Promise.all([buyer.addInitScript({ path: axePath }), seller.addInitScript({ path: axePath })]);
     const buyerPage = await buyer.newPage(); const sellerPage = await seller.newPage();
     const ar = locale === "ar";
     const audit = async (page: import("@playwright/test").Page, stage: string) => {
@@ -796,7 +802,6 @@ for (const locale of ["en", "ar"] as const) {
       // partly passing beneath the sticky header after form navigation.
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-      await page.addScriptTag({ path: axePath });
       const result = await page.evaluate(async () => {
         const axe = (window as unknown as Window & { axe: typeof import("axe-core") }).axe;
         return axe.run(document.querySelector("main")!, {
