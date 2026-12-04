@@ -810,11 +810,12 @@ for (const locale of ["en", "ar"] as const) {
       await expect(draft).toHaveCSS("unicode-bidi", "plaintext");
       const messagePanel = page.getByTestId("trade-chat-messages");
       const initialPanelHeight = await messagePanel.evaluate(element => element.clientHeight);
-      for (const [message, direction] of [
-        ["بدي كل المبلغ 1,500 USDT", "rtl"],
-        ["Send 1,500 USDT تمام", "ltr"],
-        ["عندي 80 ILS\nPlease confirm 80 ILS", "rtl"],
-        [Array.from({ length: 32 }, () => "Earlier conversation line.").join("\n"), "ltr"],
+      const longMessage = Array.from({ length: 32 }, () => "Earlier conversation line.").join("\n");
+      for (const [message, displayedMessage, direction] of [
+        ["بدي كل المبلغ 1,500 USDT", "بدي كل المبلغ 1,500.00 USDT", "rtl"],
+        ["Send 1,500 USDT تمام", "Send 1,500.00 USDT تمام", "ltr"],
+        ["عندي 80 ILS\nPlease confirm 80 ILS. Memo ABC042A", "عندي 80.00 ILS\nPlease confirm 80.00 ILS. Memo ABC042A", "rtl"],
+        [longMessage, longMessage, "ltr"],
       ] as const) {
         await draft.fill(message);
         await expect(draft).toHaveValue(message);
@@ -827,13 +828,13 @@ for (const locale of ["en", "ar"] as const) {
         const payload = await sent.json() as { message: { id: string; message: string } };
         expect(payload.message.message).toBe(message);
         const body = page.locator(`[data-trade-message-id="${payload.message.id}"]`);
-        await expect(body).toContainText(message);
+        await expect(body).toHaveText(displayedMessage);
         await expect(body).toHaveCSS("direction", direction);
         await expect(body).toHaveCSS("unicode-bidi", "plaintext");
         await expect(draft).toHaveValue("");
       }
       expect(await messagePanel.evaluate(element => element.clientHeight)).toBe(initialPanelHeight);
-      await expectChatScrollIsolation(page, messagePanel, locale, page.locator("#chat summary").first());
+      await expectChatScrollIsolation(page, messagePanel, locale, page.locator("#chat").getByRole("heading", { name: locale === "ar" ? "الدردشة المباشرة" : "Live Chat", exact: true }));
 
       await draft.fill("1,500.25");
       await expect(draft).toHaveValue("1,500.25");
@@ -999,7 +1000,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(accepted.ok(), await accepted.text()).toBeTruthy();
   expect(acceptedConfirmations).toHaveLength(2);
   expect(acceptedConfirmations[1]).toMatch(/safe public place/i);
-  await expect(page.getByText(/Receive the Cash, Then Confirm|استلم النقد ثم أكد/i).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#action-required").getByRole("heading", { name: /^(Count the cash, then confirm|عد النقد، وبعدها أكد)$/ })).toBeVisible({ timeout: 20_000 });
 
   const beforeCashReceipt = await page.request.get(`/api/alpha-exchange/trade-room/${requestId}`);
   expect(beforeCashReceipt.ok()).toBeTruthy();
@@ -1029,7 +1030,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(cashConfirmed.ok(), await cashConfirmed.text()).toBeTruthy();
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "60");
   await expect(page.getByTestId("trade-progress-details").locator("summary")).toContainText("Cash Receipt Confirmed");
-  await expect(page.getByRole("heading", { name: "Waiting for Seller to Send USDT", exact: true })).toBeVisible();
+  await expect(page.locator("#action-required").getByRole("heading", { name: "Waiting for your USDT", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: localizedTradeActionMatcher("complete-cash-trade") })).toHaveCount(0);
 
   await login(page.request, sellerEmail, sellerPassword);
@@ -1063,6 +1064,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(afterConfirmRoom.request?.buyerReceivingWalletAddress).toBe(BUYER_WALLET);
 
   await expect(page.getByText(/How this trade works/i).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("actual-delivery").getByRole("textbox")).toHaveValue("320");
   await clickConfirmedTradeAction(page, page.getByRole("button", { name: localizedTradeActionMatcher("complete-cash-trade") }).first());
   await expect(page.getByRole("button", { name: "Return home", exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
@@ -1371,7 +1373,7 @@ test("Trade Room Poke is recipient-only, cooldown-protected, reconnect-safe, and
     expect(accepted.ok(), await accepted.text()).toBeTruthy();
     expect(acceptedConfirmations).toHaveLength(2);
     expect(acceptedConfirmations[1]).toMatch(/safe public place/i);
-    await expect(sellerPage.getByText(/Receive the Cash, Then Confirm/i).first()).toBeVisible({ timeout: 20_000 });
+    await expect(sellerPage.locator("#action-required").getByRole("heading", { name: "Count the cash, then confirm", exact: true })).toBeVisible({ timeout: 20_000 });
 
     await buyerPage.goto(`/en/trade-room/${requestId}`);
     const buyerChatForm = buyerPage.locator("#chat form");
@@ -1728,9 +1730,16 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
       await buyerPage.screenshot({ path: testInfo.outputPath("seller-only-buyer-mobile.png"), fullPage: true });
       await sellerPage.setViewportSize({ width: 1440, height: 900 });
       await expectParticipantManagementControls(sellerPage, "seller", true);
-      await expect(sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })).toBeVisible();
+      const amountSent = paymentMethod === "Cardless ATM Withdrawal" ? "297.029703" : "300";
+      await expect(sellerPage.getByLabel("How much USDT did you actually send?", { exact: true })).toHaveValue(amountSent);
+      await expect(sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })).toBeEnabled();
       await sellerPage.screenshot({ path: testInfo.outputPath("seller-only-seller-desktop.png"), fullPage: true });
-      await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true }));
+      const [completion] = await Promise.all([
+        sellerPage.waitForResponse(response => new URL(response.url()).pathname === `/api/alpha-exchange/purchase-requests/${requestId}` && response.request().method() === "PATCH"),
+        clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })),
+      ]);
+      expect(completion.ok(), await completion.text()).toBe(true);
+      expect(completion.request().postDataJSON()).toMatchObject({ action: "complete_trade", usdtSentConfirmed: true, actualSoldAmount: amountSent });
       await expect(buyerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
       await buyerPage.getByPlaceholder("Share your seller feedback...").fill("Completed smoothly in the browser rehearsal.");
       await buyerPage.getByRole("button", { name: "Submit Rating", exact: true }).click();

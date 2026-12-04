@@ -169,7 +169,8 @@ test("personal Wise USD accounts and Buy Request complete locally with private p
     const premature = await seller.patch(path, { data: { status: "usdt_release_pending" } });
     expect(premature.ok()).toBe(false);
     await ok(await seller.patch(path, { data: { status: "accepted", safetyAcknowledged: true } }));
-    await expect(page.getByRole("button", { name: "Reveal Bank Details", exact: true })).toBeVisible();
+    const showPaymentDetails = page.getByTestId("trade-primary-action").getByRole("button", { name: "Show payment details", exact: true });
+    await expect(showPaymentDetails).toBeVisible();
     phase = "reload accepted Trade Room";
     // The departing document can cancel its account-safety read in WebKit.
     // Preserve that exact native diagnostic only if the new main document
@@ -177,9 +178,9 @@ test("personal Wise USD accounts and Buy Request complete locally with private p
     await browserErrorAudit.navigate(page, () => page.reload(), unblockedAccountDestinationFeed(
       new URL(`/api/alpha-exchange/user-blocks/${OFFLINE_ACCOUNTS.seller.id}`, baseURL).href,
     ));
-    await expect(page.getByRole("button", { name: "Reveal Bank Details", exact: true })).toBeVisible();
+    await expect(showPaymentDetails).toBeVisible();
     phase = "reveal payment instructions";
-    await clickConfirmedTradeAction(page, page.getByRole("button", { name: "Reveal Bank Details", exact: true }));
+    await clickConfirmedTradeAction(page, showPaymentDetails);
     await expect(page.getByText("00002002002", { exact: true })).toBeVisible();
     await expect(page.getByText("00001001001", { exact: true })).toBeVisible();
     await expect(page.getByText("ACH routing number", { exact: false })).toBeVisible();

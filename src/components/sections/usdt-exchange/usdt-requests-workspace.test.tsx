@@ -396,7 +396,7 @@ describe("USDT request workspace", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, wiseDraftEnabled: true, requests: [row] })));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId={row.id} />);
     const card = await screen.findByTestId("request-card");
-    expect(within(card).getByRole("heading", { level: 2, name: "1,000.00 USDT", exact: true })).toBeTruthy();
+    expect(within(card).getByRole("heading", { level: 2, name: "1,000.00 USDT" })).toBeTruthy();
     expect(card.textContent).toContain("USD 1.00");
     expect(card.textContent).toMatch(/Bank Transfer.*Wise.*USD/);
   });

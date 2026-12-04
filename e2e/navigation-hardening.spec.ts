@@ -65,7 +65,7 @@ test.describe("Navigation hardening", () => {
             await login(page.request, email, password);
             await page.goto(`/${locale}/trades`);
             await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toBeVisible();
-            const action = page.getByRole("banner").getByRole("button", { name: /^➕/ });
+            const action = page.getByRole("banner").getByRole("button", { name: locale === "ar" ? "إنشاء عرض" : "Create Listing", exact: true });
             if (input === "keyboard") {
               await action.focus();
               await expect(action).toBeFocused();
