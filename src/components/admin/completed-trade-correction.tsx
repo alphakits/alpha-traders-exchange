@@ -45,6 +45,7 @@ const copy = {
   unavailable: ["Unable to load a verified preview. Try again.", "تعذّر تحميل معاينة مؤكدة. حاول مجددًا.", "לא ניתן להציג תצוגה מקדימה מאומתת. אפשר לנסות שוב."],
   access: ["Owner access is required. Check your sign-in.", "يجب تسجيل الدخول بحساب المالك.", "נדרשת הרשאת בעלים. יש לבדוק את ההתחברות."],
   invalid: ["Check the amount, fee rules, and reason.", "تحقق من الكمية وقواعد العمولة وسبب التصحيح.", "יש לבדוק את הכמות, כללי העמלה והסיבה."],
+  refreshAction: ["Refresh trade details", "تحديث تفاصيل الصفقة", "רענון פרטי העסקה"],
   refresh: ["Saved. Refresh to see the latest trade details.", "تم الحفظ. حدّث الصفحة لعرض أحدث تفاصيل الصفقة.", "נשמר. יש לרענן להצגת פרטי העסקה המעודכנים."],
   retryLater: ["Too many requests. Wait a moment and retry.", "طلبات كثيرة. انتظر قليلًا ثم أعد المحاولة.", "יותר מדי בקשות. יש להמתין מעט ולנסות שוב."],
   audit: ["View correction details", "عرض تفاصيل التصحيح", "הצגת פרטי התיקון"],
@@ -68,7 +69,7 @@ type Submission = {
   operationId: string; reason: string; usdtAmount?: string; buyerFee?: FeeRule; sellerFee?: FeeRule;
 };
 type Preview = { summary: CompletedTradeCorrectionSummary; previewHash: string; submission: Submission };
-type Props = { locale: TradeRoomLocale; request: Pick<PurchaseRequest, "id" | "usdtAmount">; onUpdated: () => void | Promise<void>; disabled?: boolean };
+type Props = { locale: TradeRoomLocale; request: Pick<PurchaseRequest, "id" | "usdtAmount" | "completedTradeCorrectionId" | "timeline">; onUpdated: () => void | Promise<void>; disabled?: boolean };
 const blankFee: FeeDraft = { mode: "keep", value: "" };
 function feeRule(draft: FeeDraft): FeeRule | null | undefined {
   if (draft.mode === "keep") return undefined;
@@ -156,7 +157,9 @@ export function CompletedTradeCorrection({ locale, request, onUpdated, disabled 
   const [reason, setReason] = useState("");
   const [review, setReview] = useState<Preview | null>(null);
   const [uncertain, setUncertain] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [savedOperationId, setSavedOperationId] = useState<string | null>(null);
+  const needsRefresh = savedOperationId !== null && request.completedTradeCorrectionId !== savedOperationId &&
+    !request.timeline?.some(event => event.type === "completed_trade_corrected" && event.id === `timeline-correction-${savedOperationId}`);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -164,8 +167,19 @@ export function CompletedTradeCorrection({ locale, request, onUpdated, disabled 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   function start() {
-    setOpen(true); setReview(null); setUncertain(false); setSaved(false); setError("");
+    setOpen(true); setReview(null); setUncertain(false); setSavedOperationId(null); setError("");
     setOriginal(request.usdtAmount); setQuantity(request.usdtAmount); setBuyer(blankFee); setSeller(blankFee); setReason("");
+  }
+  async function refreshDetails() {
+    try { await onUpdated(); } catch { /* The saved operation stays visible until a canonical read confirms it. */ }
+  }
+  async function retryReadback() {
+    if (inFlight.current) return;
+    inFlight.current = true; setBusy(true);
+    try { await refreshDetails(); } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(false);
+    }
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -204,8 +218,8 @@ export function CompletedTradeCorrection({ locale, request, onUpdated, disabled 
       if (!response?.ok || typeof response.previewHash !== "string" || !response.previewHash || !correctionSummary(response.preview, request.id)) throw new Error("Unconfirmed response");
       if (apply && response.previewHash !== review.previewHash) throw new Error("Unexpected correction confirmation");
       if (!apply) { setReview({ summary: response.preview, previewHash: response.previewHash, submission }); return; }
-      setUncertain(false); setSaved(true); setOpen(false); setReview(null);
-      try { await onUpdated(); } catch { if (mounted.current) setError(t("refresh")); }
+      setUncertain(false); setSavedOperationId(submission.operationId); setOpen(false); setReview(null);
+      await refreshDetails();
     } catch {
       if (!mounted.current) return;
       setUncertain(apply); setError(apply ? t("uncertain") : t("unavailable"));
@@ -216,7 +230,7 @@ export function CompletedTradeCorrection({ locale, request, onUpdated, disabled 
   }
 
   return <div className="mt-4 border-t border-amber-300/20 pt-4">
-    {!open ? <Button type="button" className="min-h-11 whitespace-normal" disabled={disabled || busy} variant="exchange-secondary" onClick={start}>{t("open")}</Button> :
+    {!open ? <Button type="button" className="min-h-11 whitespace-normal" disabled={disabled || busy || needsRefresh} variant="exchange-secondary" onClick={start}>{t("open")}</Button> :
       <form className="space-y-3 rounded-xl border border-white/15 bg-black/35 p-3" onSubmit={event => void submit(event)}>
         <h3 className="font-semibold text-white">{t("open")}</h3>
         {review ? <>
@@ -237,6 +251,10 @@ export function CompletedTradeCorrection({ locale, request, onUpdated, disabled 
         </div>
       </form>}
     {error && <p role="alert" dir="auto" className="mt-2 text-sm text-amber-200">{error}</p>}
-    {saved && <p role="status" className="mt-2 text-sm text-emerald-300">{t("success")}</p>}
+    {needsRefresh && !busy && <div className="mt-2">
+      <p role="alert" className="text-sm text-amber-200">{t("refresh")}</p>
+      <Button type="button" variant="secondary" onClick={() => void retryReadback()}>{t("refreshAction")}</Button>
+    </div>}
+    {savedOperationId && <p role="status" className="mt-2 text-sm text-emerald-300">{t("success")}</p>}
   </div>;
 }

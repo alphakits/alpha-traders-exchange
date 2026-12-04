@@ -32,11 +32,12 @@ describe("owner trade actions", () => {
     expect(disabled("Unlock Review")).toBe(true);
   });
 
-  it("requires an in-page reason, blocks duplicate clicks and refreshes after completion", async () => {
+  it.each([false, true])("confirms completion once even when the parent refresh fails (refresh failure: %s)", async refreshFailure => {
     let resolve!: (value: Response) => void;
     const fetchMock = vi.fn().mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; })).mockImplementation(async () => snapshot());
     vi.stubGlobal("fetch", fetchMock);
     const updated = vi.fn();
+    if (refreshFailure) updated.mockRejectedValue(new Error("Overview unavailable"));
     render(<TradeOwnerActions locale="en" isOwner request={trade()} onUpdated={updated} />);
     fireEvent.click(screen.getByRole("button", { name: "Mark as completed" }));
     expect(disabled("Confirm action")).toBe(true);
@@ -48,6 +49,8 @@ describe("owner trade actions", () => {
     resolve(Response.json({ success: true }));
     await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("status").textContent).toContain("Action saved");
+    if (refreshFailure) expect((await screen.findByRole("alert")).textContent).toContain("Action saved. The surrounding page will refresh");
+    expect(fetchMock.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
   });
 
   it("recovers an interrupted closure automatically using the exact canonical trade", async () => {

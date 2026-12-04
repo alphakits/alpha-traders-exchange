@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompletedTradeCorrection, OwnerCorrectionAuditDetail } from "./completed-trade-correction";
 
-const request = { id: "request-337", usdtAmount: "10000" };
+const request = { id: "request-337", usdtAmount: "10000", timeline: [] };
 const before = {
   usdtAmount: "10000", fiatAmount: "35249.00", buyerFeeUsdt: "100", sellerFeeUsdt: "100", commissionUsdt: "200",
   listingAvailableUsdt: "15000", listingStatus: "active", sellerLifetimeVolumeUsdt: "52881.34828", sellerRank: "gold",
@@ -19,9 +19,10 @@ const onUpdated = vi.fn();
 const post = (index: number) => JSON.parse(fetcher.mock.calls[index][1].body);
 const response = (body: unknown, status = 200) => Response.json(body, { status });
 function start() {
-  render(<CompletedTradeCorrection request={request} locale="en" onUpdated={onUpdated} />);
+  const view = render(<CompletedTradeCorrection request={request} locale="en" onUpdated={onUpdated} />);
   fireEvent.click(screen.getByRole("button", { name: "Correct completed trade" }));
   fireEvent.change(screen.getByLabelText("Reason for the audit log"), { target: { value: "Confirmed partial sale" } });
+  return view;
 }
 async function previewAmount() {
   fetcher.mockResolvedValueOnce(response(success));
@@ -78,14 +79,28 @@ describe("owner correction controls", () => {
     expect(post(2)).toEqual(post(1));
   });
 
-  it("can preview a fee-only correction without overwriting the quantity or the other fee rule", async () => {
-    start();
+  it("reconciles a fee-only correction by operation even when another correction follows it", async () => {
+    const { rerender } = start();
     fireEvent.change(screen.getByRole("combobox", { name: "Seller fee" }), { target: { value: "fixed" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Seller fee (USDT)" }), { target: { value: "0" } });
-    fetcher.mockResolvedValueOnce(response(success));
+    const feeOnly = { ...success, preview: { ...preview, after: { ...before, sellerFeeUsdt: "0", commissionUsdt: "100" } } };
+    fetcher.mockResolvedValueOnce(response(feeOnly));
     fireEvent.click(screen.getByRole("button", { name: "Preview correction" }));
-    await screen.findByRole("button", { name: "Confirm correction" });
+    const confirm = await screen.findByRole("button", { name: "Confirm correction" });
     expect(post(0)).toEqual({ mode: "preview", operationId: expect.any(String), sellerFee: { mode: "fixed", value: "0" }, reason: "Confirmed partial sale" });
+    fetcher.mockResolvedValueOnce(response(feeOnly));
+    fireEvent.click(confirm);
+    await screen.findByRole("button", { name: "Refresh trade details" });
+    rerender(<CompletedTradeCorrection request={{ ...request, completedTradeCorrectionId: "older" }} locale="en" onUpdated={onUpdated} />);
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Correct completed trade" });
+    expect(open.disabled).toBe(true);
+    rerender(<CompletedTradeCorrection request={{ ...request, completedTradeCorrectionId: "newer", timeline: [{
+      type: "completed_trade_corrected", id: `timeline-correction-${post(0).operationId}`, actorUserId: "owner",
+      actorRole: "owner", createdAt: "2026-12-04T10:00:00Z", message: "Recorded",
+    }] }} locale="en" onUpdated={onUpdated} />);
+    expect(open.disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Refresh trade details" })).toBe(null);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("never confirms an unrelated trade and only renders the matching owner audit details", async () => {
