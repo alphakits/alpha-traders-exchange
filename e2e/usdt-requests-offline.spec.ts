@@ -285,7 +285,7 @@ function tradeRoomNavigationFeeds(baseURL: string, side: "buyer" | "seller",
         return value?.error === undefined && request?.id === expected.id && request.buyerId === expected.buyerId
           && request.sellerId === expected.sellerId && request.status === expected.status && request.usdtAmount === expected.usdtAmount
           && request.fiatAmount === expected.fiatAmount && request.pricePerUsdt === expected.pricePerUsdt
-          && value.poke?.counterpartRole === (side === "seller" ? "buyer" : "seller");
+          && value?.poke?.counterpartRole === (side === "seller" ? "buyer" : "seller");
       },
     },
     notificationEngagementDestinationFeed(baseURL, side === "seller" ? expected.sellerId : expected.buyerId),
