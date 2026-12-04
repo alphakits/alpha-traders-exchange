@@ -184,7 +184,8 @@ test.describe("Seller active trade stack", () => {
         const db = await readFixture(page.request);
         db.purchaseRequests = db.purchaseRequests.map(trade => trade.id === `${prefix}3` ? { ...trade, usdtAmount: "999", updatedAt: new Date().toISOString() } : trade);
         await writeFixture(page.request, db);
-        await expect(panel.locator(`[data-trade-id="${prefix}3"]`)).toContainText("999 USDT", { timeout: 25_000 });
+        const updatedCard = panel.locator(`[data-trade-id="${prefix}3"]`);
+        await expect(updatedCard.getByText("999.00 USDT · 730.00 ILS", { exact: true })).toBeVisible({ timeout: 25_000 });
         expect(Math.abs((await scrollTop()) - beforeRefresh)).toBeLessThanOrEqual(1);
         expect((await header.boundingBox())!.height).toBe(headerHeight);
         expect(await panel.locator("li").evaluateAll(cards => cards.map(card => card.getAttribute("data-trade-id")))).toEqual([1, 2, 3].map(index => `${prefix}${index}`));

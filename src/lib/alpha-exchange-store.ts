@@ -240,7 +240,7 @@ import {
 } from "@/lib/action-destinations";
 import { isNewListingBroadcastNotification, listingNotificationViewDestination, NEW_LISTING_NOTIFICATION_REASON } from "@/lib/listing-notification";
 import { demandNotificationDestination } from "@/lib/usdt-demand-notification";
-import { COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON, commissionPaymentDestination } from "@/lib/commission-payment-destination";
+import { COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON, commissionPaymentDestination, getCommissionPaymentNotificationDestination } from "@/lib/commission-payment-destination";
 import { normalizePreferredLocale } from "@/lib/preferred-locale";
 import { getPriceOfferBounds, normalizeListingPrice, validatePriceOffer } from "@/lib/price-offer";
 import { calculateTradePaymentTotal, calculateBuyerCommissionAmount, calculateSellerCommissionAmount, calculateSellerTotalAlphaDue, calculateLegacySellerCommissionAmount, calculateLegacySellerTotalAlphaDue, COMMISSION_CALCULATION_VERSION, formatCommissionAmount, sumCommissionAmounts, MARKETPLACE_FEE_CUTOVER_VERSION, canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan, subtractTradeAmounts } from "@/lib/trade-amount";
@@ -826,9 +826,14 @@ function enrichNotification(db: AlphaExchangeDb, notification: AlphaExchangeNoti
   const explicitCommissionPaymentHref = notification.reason === COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON
     ? publicHref(notification.actionHref) ?? publicHref(notification.relatedHref)
     : undefined;
-  const commissionPaymentHref = isCommissionPaymentDue && matchingSellerCommission
+  // Multiple invoices may belong to a corrected trade. Legacy notices without an
+  // invoice link can still resolve their original trade's outstanding obligation.
+  const addressedInvoice = getCommissionPaymentNotificationDestination({
+    reason: notification.reason, actionHref: publicHref(notification.actionHref), relatedHref: publicHref(notification.relatedHref),
+  });
+  const commissionPaymentHref = addressedInvoice ?? (isCommissionPaymentDue && matchingSellerCommission
     ? commissionPaymentDestination(matchingSellerCommission.id)
-    : explicitCommissionPaymentHref;
+    : explicitCommissionPaymentHref);
   const sellerContext = resolveNotificationSellerContext(db, notification);
   const sellerProfileHref = notification.category === "trust" ? sellerContext?.profileHref : undefined;
   let relatedHref = demandHref ?? commissionPaymentHref
@@ -5762,6 +5767,7 @@ async function unlockListingAfterCancelledTrade(db: AlphaExchangeDb, listing: Ma
 
 async function markCommissionOverdue(db: AlphaExchangeDb, record: CommissionRecord, actorUserId: string) {
   const now = nowIso();
+  const paymentHref = commissionPaymentDestination(record.id);
   const verificationPending = normalizeCommissionVerificationStatus(record) === "pending_verification";
   record.paymentStatus = "overdue";
   record.overdueNotifiedAt = record.overdueNotifiedAt ?? now;
@@ -5786,14 +5792,16 @@ async function markCommissionOverdue(db: AlphaExchangeDb, record: CommissionReco
     relatedRequestId: record.purchaseRequestId,
     relatedTradeId: record.tradeId ?? record.purchaseRequestId,
     relatedListingId: record.listingId,
-    relatedHref: commissionPaymentDestination(record.id),
-    actionHref: commissionPaymentDestination(record.id),
+    relatedHref: paymentHref,
+    actionHref: paymentHref,
+    dedupeKey: paymentHref,
     actionLabel: verificationPending ? "View Payment Status" : "Pay Commission",
     reason: COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON,
     forceInApp: true,
   });
   const owner = getOwnerUser(db);
   if (owner) {
+    const reviewHref = adminCommissionDestination(record.id);
     pushNotification(db, {
       userId: owner.id,
       category: "trade",
@@ -5804,8 +5812,9 @@ async function markCommissionOverdue(db: AlphaExchangeDb, record: CommissionReco
       relatedRequestId: record.purchaseRequestId,
       relatedTradeId: record.tradeId ?? record.purchaseRequestId,
       relatedListingId: record.listingId,
-      relatedHref: adminCommissionDestination(record.id),
-      actionHref: adminCommissionDestination(record.id),
+      relatedHref: reviewHref,
+      actionHref: reviewHref,
+      dedupeKey: reviewHref,
       actionLabel: "Review Commission",
       forceInApp: true,
     });
@@ -5813,7 +5822,7 @@ async function markCommissionOverdue(db: AlphaExchangeDb, record: CommissionReco
 }
 
 function needsCommissionOverdueNotification(record: CommissionRecord, nowMs: number) {
-  if (record.paymentStatus === "paid" || !record.dueAt || record.overdueNotifiedAt) return false;
+  if (commissionIsResolved(record) || !record.dueAt || record.overdueNotifiedAt) return false;
   const dueMs = new Date(record.dueAt).getTime();
   return Boolean(dueMs) && !Number.isNaN(dueMs) && dueMs <= nowMs;
 }

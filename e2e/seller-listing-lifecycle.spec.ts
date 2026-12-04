@@ -1263,8 +1263,9 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
 
   await seller.page.goto("/en/usdt-exchange");
   await seller.page.reload();
-  await expect(seller.page.getByRole("button", { name: "Renew" }).first()).toBeVisible({ timeout: 10_000 });
-  await seller.page.getByRole("button", { name: "Renew" }).first().click();
+  const renew = seller.page.locator(`[id="seller-listing-${created.listing.id}"]`).getByRole("button", { name: "Renew", exact: true });
+  await expect(renew).toBeVisible({ timeout: 10_000 });
+  await renew.click();
   await expect(seller.page.locator("#listing-publish-result")).toContainText(/Listing renewed.*refreshed expiry/, { timeout: 10_000 });
   await expect(seller.page.locator("#listing-publish-result")).toBeVisible();
 

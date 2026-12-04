@@ -369,6 +369,22 @@ describe("commission wallet payment routing", () => {
     }));
   });
 
+  it("keeps each overdue invoice actionable when a corrected trade has two commissions", async () => {
+    const db = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    addCommissionRequest(db, "request-1", "listing-1");
+    addCommission(db, "supplemental-fee", "request-1", "listing-1");
+    for (const record of db.commissionRecords) record.dueAt = new Date(Date.now() - 60_000).toISOString();
+    const readReminders = async () => (await getNotificationsForUser({ userId: SELLER_ID, includeActivity: false })).notifications
+      .filter(item => item.reason === "commission_payment_due")
+      .map(item => ({ id: item.id, href: item.actionHref })).sort((a, b) => a.id.localeCompare(b.id));
+
+    await getSellerCommissionStatus(SELLER_ID);
+    const first = await readReminders();
+    expect(first.map(item => item.href).sort()).toEqual([COMMISSION_ID, "supplemental-fee"].map(commissionPaymentDestination).sort());
+    await getSellerCommissionStatus(SELLER_ID);
+    expect(await readReminders()).toEqual(first);
+  });
+
   it("preserves a submitted payment marker even while its TxID is unavailable", async () => {
     Object.assign(currentCommission(), { paymentSubmittedAt: new Date().toISOString(), paymentVerificationStatus: "pending_verification" });
     const status = await getSellerCommissionStatus(SELLER_ID);

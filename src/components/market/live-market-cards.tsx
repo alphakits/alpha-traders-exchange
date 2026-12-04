@@ -65,7 +65,7 @@ function ReferenceMarketCard({ snapshot, locale }: { snapshot: MarketSnapshot | 
       <p className="text-xs font-medium tracking-wide text-[#F4D87A]"><bdi dir="ltr">{currencyText("USD / ILS")}</bdi></p>
       <span className="rounded-md bg-white/5 px-2 py-1 text-xs text-[#BFC6CF]">5m</span>
     </div>
-    <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-emerald-300"><bdi dir="ltr">{currencyText(price ? `₪${price.toFixed(5)}` : "—")}</bdi></p>
+    <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-emerald-300"><bdi dir="ltr">{currencyText(price ? `₪${price.toFixed(5)}` : "—", { preserveMoneyPrecision: true })}</bdi></p>
     <div className="mt-3 min-h-[112px]">
       {candles.length ? <CandlestickChart candles={candles} label="USD / ILS" locale={locale} reference /> : <div className="flex aspect-[356/148] items-center justify-center text-xs text-[#9CA3AF]">{currencyText(isAr ? "بانتظار سعر مرجعي محدّث" : "Waiting for a fresh reference")}</div>}
     </div>
