@@ -10,7 +10,7 @@ import type {
   MobileTradeMessage,
   MobileTradeSummary,
 } from "@alpha-traders/contracts";
-import { canonicalizeNonNegativeTradeAmount, getTradeAmountAdjustmentCount, isNegotiatingQuantityFixed, isTradeChatOpen, localizeCardlessWithdrawalMessage, tradeChatStatus } from "@alpha-traders/contracts";
+import { canonicalizeNonNegativeTradeAmount, getTradeAmountAdjustmentCount, MAX_TRADE_AMOUNT_ADJUSTMENTS, isNegotiatingQuantityFixed, isTradeChatOpen, localizeCardlessWithdrawalMessage, tradeChatStatus } from "@alpha-traders/contracts";
 import { tradeChatPublicId, tradeChatSender, type TradeChatContext } from "@/lib/trade-chat-presentation";
 import type { TradeRoomData } from "@/lib/alpha-exchange-store";
 import { DIRECT_CONTACT_CONTENT_ERROR } from "@/lib/privacy-redaction";
@@ -138,6 +138,9 @@ export function toMobileTradeActions(
     // never grant buyers the seller's settlement action.
     canConfirmReceived: false,
     canCompleteTrade: isSeller && canProgress && isSellerTradeCompletionAvailable(request.paymentMethod, request.status),
+    canReportPartialCashDelivery: isSeller && !context.hasOpenDispute && canProgress && !request.usdtDemandId && !request.usdtDemandOfferId
+      && isFaceToFacePaymentMethod(request.paymentMethod) && isSellerTradeCompletionAvailable(request.paymentMethod, request.status)
+      && getTradeAmountAdjustmentCount(request) < MAX_TRADE_AMOUNT_ADJUSTMENTS,
     canCompleteFaceToFace: isSeller && canProgress
       && isCashTradeCompletionAvailable(request.paymentMethod, request.status),
     canOpenDispute: isBuyer && context.canOpenDispute && !context.hasOpenDispute,

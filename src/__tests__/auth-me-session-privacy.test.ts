@@ -22,7 +22,8 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
-vi.mock("@/lib/phone-verification", () => ({
+vi.mock("@/lib/phone-verification", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/phone-verification")>(),
   isMarketplacePhoneVerificationDisabled: mocks.isMarketplacePhoneVerificationDisabled,
   isMarketplacePhoneVerificationRequired: mocks.isMarketplacePhoneVerificationRequired,
 }));
@@ -123,6 +124,7 @@ describe("GET /api/auth/me session privacy", () => {
       sellerStatus: "buyer",
       emailVerified: true,
       isPhotoVerified: true,
+      whatsappPhoneVerified: false,
     });
     for (const key of [
       "passwordHash", "emailVerificationTokenHash", "verifiedPhone", "phoneVerifiedAt", "phoneOtpHash", "phoneOtpSalt", "phoneOtpPhone", "sellerBankAccounts", "notificationPreferences",

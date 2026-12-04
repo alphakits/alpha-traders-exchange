@@ -1,5 +1,5 @@
 import { receiptNotice, tradeReceiptDisplayRows } from "@alpha-traders/contracts";
-import { sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, tradeChatTextDirection, isTradeChatOpen, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
+import { hasOwnerCorrectedReceipt, sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, tradeChatTextDirection, isTradeChatOpen, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 import { BrandedText as Text } from "../components/branded-text";
 import { AttentionSiren } from "../components/attention-siren";
 import { TradeTermsPanel } from "../components/trade-terms-panel";
@@ -50,6 +50,7 @@ import {
   uploadMobileTradeEvidence,
 } from "../api/mobile-api";
 import { useAuth } from "../auth/auth-context";
+import { ActualDeliveryFields } from "../components/actual-delivery-fields";
 import { GoldButton } from "../components/gold-button";
 import { useLocale } from "../i18n/locale-context";
 import {
@@ -449,7 +450,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     ]);
   }
 
-  async function updateTerms(action: string, value: string, safetyAcknowledged: boolean, cardlessCashAmount?: string) {
+  async function updateTerms(action: string, value: string, safetyAcknowledged: boolean, cardlessCashAmount?: string, actualCash?: string) {
     if (busyAction || !query.data?.trade) return;
     const current = query.data.trade;
     const operationScope = activeTradeScopeRef.current;
@@ -457,6 +458,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     try {
       const response = await requestWithSession((tokens, requestLocale) => updateMobileTradeTerms(tokens, requestLocale, requestId, { action, value, proposalId: current.termsProposal?.id, expectedUpdatedAt: current.updatedAt, safetyAcknowledged,
         ...(action === "counter_offer" && cardlessCashAmount ? { cardlessCashAmount } : {}),
+        ...(actualCash !== undefined ? { actualCash } : {}),
       }));
       if (activeTradeScopeRef.current === operationScope) applyTradeMutation(response);
     } catch (caught) {
@@ -464,7 +466,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     } finally { if (activeTradeScopeRef.current === operationScope) setBusyAction(null); }
   }
 
-  async function completeCashTrade() {
+  async function completeCashTrade(actualSoldAmount: string) {
     if (busyAction) return;
     const operationScope = activeTradeScopeRef.current;
     setError(null);
@@ -472,7 +474,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     setBusyAction("complete-cash-trade");
     try {
       const response = await requestWithSession((tokens, requestLocale) =>
-        completeMobileTrade(tokens, requestLocale, requestId));
+        completeMobileTrade(tokens, requestLocale, requestId, actualSoldAmount));
       if (activeTradeScopeRef.current !== operationScope) return;
       setNotice(t("tradeFinished"));
       applyTradeMutation(response);
@@ -485,7 +487,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     }
   }
 
-  function confirmCashTradeCompletion() {
+  function confirmCashTradeCompletion(actualSoldAmount: string) {
     if (busyAction) return;
     const message = query.data?.trade.feePolicyVersion === "buyer_seller_1pct_v1"
       ? `${locale === "ar" ? "أؤكد استلام الدفع وإرسال كامل USDT للمشتري. الإكمال نهائي." : "I confirm payment was received and the full USDT amount was sent to the buyer. Completion is final."} ${sellerFeeResponsibilityNotice(locale)}`
@@ -494,7 +496,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
       : "Confirm payment received and all USDT sent to the correct buyer wallet. Completion records the commission and cannot be undone.";
     Alert.alert(t("sentUsdtComplete"), message, [
       { text: t("cancel"), style: "cancel" },
-      { text: t("confirm"), onPress: () => void completeCashTrade() },
+      { text: t("confirm"), onPress: () => void completeCashTrade(actualSoldAmount) },
     ]);
   }
 
@@ -834,7 +836,7 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
           <Text style={[styles.timelineDate, isRTL && styles.rtlText]}>{receiptNotice(trade.completionReceipt, locale)}</Text>
         </View> : null}
         <View style={styles.summaryCard}>
-          {trade.feePolicyVersion === "buyer_seller_1pct_v1" ? <Text style={[styles.commissionNotice, isRTL && styles.rtlText]}>{trade.side === "seller"
+          {!hasOwnerCorrectedReceipt(trade.completionReceipt) && trade.feePolicyVersion === "buyer_seller_1pct_v1" ? <Text style={[styles.commissionNotice, isRTL && styles.rtlText]}>{trade.side === "seller"
             ? sellerFeeResponsibilityNotice(locale)
             : (isRTL ? "عمولتك كمشتري 1% مشمولة في إجمالي الدفع للبائع، وتستلم كامل كمية USDT المتفق عليها." : "Your buyer fee of 1% is included in the payment total to the seller. You receive the full agreed USDT amount.")}</Text> : null}
           <TradeFinancialSummary trade={trade} isAr={isRTL} preview={currentTermsPreview} />
@@ -915,14 +917,11 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
           ) : null}
           <TradeCancellationControl trade={trade} isAr={locale === "ar"} disabled={actionsDisabled} loading={busyAction === "cancelled"}
             onCancel={() => confirmStatus("cancelled", trade.status === "accepted" ? t("cancelBeforePaymentConfirmation") : t("cancelConfirmation"), false, true)} />
-          {(actions.canCompleteTrade ?? actions.canCompleteFaceToFace) ? (
-            <GoldButton
-              disabled={actionsDisabled}
-              loading={busyAction === "complete-cash-trade"}
-              onPress={confirmCashTradeCompletion}
-            >
-              ✅ {t("sentUsdtComplete")}
-            </GoldButton>
+          {((actions.canCompleteTrade ?? actions.canCompleteFaceToFace) || (trade.termsProposal?.partialDelivery && trade.termsProposal.status === "pending")) ? (
+            <ActualDeliveryFields key={`${trade.id}:${trade.usdtAmount}:${trade.termsProposal?.id}:${trade.termsProposal?.status}`}
+              trade={trade} locale={locale} canReport={actions.canReportPartialCashDelivery === true} disabled={busyAction !== null || trade.hasOpenDispute}
+              completing={busyAction === "complete-cash-trade"} label={t("sentUsdtComplete")} onComplete={confirmCashTradeCompletion}
+              onAction={(action, amount, cash) => void updateTerms(action, amount, false, undefined, cash)} />
           ) : null}
           {actions.canMarkUsdtSent && !actions.canCompleteTrade ? (
             <GoldButton

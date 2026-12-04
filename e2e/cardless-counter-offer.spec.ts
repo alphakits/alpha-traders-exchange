@@ -121,7 +121,7 @@ async function blockExternalBrowserRequests(context: BrowserContext) {
   });
 }
 
-test("ATM counter-offer recalculates ILS and fees through explicit cash selection, approval and settlement", async ({ browser, request, browserName }, info) => {
+test("ATM counter-offer recalculates ILS and fees through explicit cash selection, approval and settlement", { tag: "@offline-trade" }, async ({ browser, request, browserName }, info) => {
   test.setTimeout(150_000);
   const f = await fixture(request);
   const contexts: BrowserContext[] = [];

@@ -39,6 +39,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned Chromium and WebKit runtimes
@@ -71,6 +73,65 @@ jobs:
           path: test-results/wise-usd-draft/
           if-no-files-found: ignore
           retention-days: 14
+
+  completed-trade-corrections:
+    name: Completed trade correction accounting
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: isolated-ci-only
+          POSTGRES_DB: alpha_exchange_ci
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alpha_exchange_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Verify correction accounting, permissions and transaction recovery
+        env:
+          ALPHA_CORRECTION_TEST_DATABASE_URL: postgresql://postgres:isolated-ci-only@127.0.0.1:5432/alpha_exchange_ci
+        run: >-
+          npm test -- --maxWorkers=2 src/lib/completed-trade-correction
+          src/lib/partial-cash-delivery.test.ts src/components/admin/completed-trade-correction.test.tsx
+          'src/app/api/alpha-exchange/admin/trades/[requestId]/correction/route.test.ts'
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
+      - name: Build the release and install the isolated Chromium runtime
+        run: |
+          npm run build
+          node node_modules/playwright/cli.js install --with-deps chromium
+      - name: Verify the owner settlement in Chromium against the guarded PostgreSQL service
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          ALPHA_OWNER_COMMISSION_TEST_DATABASE_URL: postgresql://postgres:isolated-ci-only@127.0.0.1:5432/alpha_exchange_ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          certificates=$(mktemp -d "${RUNNER_TEMP}/alpha-owner-pg-tls-XXXXXX")
+          trap 'rm -rf "$certificates"' EXIT
+          bash scripts/integration/create-loopback-postgres-certificates.sh "$certificates"
+          docker exec -i --user postgres "$POSTGRES_CONTAINER" sh -ec 'umask 077; cat > "$PGDATA/alpha-owner-ci.crt"' < "$certificates/server.crt"
+          docker exec -i --user postgres "$POSTGRES_CONTAINER" sh -ec 'umask 077; cat > "$PGDATA/alpha-owner-ci.key"' < "$certificates/server.key"
+          docker exec -i --user postgres "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -d alpha_exchange_ci <<'SQL'
+          ALTER SYSTEM SET ssl_cert_file = 'alpha-owner-ci.crt';
+          ALTER SYSTEM SET ssl_key_file = 'alpha-owner-ci.key';
+          ALTER SYSTEM SET ssl = on;
+          SELECT pg_reload_conf();
+          SQL
+          export SUPABASE_DB_CA
+          SUPABASE_DB_CA=$(cat "$certificates/ca.crt")
+          node scripts/integration/verify-loopback-postgres-tls.mjs
+          node node_modules/playwright/cli.js test --config=playwright.owner-commission-postgres.config.ts
 
   postgres-concurrency:
     name: PostgreSQL concurrency and transaction recovery
@@ -170,7 +231,7 @@ jobs:
   quality-gate:
     name: Unit, lint, and production build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -183,6 +244,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
 
@@ -199,10 +262,16 @@ jobs:
           docker run --rm --entrypoint node alpha-discord-worker:ci --check dist/discord-worker.js
           docker run --rm --entrypoint sh alpha-discord-worker:ci -c 'python3 --version && curl --version && test -r scripts/production_health.py'
 
-  critical-browser-flows:
-    name: Mobile and desktop critical flows
+  chromium-browser-shards:
+    name: Mobile and desktop critical flows (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PLAYWRIGHT_PORT: ${{ format('31{0}0', matrix.shard) }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -215,6 +284,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
 
@@ -222,18 +293,69 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Verify the first click after section navigation
+        if: matrix.shard == 1
         run: node scripts/check-section-navigation.mjs --browser=chromium
 
       - name: Verify authenticated marketplace and Trade Room flows
-        run: npm run test:e2e
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/chromium-reports/shard-${{ matrix.shard }}.json
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4 --reporter=list,json
+
+      - name: Record the unsharded Chromium inventory
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/chromium-reports/discovery.json
+        run: npm run test:e2e -- --list --reporter=json --output="$RUNNER_TEMP/chromium-discovery"
 
       - name: Repeat commission fee and carry-forward acceptance without retries
+        if: matrix.shard == 2
         run: npm run test:e2e -- e2e/commission-carry-forward.spec.ts --retries=0 --repeat-each=3 --output=test-results/commission-repeat
 
       - name: Verify the bilingual trading journal and saved records
+        if: matrix.shard == 3
         run: |
           node scripts/build-journal-preview.mjs test-results/journal/Alpha-Traders-Trading-Journal.html
           node scripts/verify-journal-preview.mjs test-results/journal/Alpha-Traders-Trading-Journal.html
+
+      - name: Stage browser evidence at its release paths
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/chromium-evidence"
+          mkdir -p "$evidence"
+          if [[ -d test-results ]]; then mv test-results "$evidence/test-results"; fi
+          if [[ -d playwright-report ]]; then
+            mkdir -p "$evidence/playwright-report"
+            mv playwright-report "$evidence/playwright-report/shard-${{ matrix.shard }}"
+          fi
+      - name: Collect Chromium shard evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/chromium-evidence/
+          if-no-files-found: error
+          retention-days: 1
+
+  critical-browser-flows:
+    name: Mobile and desktop critical flows
+    if: always()
+    needs: chromium-browser-shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chromium-shard-*
+          merge-multiple: true
+      - name: Verify complete Chromium coverage and successful shard jobs
+        env:
+          SHARDS_RESULT: ${{ needs.chromium-browser-shards.result }}
+        run: |
+          node scripts/verify-chromium-shards.mjs test-results/chromium-reports 4
+          test "$SHARDS_RESULT" = success
 
       - name: Preserve journal screenshots and verification results
         if: always()
@@ -313,6 +435,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Install Chromium runtime
@@ -361,6 +485,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned WebKit runtime
@@ -527,6 +653,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned WebKit runtime
@@ -584,6 +712,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned isolated browser runtime
@@ -601,6 +731,7 @@ jobs:
           })().catch((error) => { console.error(error); process.exitCode = 1; });
           NODE
       - name: Build the release source
+        id: build-release
         env:
           ALPHA_E2E_TEST_SUPPORT: "1"
           ALPHA_E2E_LOOPBACK_ONLY: "1"
@@ -620,6 +751,11 @@ jobs:
           retention-days: 14
       - name: Verify isolated Buy Requests flows without retries
         run: node ./node_modules/playwright/cli.js test --config=playwright.usdt-requests-offline.config.ts --reporter=list,json
+      - name: Verify guarded payment and adjustment lifecycles without retries
+        if: ${{ !cancelled() && steps.build-release.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/guarded-trades-results.json
+        run: node ./node_modules/playwright/cli.js test --config=playwright.guarded-trades.config.ts --reporter=list,json
       - name: Preserve Buy Requests results, accessibility reports and failure traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -632,14 +768,16 @@ jobs:
   release-acceptance:
     name: Release acceptance
     if: always()
-    needs: [quality-gate, postgres-concurrency, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
+    needs: [quality-gate, completed-trade-corrections, postgres-concurrency, chromium-browser-shards, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require every independent regression job to pass
         env:
           QUALITY_RESULT: ${{ needs.quality-gate.result }}
+          CORRECTIONS_RESULT: ${{ needs.completed-trade-corrections.result }}
           DATABASE_RESULT: ${{ needs.postgres-concurrency.result }}
+          CHROMIUM_SHARDS_RESULT: ${{ needs.chromium-browser-shards.result }}
           BROWSER_RESULT: ${{ needs.critical-browser-flows.result }}
           PHONE_RESULT: ${{ needs.phone-verification-gate.result }}
           WEBKIT_RESULT: ${{ needs.webkit-browser-flows.result }}
@@ -648,7 +786,9 @@ jobs:
           WISE_RESULT: ${{ needs.wise-isolated-flows.result }}
         run: |
           test "$QUALITY_RESULT" = success
+          test "$CORRECTIONS_RESULT" = success
           test "$DATABASE_RESULT" = success
+          test "$CHROMIUM_SHARDS_RESULT" = success
           test "$BROWSER_RESULT" = success
           test "$PHONE_RESULT" = success
           test "$WEBKIT_RESULT" = success

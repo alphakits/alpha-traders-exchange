@@ -587,3 +587,62 @@ test.describe("smart experience workflows", () => {
     await expect(page.getByRole("button", { name: "אישור הפעולה", exact: true })).toBeDisabled();
   });
 });
+
+test("owner corrects a completed sale and both participants see the audited result", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seed(page, "Face-to-Face (Meet in Person)", "usdt_sent", "seller");
+  await updateFixture(page, snapshot => {
+    const db = snapshot as unknown as import("../src/types/alpha-exchange").AlphaExchangeDb;
+    const offer = db.marketplaceListings.find(listing => listing.id === "smart-listing")!;
+    Object.assign(offer, { originalAmount: "25000", availableAmount: "25000", maximumTrade: "25000", price: "3.49" });
+    Object.assign(db.purchaseRequests.find(request => request.id === tradeId)!, {
+      usdtAmount: "10000", fiatAmount: "35249.00", pricePerUsdt: "3.49", listingPriceAtRequest: "3.49", fundsReceivedAt: new Date().toISOString(), usdtSentAt: new Date().toISOString(),
+    });
+  });
+  const completed = await page.request.patch(`/api/alpha-exchange/purchase-requests/${tradeId}`, {
+    data: { action: "complete_face_to_face", safetyAcknowledged: true },
+  });
+  expect(completed.ok(), await completed.text()).toBe(true);
+  await loginAs(page, "owner");
+  await page.goto(`${roomUrl("en")}?view=history`);
+  await page.getByRole("button", { name: "Correct completed trade" }).click();
+  await page.getByRole("textbox", { name: "USDT sold" }).fill("5390");
+  const ownerReason = "Synthetic owner audit detail for confirmed partial sale";
+  await page.getByRole("textbox", { name: "Reason for the audit log" }).fill(ownerReason);
+  const endpoint = `/api/alpha-exchange/admin/trades/${tradeId}/correction`;
+  const previewEvent = page.waitForResponse(r => r.url().endsWith(endpoint));
+  await page.getByRole("button", { name: "Preview correction" }).click();
+  const response = await previewEvent;
+  expect(response.ok(), await response.text()).toBe(true);
+  await expect(page.getByRole("row", { name: /Listing balance/ })).toContainText("19,610.00 USDT");
+  const savedEvent = page.waitForResponse(r => r.url().endsWith(endpoint));
+  await page.getByRole("button", { name: "Confirm correction" }).click();
+  const saved = await savedEvent;
+  expect(saved.ok(), await saved.text()).toBe(true);
+  const result = await saved.json();
+  expect(result.preview.after).toMatchObject({ usdtAmount: "5390", fiatAmount: "18999.21", commissionUsdt: "107.8" });
+  await expect(page.getByText("Correction saved in the audit history.")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  await page.reload();
+  await page.getByText("View correction details", { exact: true }).click();
+  await expect(page.locator("#history-audit")).toContainText(ownerReason);
+
+  for (const role of ["buyer", "seller"] as const) {
+    await loginAs(page, role);
+    await page.goto(roomUrl(role === "buyer" ? "ar" : "en"));
+    await expect(page.locator("#trade-receipt")).toBeVisible();
+    await expect(page.locator("#trade-receipt")).toContainText("5,390");
+    await expect(page.locator("#trade-receipt")).toContainText("18,999.21");
+    await expect(page.getByRole("button", { name: /Correct completed trade|تصحيح الصفقة المكتملة/ })).toHaveCount(0);
+    const canonical = await page.request.get(`/api/alpha-exchange/trade-room/${tradeId}`);
+    const data = await canonical.json();
+    expect(data.request.completionReceipt).toMatchObject({ usdtAmount: "5390", sellerFeeUsdt: "53.9", buyerFeeUsdt: "53.9", totalPlatformFeeUsdt: "107.8" });
+    expect(JSON.stringify(data)).not.toContain(ownerReason);
+    const denied = await page.request.post(endpoint, { headers: { origin: new URL(page.url()).origin }, data: saved.request().postDataJSON() });
+    expect(denied.status()).toBe(403);
+  }
+  const fixture = await (await page.request.get("/api/testing/alpha-exchange-state", { headers })).json();
+  const audits = (fixture.auditLogs as Array<{ newValue?: { kind?: string }; reason?: string }>).filter(a => a.newValue?.kind === "completed_trade_correction_v1");
+  expect(audits).toHaveLength(1);
+  expect(audits[0].reason).toBe(ownerReason);
+});

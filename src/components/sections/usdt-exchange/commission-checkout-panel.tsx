@@ -2,7 +2,7 @@
 import { formatMoneyAmount, formatMoneyNumber } from "@/lib/accent-text";
 import { currencyText, moneyText } from "@/components/ui/currency-text";
 import { COMMISSION_TOLERANCE_MICROS, COMMISSION_TOLERANCE_USDT } from "@/lib/commission-tolerance.mjs";
-import { commissionAmountInput } from "@alpha-traders/contracts";
+import { commissionAmountInput, formatCommissionAmount } from "@alpha-traders/contracts";
 import Link from "next/link";
 import { ChevronDown, CircleCheck, Clock3, Copy, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { HelpDetails } from "@/components/ui/help-details";
@@ -23,6 +23,7 @@ interface CheckoutState {
   pendingCount: number;
   totalDueUsdt: number;
   carriedShortfallUsdt?: number;
+  correctionCreditUsdt?: number;
   amountBreakdown?: { commissionsUsdt: number; previousPaymentBalanceUsdt: number };
   lastPayment?: CommissionPaymentSummary | null;
   checkedAt?: string;
@@ -55,6 +56,7 @@ function valid(value: unknown): value is CheckoutState {
       || typeof payment.confirmation.confirmedAt !== "string"
       || !Number.isFinite(Date.parse(payment.confirmation.confirmedAt)))) return false;
   }
+  if (state.correctionCreditUsdt !== undefined && !nonNegativeAmount(state.correctionCreditUsdt)) return false;
   if (state.carriedShortfallUsdt !== undefined && (!Number.isFinite(state.carriedShortfallUsdt) || state.carriedShortfallUsdt < 0)) return false;
   if (state.legacyPaymentInstructionsRetired !== undefined && typeof state.legacyPaymentInstructionsRetired !== "boolean") return false;
   if (state.legacyPaymentInstructionsRetired && (state.checkout && !state.checkout.onchainRoute
@@ -301,6 +303,9 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       </div>
     </header>
     {error ? <p role="alert" className="rounded-xl border border-amber-300/25 bg-amber-300/5 p-3 text-sm leading-6 text-amber-100">{currencyText(error)}</p> : null}
+    {data && (data.correctionCreditUsdt ?? 0) > 0 ? <p className="rounded-xl border border-emerald-400/25 bg-emerald-400/5 p-3 text-sm text-emerald-200">
+      {message("Unapplied credit from corrected trades", "رصيد دائن غير مستخدم من صفقات مصححة")} · <bdi dir="ltr">{formatCommissionAmount(data.correctionCreditUsdt!)} USDT</bdi>
+    </p> : null}
     {!data && !error ? <p role="status" className="rounded-xl bg-white/5 p-4 text-sm">{message("Loading your commissions…", "جارٍ تحميل العمولات…")}</p> : null}
     {data && !isPaid ? <ol aria-label={message("Payment steps", "خطوات الدفع")} className="grid grid-cols-3 gap-2 text-center text-xs">
       {[message("1 · Network", "١ · الشبكة"), message("2 · Payment", "٢ · الدفع"), message("3 · Confirmed", "٣ · التأكيد")].map((label, index) => <li key={index}

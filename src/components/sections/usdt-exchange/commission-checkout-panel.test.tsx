@@ -15,6 +15,13 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function flush() { await act(async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); }); }
+it.each([false, true])("shows a corrected trade credit separately from an outstanding payable (Arabic=%s)", async isAr => {
+  fetchMock.mockResolvedValue(response({ ...ready, correctionCreditUsdt: 92.2 }));
+  render(<CommissionCheckoutPanel isAr={isAr} />);
+  const credit = await screen.findByText(isAr ? /رصيد دائن غير مستخدم/ : /Unapplied credit from corrected trades/);
+  expect(credit.textContent).toContain("92.20 USDT");
+  expect(screen.getAllByText("40.00 USDT").length).toBeGreaterThan(0);
+});
 it.each([false, true])("discloses the carried balance after a verified payment (Arabic=%s)", async isAr => {
   fetchMock.mockResolvedValue(response({ ...ready, status: "paid", pendingCount: 0, totalDueUsdt: 0, carriedShortfallUsdt: 2 }));
   render(<CommissionCheckoutPanel isAr={isAr} />);

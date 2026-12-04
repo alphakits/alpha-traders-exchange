@@ -6,6 +6,7 @@ import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-
 import { currencyText } from "@/components/ui/currency-text";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { CompletedTradeCorrection } from "./completed-trade-correction";
 import { clearPendingTradeAction, executeTradeOwnerAction, isTradeActionInFlight, readPendingTradeAction, TRADE_ACTION_EVENT, type PendingTradeAction } from "@/lib/owner-trade-action";
 import { readOwnerTradeHistory } from "@/lib/owner-trade-history-read";
 import { adminTradeActions, isFinishedTrade } from "@/lib/admin-trade-actions";
@@ -216,6 +217,7 @@ export function TradeOwnerActions({ locale, request, isOwner, openDispute, onUpd
         <Button type="button" variant="secondary" disabled={locked} onClick={() => setAction(null)}>{t("Back", "رجوع")}</Button>
       </div>
     </form> : null}
+    {isOwner && controls.completed ? <CompletedTradeCorrection key={currentRequest.id} locale={roomLocale} request={currentRequest} disabled={busy || Boolean(action) || Boolean(pending)} onUpdated={onUpdated} /> : null}
     {storageFailed ? <p role="alert" className="mt-3 text-sm text-red-200">{t("Action recovery storage is unavailable. No new action can be sent.", "تعذر حفظ حالة الاستعادة. لا يمكن إرسال إجراء جديد.")}</p> : null}
     {pending ? <p role="status" className="mt-3 rounded-xl border border-amber-300/30 p-3 text-sm">
       {t("Checking the result automatically… You can continue using the dashboard.", "جارٍ التحقق من النتيجة تلقائيًا… يمكنك متابعة استخدام لوحة التحكم.")}

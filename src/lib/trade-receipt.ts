@@ -7,7 +7,7 @@ const decimal = (value: unknown): string | null => typeof value === "string" && 
 const timestamp = (value: unknown): string | null => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const commissionAmount = (value: number | undefined) => value !== undefined && Number.isFinite(value) && value >= 0 ? value.toFixed(6).replace(/\.?0+$/, "") || "0" : null;
 
-function recordedFiatTotal(value: unknown): string | null {
+export function recordedFiatTotal(value: unknown): string | null {
   const regular = decimal(value);
   if (regular !== null) return regular;
   // Older records sometimes stored the result of a JS multiplication, e.g.

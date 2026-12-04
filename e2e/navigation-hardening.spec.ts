@@ -65,7 +65,7 @@ test.describe("Navigation hardening", () => {
             await login(page.request, email, password);
             await page.goto(`/${locale}/trades`);
             await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toBeVisible();
-            const action = page.getByRole("banner").getByRole("button", { name: /^➕/ });
+            const action = page.getByRole("banner").getByRole("button", { name: locale === "ar" ? "إنشاء عرض" : "Create Listing", exact: true });
             if (input === "keyboard") {
               await action.focus();
               await expect(action).toBeFocused();
@@ -228,16 +228,18 @@ test.describe("Navigation hardening", () => {
     await page.request.post("/api/auth/logout").catch(() => {});
     for (const { locale, label } of [{ locale: "en", label: "Open menu" }, { locale: "ar", label: "فتح القائمة" }]) {
       await page.goto(`/${locale}`);
-      const menu = page.locator("header summary");
+      const menu = page.getByRole("banner").getByRole("button", { name: label, exact: true });
       await expect(menu).toHaveAttribute("aria-label", label);
       // A separate hidden text node can be reported outside the tappable
-      // summary bounds by a WebView accessibility tree.
+      // menu button bounds by a WebView accessibility tree.
       await expect(menu.locator(".sr-only")).toHaveCount(0);
       const bounds = await menu.boundingBox();
       expect(bounds?.width).toBeGreaterThanOrEqual(44);
       expect(bounds?.height).toBeGreaterThanOrEqual(44);
       await menu.click();
-      await page.locator(`details[open] a[href$='/${locale}/usdt-exchange']`).first().click();
+      const dialog = page.getByRole("dialog", { name: locale === "ar" ? "القائمة" : "Menu", exact: true });
+      await expect(dialog).toBeVisible();
+      await dialog.locator(`a[href='/${locale}/usdt-exchange']`).click();
       await expect(page).toHaveURL(new RegExp(`/${locale}/(usdt-exchange|login\\?redirectTo=%2F${locale}%2Fusdt-exchange)$`));
     }
   });

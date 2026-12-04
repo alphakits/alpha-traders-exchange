@@ -1,7 +1,8 @@
 import React from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlphaMarketCenterView } from "@/components/market/alpha-market-center";
+import { LiveMarketCards } from "@/components/market/live-market-cards";
 import type { MarketSnapshot } from "@/types/market";
 
 vi.mock("next/dynamic", () => ({
@@ -29,6 +30,19 @@ const snapshot: MarketSnapshot = {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it.each(["en", "ar"] as const)("shows distinct five-decimal marketplace reference quotes in %s", locale => {
+  const withRate = (price: number): MarketSnapshot => ({
+    ...snapshot,
+    pairs: { ...snapshot.pairs, usdtIls: { ...snapshot.pairs.usdtIls, price } },
+  });
+  const { rerender } = render(<LiveMarketCards locale={locale} snapshot={withRate(3.29510)} />);
+  const reference = within(screen.getByRole("article", { name: "USD / ILS reference" }));
+  expect(reference.getByText("₪3.29510")).toBeTruthy();
+  rerender(<LiveMarketCards locale={locale} snapshot={withRate(3.29560)} />);
+  expect(reference.getByText("₪3.29560")).toBeTruthy();
+  expect(reference.queryByText("₪3.29510")).toBeNull();
 });
 
 describe("AlphaMarketCenterView", () => {

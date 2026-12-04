@@ -1,0 +1,16 @@
+name: Prepare release web fixtures
+description: Restore verified public files and historical configuration fixtures in the CI checkout.
+runs:
+  using: composite
+  steps:
+    - name: Restore checksummed public assets and configuration fixtures
+      shell: bash
+      run: |
+        set -euo pipefail
+        node scripts/hydrate-public-static-assets.mjs
+        if [ ! -f railway.json ]; then
+          cp scripts/build-fixtures/railway-worker-config.json railway.json
+        fi
+        if [ ! -f railway.web.json ]; then
+          cp scripts/build-fixtures/railway-web-config.json railway.web.json
+        fi

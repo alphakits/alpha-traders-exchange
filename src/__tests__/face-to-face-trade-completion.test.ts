@@ -715,6 +715,35 @@ describe("guided cash-trade completion", () => {
     } finally { save.mockRestore(); unsubscribe(); }
   });
 
+  it("settles only the bilateral delivery, debits inventory once and retains both attestations", async () => {
+    const { requestId } = seedTrade({ amount: "250", status: "funds_received" });
+    const initial = currentSnapshot().purchaseRequests[0];
+    initial.feePolicyVersion = "buyer_seller_1pct_v1";
+    initial.commissionCalculationVersion = "usdt_6dp_v2";
+    initial.fiatAmount = "808.00";
+    const complete = (actualSoldAmount: string) => updatePurchaseRequestStatus({
+      requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "completed", completionMode: "seller",
+      usdtSentConfirmed: true, actualSoldAmount,
+    });
+    await expect(complete("200")).rejects.toMatchObject({ code: "actual-delivery-mismatch" });
+    const reported = await updateTradeTerms({ requestId, actorUserId: SELLER_ID, action: "report_partial_delivery", value: "200", actualCash: "646.40", expectedUpdatedAt: initial.updatedAt });
+    expect(reported).toMatchObject({ usdtAmount: "250", fiatAmount: "808.00", termsProposal: { status: "pending" } });
+    await expect(complete("250")).rejects.toMatchObject({ code: "trade-terms-pending" });
+    const response = { requestId, actorUserId: BUYER_ID, value: "200", actualCash: "646.40", proposalId: reported.termsProposal!.id, expectedUpdatedAt: reported.updatedAt };
+    await expect(updateTradeTerms({ ...response, action: "accept_amount" })).rejects.toThrow(/locked/);
+    const agreed = await updateTradeTerms({ ...response, action: "confirm_partial_delivery" });
+    expect(agreed).toMatchObject({ status: "funds_received", usdtAmount: "200", fiatAmount: "646.40" });
+    await expect(complete("250")).rejects.toMatchObject({ code: "actual-delivery-mismatch" });
+    await complete("200");
+    await complete("200");
+    const result = currentSnapshot();
+    expect(result.marketplaceListings[0].availableAmount).toBe("800");
+    expect(result.purchaseRequests[0].completionReceipt).toMatchObject({ usdtAmount: "200", fiatAmount: "646.40", totalPlatformFeeUsdt: "4" });
+    expect(result.commissionRecords).toHaveLength(1);
+    expect(result.commissionRecords[0]).toMatchObject({ grossAmount: 646.4, sellerFeeAmount: 2, buyerFeeCollectedAmount: 2, commissionAmount: 4 });
+    expect(result.auditLogs.filter(entry => entry.action === "trade_delivery_attestation").map(entry => entry.actorUserId).sort()).toEqual([SELLER_ID, BUYER_ID].sort());
+  });
+
   it("lets the face-to-face seller confirm full cash directly, reveal the wallet, and complete exactly once", async () => {
     const { requestId } = seedTrade({ status: "accepted" });
     const original = currentSnapshot().purchaseRequests[0];

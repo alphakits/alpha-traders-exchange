@@ -1,5 +1,6 @@
 import { checkoutRetiredByOwner, commissionIsResolved, validOwnerCommissionResolution } from "./commission-owner-resolution";
 import { SHORTFALL_POLICY, recordCommissionShortfall, materializeCommissionShortfalls, commissionShortfallBalances, lastCommissionPayment, commissionPaymentNotice } from "./commission-shortfall-ledger";
+import { tradeCorrectionCreditMicros } from "./trade-correction-credit";
 import { randomInt, randomUUID } from "node:crypto";
 import { COMMISSION_TOLERANCE_MICROS } from "./commission-tolerance.mjs";
 import type { AlphaExchangeDb, CommissionRecord, OnchainCommissionRoute, OwnerWalletCheckoutPolicy } from "@/types/alpha-exchange";
@@ -572,6 +573,7 @@ export function createCommissionCheckoutWorkflow(ports: CheckoutPorts) {
       return { status: held ? "ready" as const : status, legacyPaymentInstructionsRetired: retired, ...(allowedNewNetworks ? { allowedNewNetworks } : {}), checkout: held ? null : active ?? null, lastPaidCheckout: last ?? null, pendingCount: outstanding.length,
         canChangeNetwork,
         totalDueUsdt: Number(outstandingMicros) / 1e6,
+        correctionCreditUsdt: tradeCorrectionCreditMicros(snapshot, sellerId) / 1e6,
         amountBreakdown: { commissionsUsdt: Number(outstandingMicros - previousPaymentMicros) / 1e6,
           previousPaymentBalanceUsdt: Number(previousPaymentMicros) / 1e6 },
         lastPayment: lastCommissionPayment(snapshot, sellerId),

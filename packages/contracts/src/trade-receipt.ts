@@ -52,8 +52,13 @@ export const RECEIPT_EVENT_LABELS: Record<string, Record<ReceiptLocale, string>>
   buyer_confirmation_overdue: { en: "Buyer confirmation overdue", ar: "تأخر تأكيد المشتري", he: "אישור הקונה מתעכב" },
   trade_closed_manually: { en: "Trade administratively closed", ar: "تم إغلاق الصفقة إداريًا", he: "העסקה נסגרה על ידי ההנהלה" },
   trade_inactivity_warning_sent: { en: "Inactivity reminder sent", ar: "تم إرسال تذكير بعدم النشاط", he: "נשלחה תזכורת חוסר פעילות" },
+  completed_trade_corrected: { en: "Completed trade corrected by the owner", ar: "صحح مالك المنصة الصفقة المكتملة", he: "העסקה שהושלמה תוקנה על ידי הבעלים" },
   bank_details_revealed: { en: "Payment details shared securely", ar: "تمت مشاركة بيانات الدفع بأمان", he: "פרטי תשלום שותפו באופן מוגן" },
 };
+
+export function hasOwnerCorrectedReceipt(receipt?: TradeCompletionReceipt) {
+  return receipt?.history?.some(entry => entry.event === "completed_trade_corrected") === true;
+}
 
 export function receiptEventLabel(event: string, locale: ReceiptLocale) {
   return RECEIPT_EVENT_LABELS[event]?.[locale] ?? (locale === "he" ? "עדכון העסקה" : locale === "ar" ? "تحديث الصفقة" : "Trade update");
@@ -87,7 +92,7 @@ export function tradeReceiptDisplayRows(receipt: TradeCompletionReceipt, locale:
     moneyRow(t("Price per USDT", "السعر لكل USDT", "מחיר לכל USDT"), receipt.pricePerUsdt),
     moneyRow(t("Trade subtotal", "قيمة الصفقة قبل الرسوم", "ערך העסקה לפני עמלות"), receipt.baseFiatAmount),
     moneyRow(t("Buyer fee included in payment", "رسوم المشتري المشمولة بالدفع", "עמלת הקונה הכלולה בתשלום"), receipt.buyerFeeFiat),
-    moneyRow(receipt.fiatAmountBasis ? t("Payment total reconstructed from saved quote", "إجمالي الدفع المحسوب من السعر المحفوظ", "סכום התשלום ששוחזר מהמחיר השמור") : t("Recorded payment total to seller", "إجمالي الدفع المسجل للبائع", "סכום התשלום הרשום למוכר"), receipt.fiatAmount),
+    moneyRow(hasOwnerCorrectedReceipt(receipt) ? t("Corrected trade total", "إجمالي الصفقة بعد التصحيح", "סכום העסקה המתוקן") : receipt.fiatAmountBasis ? t("Payment total reconstructed from saved quote", "إجمالي الدفع المحسوب من السعر المحفوظ", "סכום התשלום ששוחזר מהמחיר השמור") : t("Recorded payment total to seller", "إجمالي الدفع المسجل للبائع", "סכום התשלום הרשום למוכר"), receipt.fiatAmount),
     moneyRow(t("Buyer platform fee (USDT equivalent)", "رسوم المشتري للمنصة بما يعادل USDT", "עמלת הקונה לפלטפורמה (שווי ב־USDT)"), receipt.buyerFeeUsdt, "USDT"),
     moneyRow(t("Seller platform fee", "رسوم البائع للمنصة", "עמלת המוכר לפלטפורמה"), receipt.sellerFeeUsdt, "USDT"),
     moneyRow(t("Total platform fees assessed", "إجمالي رسوم المنصة المسجلة", "סך עמלות הפלטפורמה שנרשמו"), receipt.totalPlatformFeeUsdt, "USDT"),
@@ -101,6 +106,10 @@ export function tradeReceiptRows(receipt: TradeCompletionReceipt, locale: Receip
 }
 
 export function receiptNotice(receipt: TradeCompletionReceipt, locale: ReceiptLocale) {
+  if (hasOwnerCorrectedReceipt(receipt)) return locale === "he"
+    ? "הקבלה מציגה את הסכומים שתוקנו על ידי הבעלים. התשלומים שכבר נרשמו נשמרים בהיסטוריית התשלומים."
+    : locale === "ar" ? "يعرض الإيصال المبالغ التي صحّحها المالك. يمكنك مراجعة الدفعات المسجّلة في سجل المدفوعات."
+    : "This receipt shows the amounts corrected by the owner. Previously recorded payments remain in the payment history.";
   if (locale === "he") return receipt.source === "historical_record"
     ? "קבלה מהיסטוריית העסקה השמורה. פרטים או זמנים שלא נרשמו נשארים לא מוגדרים. רישום עמלה אינו מעיד ששולמה."
     : "הקבלה נשמרה עם השלמת העסקה. עמלת הקונה כלולה בסכום הכולל כאשר היא חלה; רישום עמלות אינו מעיד ששולמו לפלטפורמה.";

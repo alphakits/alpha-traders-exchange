@@ -291,7 +291,13 @@ export function readDemandWorkspace(db: AlphaExchangeDb, userId: string, market:
     });
     const accepted = demandAcceptedMatch(d);
     const canSeeTrade = d.requesterId === userId || d.offers.some(o => o.id === accepted?.offerId && o.sellerId === userId);
-    return { id: d.id, amount: d.amount, price: d.price, network: d.network, paymentMethod: d.paymentMethod, city: d.city,
+    const offer = d.offers.find(o => o.id === accepted?.offerId);
+    const settled = canSeeTrade && state === "fulfilled" && offer ? db.purchaseRequests.find(r =>
+      r.id === accepted?.purchaseRequestId && r.buyerId === d.requesterId && r.sellerId === offer.sellerId
+      && r.listingId === offer.listingId && (!r.usdtDemandId || r.usdtDemandId === d.id)) : undefined;
+    const settlement = settled?.pricePerUsdt && (settled.completedAt || settled.status === "completed" || settled.completionReceipt?.completedAt)
+      ? { usdtAmount: settled.usdtAmount, fiatAmount: settled.fiatAmount, pricePerUsdt: settled.pricePerUsdt, currency: settled.currency } : undefined;
+    return { id: d.id, amount: d.amount, price: d.price, settlement, network: d.network, paymentMethod: d.paymentMethod, city: d.city,
       ...(d.currency ? { currency: d.currency } : {}), ...(d.bankTransferProvider ? { bankTransferProvider: d.bankTransferProvider } : {}),
       revision: d.revision, state, updatedAt: d.updatedAt, expiresAt: new Date(demandExpiresAtMs(d)).toISOString(), isMine: d.requesterId === userId,
       requesterName: identity(d.requesterId).displayName, requester: identity(d.requesterId),

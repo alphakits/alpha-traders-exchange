@@ -1,5 +1,7 @@
 "use client";
 
+import { canonicalizeTradeAmount } from "@alpha-traders/contracts";
+import { ActualDeliveryFields } from "./actual-delivery-fields";
 import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
 
 import { isTradeRoomLocale, roomText, type TradeRoomLocale } from "@/lib/trade-room-copy";
@@ -19,7 +21,7 @@ import { TradeLocationCard } from "./trade-location-card";
 import { canShareTradeLocation, TRADE_LOCATION_UNAVAILABLE } from "@/lib/trade-location-policy";
 import { TRADE_LOCATION_MESSAGE, type TradeChatLocation } from "@alpha-traders/contracts";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { receiptEventLabel, sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, isTradeChatOpen, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
+import { hasOwnerCorrectedReceipt, receiptEventLabel, sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, isTradeChatOpen, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 
 import { AttentionSiren } from "@/components/ui/attention-siren";
 import { publicAccountName } from "@/lib/public-account-identity";
@@ -42,6 +44,7 @@ import { TradeChatMessageLabel, TradeChatMessageStatus } from "./trade-chat-mess
 import { tradeChatPublicId } from "@/lib/trade-chat-presentation";
 import { useTradeChatReadReceipts, type TradeChatReceipt } from "./use-trade-chat-read-receipts";
 import { OwnerTradeHistoryPage } from "./owner-trade-history";
+import { CompletedTradeCorrection } from "@/components/admin/completed-trade-correction";
 import { TradeReceiptPanel } from "./trade-receipt-panel";
 import { CompletedTradeHistory } from "./completed-trade-history";
 import { TradeEvidenceViewer } from "./trade-evidence-viewer";
@@ -998,6 +1001,7 @@ function timelineEventLabel(event: TradeTimelineEntry, isAr: boolean, roomLocale
       usdt_release_started: "بدأ البائع إرسال USDT",
       usdt_sent: "أكد البائع إرسال USDT",
       trade_completed: "اكتملت الصفقة بنجاح",
+      completed_trade_corrected: "صحّح مالك المنصة الصفقة المكتملة",
       trade_timed_out: "انتهت مهلة الصفقة",
       trade_locked: "تم إغلاق الصفقة",
       review_unlocked: "أصبح بإمكانك إضافة تقييم",
@@ -1470,6 +1474,9 @@ function TradeRoomPageSession({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackKey] = useActionFeedbackState<string | null>(null);
+  const [deliveryDraft, setDeliveryDraft] = useState<{ key: string; value: string } | null>(null);
+  const deliveryKey = JSON.stringify([actor.id, requestId, room?.request.usdtAmount, room?.request.termsProposal?.id, room?.request.termsProposal?.status]);
+  const actualSoldAmount = deliveryDraft?.key === deliveryKey ? deliveryDraft.value : room?.request.usdtAmount ?? "";
   const [cardlessCode, setCardlessCode] = useState("");
   const [cardlessVerificationKind, setCardlessVerificationKind] = useState<CardlessVerificationKind>("id_number");
   const [cardlessVerificationValue, setCardlessVerificationValue] = useState("");
@@ -2370,7 +2377,7 @@ function TradeRoomPageSession({
           clientOperationId: globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(16).padStart(12, "0")}${Math.random().toString(16).slice(2).padEnd(20, "0").slice(0, 20)}`,
         }
       : action.command
-      ? { action: action.command, ...(action.command === "complete_trade" ? { usdtSentConfirmed: true } : {}) }
+      ? { action: action.command, ...(action.command === "complete_trade" ? { usdtSentConfirmed: true, actualSoldAmount } : {}) }
       : nextStatus === "accepted"
         ? { status: nextStatus, safetyAcknowledged: sellerSafetyAcknowledged }
         : { status: nextStatus };
@@ -2521,7 +2528,7 @@ function TradeRoomPageSession({
       setActionBusy(false);
       void fetchRoom(true);
     }
-  }, [actor, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, router, setActionError, setStatusMessage, startBuyerCompletionSuccessFlow, streamConnected, roomLocale, analytics]);
+  }, [actor, actualSoldAmount, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, router, setActionError, setStatusMessage, startBuyerCompletionSuccessFlow, streamConnected, roomLocale, analytics]);
 
   const handleSendMessage = useCallback(async (event?: FormEvent<HTMLFormElement>, location?: TradeChatLocation): Promise<boolean> => {
     event?.preventDefault();
@@ -2853,6 +2860,8 @@ function TradeRoomPageSession({
 
   const handlePrimaryAction = useCallback(async () => {
     if (!primaryAction || !request || actionInFlightRef.current || !isConfirmedTradeCurrent(request)) return;
+    if (primaryAction.mode === "status" && primaryAction.command === "complete_trade"
+      && canonicalizeTradeAmount(actualSoldAmount) !== canonicalizeTradeAmount(request.usdtAmount)) return;
     if (primaryRevealsBankDetails) {
       await handleRevealBankDetails();
       return;
@@ -2892,7 +2901,7 @@ function TradeRoomPageSession({
       if (!await confirmAction(message)) return;
     } else if (primaryAction.confirmationMessage && !await confirmAction(primaryAction.confirmationMessage)) return;
     await handleStatusUpdate(primaryAction);
-  }, [buyerEvidenceFile, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, handleStatusUpdate, handleUploadEvidence, handleRevealBankDetails, primaryRevealsBankDetails, isAr, isCardlessAtmTrade, primaryAction, sellerEvidenceFile, setActionError, isSeller, request, roomLocale, isConfirmedTradeCurrent]);
+  }, [actualSoldAmount, buyerEvidenceFile, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, handleStatusUpdate, handleUploadEvidence, handleRevealBankDetails, primaryRevealsBankDetails, isAr, isCardlessAtmTrade, primaryAction, sellerEvidenceFile, setActionError, isSeller, request, roomLocale, isConfirmedTradeCurrent]);
 
   const handleOpenDispute = useCallback(async () => {
     if (!request) return;
@@ -3319,7 +3328,8 @@ function TradeRoomPageSession({
     </div>
   ) : null;
 
-  const hasPendingTradeTerms = request.termsProposal?.status === "pending";
+  const correctedReceipt = hasOwnerCorrectedReceipt(request.completionReceipt);
+  const hasPendingTradeTerms = !correctedReceipt && request.termsProposal?.status === "pending";
   const proposedSummaryTerms = hasPendingTradeTerms ? request.termsProposal
     : termsDraftPreview?.requestId === request.id && termsDraftPreview.updatedAt === request.updatedAt
       ? termsDraftPreview.terms : null;
@@ -3369,7 +3379,7 @@ function TradeRoomPageSession({
                 <p>{currencyText(proposedSummaryTerms ? (roomText(roomLocale, isAr ? "السعر المقترح لكل USDT" : "Proposed price per USDT", "Proposed price per USDT")) : (roomText(roomLocale, isAr ? "السعر لكل USDT" : "Price per USDT", "Price per USDT")))}: <bdi dir="ltr">{currencyText(`${request.currency} ${(toNumber(summaryTerms.pricePerUsdt) || (toNumber(summaryTerms.fiatAmount) / Math.max(1, toNumber(summaryTerms.usdtAmount)))).toFixed(2)}`)} / <span className="currency-money currency-usdt">USDT</span></bdi></p>
                 {request.bankName && !isCardlessAtmTrade ? <p>{isCardlessAtmTrade ? (roomText(roomLocale, isAr ? "بنك السحب" : "Withdrawal bank", "Withdrawal bank")) : (roomText(roomLocale, isAr ? "البنوك المعتمدة" : "Supported Banks", "Supported Banks"))}: <bdi dir="auto">{currencyText(requestBankNamesLabel)}</bdi></p> : null}
                 {request.closedAt ? <p className="text-red-300">{isHistoricalCompletion ? (roomText(roomLocale, isAr ? "سبب الإغلاق السابق" : "Earlier close reason", "Earlier close reason")) : (roomText(roomLocale, isAr ? "سبب إغلاق الصفقة" : "Close reason", "Close reason"))}: {currencyText(request.closeReason ?? (roomText(roomLocale, isAr ? "غير محدد" : "Not specified", "Not specified")))}</p> : null}
-                {request.feePolicyVersion === "buyer_seller_1pct_v1" ? <div className="commission-notice-panel rounded-xl border p-3 text-sm">
+                {!correctedReceipt && request.feePolicyVersion === "buyer_seller_1pct_v1" ? <div className="commission-notice-panel rounded-xl border p-3 text-sm">
                   <p className="commission-notice">{currencyText(isSeller
                     ? sellerFeeResponsibilityNotice(roomLocale)
                     : canInstructBuyerPayment ? roomText(roomLocale, isAr ? "ادفع الإجمالي الظاهر للبائع. يشمل عمولتك 1%؛ وتستلم كامل كمية USDT." : "Pay the displayed total to the seller. Your 1% fee is included; you receive the full USDT amount.", "Pay the displayed total to the seller. Your 1% fee is included; you receive the full USDT amount.") : roomText(roomLocale, isAr ? "يشمل عمولة المشتري 1%. هذا إجمالي الصفقة المحفوظ، وليس طلب دفع جديد." : "Buyer’s 1% fee included. This is the saved trade total, not a new payment request.", "Buyer’s 1% fee included. This is the saved trade total, not a new payment request."))}</p>
@@ -3437,7 +3447,7 @@ function TradeRoomPageSession({
             {guidanceNotice && guidance?.block !== "proposal" ? <p className="commission-notice">{currencyText(guidanceNotice)}</p> : proposedSummaryTerms ? <p className="commission-notice">{currencyText(roomText(roomLocale, isAr ? "هذه شروط مقترحة. انتظر موافقة المشتري قبل الدفع أو مشاركة رمز السحب أو إرسال USDT." : "These are proposed terms. Wait for buyer approval before payment, sharing a withdrawal code, or sending USDT.", "These are proposed terms. Wait for buyer approval before payment, sharing a withdrawal code, or sending USDT."))}</p>
               : isHistoricalCompletion ? <p>{currencyText(roomText(roomLocale, isAr ? "أكد مالك المنصة إتمام هذه الصفقة خارج الموقع. المبلغ المعروض محسوب من السعر والرسوم المحفوظة؛ لم يُسجّل مبلغ الدفع الفعلي خارج الموقع. لا يلزم دفع جديد لهذه الصفقة." : "The owner confirmed this trade was completed outside the site. The displayed amount uses the saved price and fees; the actual offline payment amount was not recorded. No new payment is needed for this trade.", "The owner confirmed this trade was completed outside the site. The displayed amount uses the saved price and fees; the actual offline payment amount was not recorded. No new payment is needed for this trade."))}</p>
               : request.status === "pending" ? <p className="commission-notice">{currencyText(roomText(roomLocale, isAr ? "انتظر قبول الشروط قبل الدفع. أي عمولة للمشتري مشمولة في الإجمالي المعروض." : "Wait for the terms to be accepted before payment. Any buyer fee is included in the displayed total.", "Wait for the terms to be accepted before payment. Any buyer fee is included in the displayed total."))}</p>
-              : request.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="commission-notice">{currencyText(canInstructBuyerPayment
+              : !correctedReceipt && request.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="commission-notice">{currencyText(canInstructBuyerPayment
                 ? roomText(roomLocale, isAr ? "يشمل عمولة المشتري 1%. ادفع هذا الإجمالي مرة واحدة. للبائع: تأكد من استلامه كاملًا قبل إرسال USDT." : "Buyer’s 1% fee included. Pay this total once. Seller: confirm full receipt before sending USDT.", "Buyer’s 1% fee included. Pay this total once. Seller: confirm full receipt before sending USDT.")
                 : roomText(roomLocale, isAr ? "يشمل عمولة المشتري 1%. هذا إجمالي الصفقة المحفوظ، وليس طلب دفع جديد." : "Buyer’s 1% fee included. This is the saved trade total, not a new payment request.", "Buyer’s 1% fee included. This is the saved trade total, not a new payment request."))}</p> : null}
             {!guidanceNotice && recordedPaymentNotice ? <p>{recordedPaymentNotice}</p> : null}
@@ -3622,7 +3632,7 @@ function TradeRoomPageSession({
                 <div className="commission-surface rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-100">
                   <p className="commission-notice flex items-center gap-2 font-semibold text-red-100"><AttentionSiren />{roomText(roomLocale, isAr ? "عمولة مستحقة" : "Commission Due", "Commission Due")}</p>
                   <p>{moneyText(roomText(roomLocale, isAr ? `ادفع الآن لألفا: ${formatUsdtAmount(room.sellerPayableCommissionAmount)}` : `Pay Alpha now: ${formatUsdtAmount(room.sellerPayableCommissionAmount)}`, "Pay Alpha now: {0}", [formatUsdtAmount(room.sellerPayableCommissionAmount)]))}</p>
-                  <p className="commission-notice text-xs text-amber-100">{currencyText(request.feePolicyVersion === "buyer_seller_1pct_v1" ? sellerFeeResponsibilityNotice(roomLocale) : (roomText(roomLocale, isAr ? "تظل العمولة الأصلية لهذه الصفقة مستحقة حتى السداد." : "This trade retains its original commission until paid.", "This trade retains its original commission until paid.")))}</p>
+                  {!correctedReceipt && <p className="commission-notice text-xs text-amber-100">{currencyText(request.feePolicyVersion === "buyer_seller_1pct_v1" ? sellerFeeResponsibilityNotice(roomLocale) : (roomText(roomLocale, isAr ? "تظل العمولة الأصلية لهذه الصفقة مستحقة حتى السداد." : "This trade retains its original commission until paid.", "This trade retains its original commission until paid.")))}</p>}
                   {room.sellerCommissionDueCount > 1 ? <p className="text-xs">{moneyText(roomText(roomLocale, isAr ? `إجمالي المستحق: ${formatUsdtAmount(room.sellerCommissionDueAmount)}` : `Total outstanding: ${formatUsdtAmount(room.sellerCommissionDueAmount)}`, "Total outstanding: {0}", [formatUsdtAmount(room.sellerCommissionDueAmount)]))}</p> : null}
                   <p className="text-xs">{roomText(roomLocale, isAr ? "سدّد جميع العمولات المستحقة لقبول طلب جديد أو نشر عرض جديد. تبقى الطلبات محفوظة ويمكنك إكمال صفقاتك الحالية." : "Pay all outstanding commission before accepting new requests or creating listings. Requests stay saved and existing trades can continue.", "Pay all outstanding commission before accepting new requests or creating listings. Requests stay saved and existing trades can continue.")}</p>
                   <Button variant="exchange" type="button" size="sm" className="mt-2" disabled={!room.sellerPayableCommissionId} onClick={() => openCommissionPayNow(room.sellerPayableCommissionId)}>
@@ -3675,6 +3685,7 @@ function TradeRoomPageSession({
         ) : null}
 
 
+        {showSuccessScreen && room.canViewPrivateIdentity === true ? <CompletedTradeCorrection key={request.id} locale={roomLocale} request={request} onUpdated={async () => { if (!await fetchRoom(true)) throw new Error("Trade refresh unavailable"); }} /> : null}
         {showSuccessScreen && request.completionReceipt ? <TradeReceiptPanel receipt={request.completionReceipt} requestId={request.id} locale={isAr ? "ar" : "en"} /> : null}
         {showSuccessScreen ? <CompletedTradeHistory request={request} messages={room.messages} locale={isAr ? "ar" : "en"} /> : null}
 
@@ -3761,7 +3772,13 @@ function TradeRoomPageSession({
                   </div>
                 ) : null}
 
-                {primaryAction ? (
+                {((primaryAction?.mode === "status" && primaryAction.command === "complete_trade")
+                  || (request.termsProposal?.partialDelivery && hasPendingTradeTerms && [request.sellerId, request.buyerId].includes(actor.id))) ? (
+                  <ActualDeliveryFields key={deliveryKey} request={request} locale={roomLocale} seller={isSeller} value={actualSoldAmount}
+                    disabled={actionBusy || adjustingAmount || room.hasOpenDispute}
+                    onValue={value => setDeliveryDraft({ key: deliveryKey, value })} onChange={() => fetchRoom(true)} />
+                ) : null}
+                {primaryAction && !(primaryAction.mode === "status" && primaryAction.command === "complete_trade" && canonicalizeTradeAmount(actualSoldAmount) !== canonicalizeTradeAmount(request.usdtAmount)) ? (
                   <div data-testid="trade-primary-action" className="space-y-2">
                     <Button variant="exchange"
                       type="button"
@@ -3786,7 +3803,7 @@ function TradeRoomPageSession({
                     ) : null}
 
                   </div>
-                ) : !hasPendingTradeTerms ? (
+                ) : !primaryAction && !hasPendingTradeTerms ? (
                   <p className="text-sm text-[#9CA3AF]">{roomText(roomLocale, isAr ? "لا يوجد إجراء مطلوب الآن." : "No required action at this moment.", "No required action at this moment.")}</p>
                 ) : null}
                 {primaryAction?.mode === "upload" && !primaryRevealsBankDetails ? (

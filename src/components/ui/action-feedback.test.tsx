@@ -165,6 +165,14 @@ describe("action result navigation", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it("instantly reveals a marked result when reduced motion is off", () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+    render(<ActionFeedback data-feedback-scroll="instant">Listing submitted for review.</ActionFeedback>);
+    flush();
+    expect(document.activeElement).toBe(screen.getByRole("status"));
+    expect(scroll).toHaveBeenCalledWith({ behavior: "instant", block: "center", inline: "nearest" });
+  });
+
   it("honors reduced-motion preferences", () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
     render(<ActionFeedback>Saved.</ActionFeedback>); flush();

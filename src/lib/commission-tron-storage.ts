@@ -2,6 +2,7 @@ import "server-only";
 import { readNewTronRoute } from "./commission-tron-route";
 import type { Pool } from "pg";
 import { getRuntimePostgresPool } from "./postgres-runtime";
+import { isExplicitLocalProductionE2eRuntime } from "./runtime-safety";
 
 export async function readTronFeeStorageReady(pool: Pick<Pool, "query">): Promise<boolean> {
   const result = await pool.query<{ ready: boolean }>(`SELECT
@@ -38,7 +39,10 @@ export async function commissionRecipientCutoverAt(pool: Pick<Pool, "query"> | n
   const localTime = local ? Date.parse(local.activatedAt) : null;
   const localActive = localTime !== null && localTime <= Date.now() ? localTime : null;
   if (!pool) {
-    if (process.env.NODE_ENV === "production") throw new Error("Fee routing policy is unavailable");
+    // The loopback browser fixture stores trades in memory and has no persisted routing policy.
+    const isolatedFixture = process.env.ALPHA_EXCHANGE_FORCE_INMEMORY_REPOSITORY === "1"
+      && isExplicitLocalProductionE2eRuntime();
+    if (process.env.NODE_ENV === "production" && !isolatedFixture) throw new Error("Fee routing policy is unavailable");
     return localActive;
   }
   const relation = await pool.query<{ exists: boolean }>(

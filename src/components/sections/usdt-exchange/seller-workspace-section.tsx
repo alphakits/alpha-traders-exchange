@@ -1426,6 +1426,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                 {listingCreateResult ? (
                   <ActionFeedback revealKey={listingCreateResult}
                     id="listing-publish-result"
+                    data-feedback-scroll={listingCreateResult.tone === "success" ? "instant" : undefined}
                     tabIndex={-1}
                     role={listingCreateResult.tone === "error" ? "alert" : "status"}
                     aria-live={listingCreateResult.tone === "error" ? "assertive" : "polite"}

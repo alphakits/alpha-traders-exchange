@@ -106,10 +106,11 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     const body = await readMobileJsonBody(request);
     const action = String(body?.action ?? "").trim();
-    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms"].includes(action)) {
+    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms", "report_partial_delivery", "confirm_partial_delivery"].includes(action)) {
       const rate = checkRateLimit({ headers: request.headers, key: "mobile:trade:terms", identifier: auth.user.id, maxRequests: 20, windowMs: 60_000 });
       if (!rate.allowed) return mobileError("RATE_LIMITED", requestId, locale, 429);
       const updated = await updateTradeTerms({ clientPlatform: "mobile", requestId: params.requestId, actorUserId: auth.user.id, action: action as Parameters<typeof updateTradeTerms>[0]["action"], value: String(body?.value ?? ""), proposalId: String(body?.proposalId ?? ""), expectedUpdatedAt: String(body?.expectedUpdatedAt ?? ""), safetyAcknowledged: body?.safetyAcknowledged === true,
+        actualCash: typeof body?.actualCash === "string" ? body.actualCash : undefined,
         cardlessCashAmount: body?.cardlessCashAmount == null ? undefined : String(body.cardlessCashAmount) });
       after(() => deliverCommittedTradeProposalEmail(updated));
       return mobileJson({ trade: toMobileTradeSummary(updated, auth.user.id), actions: toMobileTradeActions(updated, auth.user.id) }, requestId);
@@ -154,6 +155,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       nextStatus,
       completionMode: isSellerCompletion ? "seller" : isCashTradeCompletion ? "cash_trade" : undefined,
       usdtSentConfirmed: body?.usdtSentConfirmed === true,
+      actualSoldAmount: body?.actualSoldAmount === undefined ? undefined : typeof body.actualSoldAmount === "string" ? body.actualSoldAmount : "",
       safetyAcknowledged: body?.safetyAcknowledged === true,
       cardlessWithdrawalCode: isCardlessCodeSubmission ? String(body?.withdrawalCode ?? "") : undefined,
       cardlessVerificationKind: isCardlessCodeSubmission ? String(body?.verificationKind ?? "") : undefined,

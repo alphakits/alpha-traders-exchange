@@ -81,8 +81,9 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     const rawBody = body as Record<string, unknown>;
     const action = String(rawBody.action ?? "").trim();
-    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms"].includes(action)) {
+    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms", "report_partial_delivery", "confirm_partial_delivery"].includes(action)) {
       const updated = await updateTradeTerms({ requestId: requestId, actorUserId: user.id, action: action as Parameters<typeof updateTradeTerms>[0]["action"], value: String(rawBody?.value ?? ""), proposalId: String(rawBody?.proposalId ?? ""), expectedUpdatedAt: String(rawBody?.expectedUpdatedAt ?? ""), safetyAcknowledged: rawBody?.safetyAcknowledged === true,
+        actualCash: typeof rawBody?.actualCash === "string" ? rawBody.actualCash : undefined,
         cardlessCashAmount: rawBody?.cardlessCashAmount == null ? undefined : String(rawBody.cardlessCashAmount) });
       after(() => deliverCommittedTradeProposalEmail(updated));
       return NextResponse.json({ request: sanitizePurchaseRequestForActor(updated, user.id, user.role) }, { headers: PRIVATE_NO_STORE_HEADERS });
@@ -149,6 +150,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       acceptCounterOfferId: action === "accept_counter_offer" ? String(rawBody.proposalId ?? "") : undefined,
       completionMode: isSellerCompletion ? "seller" : isCashTradeCompletion ? "cash_trade" : undefined,
       usdtSentConfirmed: rawBody?.usdtSentConfirmed === true,
+      actualSoldAmount: rawBody?.actualSoldAmount === undefined ? undefined : typeof rawBody.actualSoldAmount === "string" ? rawBody.actualSoldAmount : "",
       safetyAcknowledged,
       cardlessWithdrawalCode: isCardlessCodeSubmission ? String(rawBody.withdrawalCode ?? "") : undefined,
       cardlessVerificationKind: isCardlessCodeSubmission ? String(rawBody.verificationKind ?? "") : undefined,

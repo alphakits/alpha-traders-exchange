@@ -368,6 +368,7 @@ export function localizedTimelineMessage(event: TradeTimelineEntry, isAr: boolea
     usdt_release_started: "بدأت مرحلة إرسال USDT.",
     usdt_sent: "أكد البائع إرسال USDT.",
     trade_completed: "اكتملت الصفقة بنجاح.",
+    completed_trade_corrected: "صحح مالك المنصة الصفقة المكتملة.",
     trade_timed_out: "انتهت مهلة الصفقة.",
     trade_locked: "تم قفل الصفقة للمراجعة.",
     review_unlocked: "أصبح تقييم الصفقة متاحاً.",

@@ -1,3 +1,4 @@
+import { hasOwnerCorrectedReceipt, type TradeCompletionReceipt } from "./trade-receipt";
 import {
   calculateBuyerCommissionAmount,
   calculateLegacySellerCommissionAmount,
@@ -29,7 +30,17 @@ export function calculateTradeFinancialBreakdown(trade: {
   pricePerUsdt: string;
   feePolicyVersion?: string;
   commissionCalculationVersion?: string;
+  completionReceipt?: TradeCompletionReceipt;
 }): TradeFinancialBreakdown | null {
+  const receipt = trade.completionReceipt;
+  if (receipt && hasOwnerCorrectedReceipt(receipt)) {
+    if (receipt.baseFiatAmount == null || receipt.buyerFeeFiat == null || receipt.sellerFeeUsdt == null
+      || receipt.buyerFeeUsdt == null || receipt.totalPlatformFeeUsdt == null) return null;
+    return {
+      subtotal: receipt.baseFiatAmount, buyerFiatFee: receipt.buyerFeeFiat, fiatAmount: receipt.fiatAmount,
+      sellerFeeUsdt: receipt.sellerFeeUsdt, buyerFeeUsdt: receipt.buyerFeeUsdt, totalCommissionUsdt: receipt.totalPlatformFeeUsdt,
+    };
+  }
   const includesBuyerFee = trade.feePolicyVersion === MARKETPLACE_FEE_POLICY;
   const preciseCommission = trade.commissionCalculationVersion === COMMISSION_CALCULATION_VERSION;
   const subtotal = calculateFiatAmount(trade.usdtAmount, trade.pricePerUsdt);

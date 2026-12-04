@@ -952,6 +952,7 @@ export type MobileTradeTimelineEvent =
   | "request_cancelled"
   | "buyer_confirmed_receipt"
   | "buyer_confirmation_overdue"
+  | "completed_trade_corrected"
   | "trade_closed_manually"
   | "trade_inactivity_warning_sent"
   | "bank_details_revealed";
@@ -963,6 +964,8 @@ export interface TradeTermsProposal {
   pricePerUsdt: string;
   usdtAmount: string;
   fiatAmount: string;
+  /** Face-to-face delivery attestation; both parties must confirm the same actual cash and USDT. */
+  partialDelivery?: { originalUsdtAmount: string; originalFiatAmount: string; currency: string; reportedAgainst?: string };
   /** Preserve the calculation that was shown when this proposal was issued. */
   calculationPolicy?: "cardless_fixed_cash_v1" | "fixed_usdt_v2" | "cardless_selected_cash_v2";
   /** Explicit seller selection for cardless_selected_cash_v2; never inferred or rounded. */
@@ -1055,6 +1058,7 @@ export interface MobileTradeDetail extends MobileTradeSummary {
     canConfirmReceived: boolean;
     canCompleteFaceToFace: boolean;
     canCompleteTrade?: boolean;
+    canReportPartialCashDelivery?: boolean;
     canOpenDispute: boolean;
     canSubmitReview: boolean;
     canReviewBuyer?: boolean;

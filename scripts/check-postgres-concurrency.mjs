@@ -12,6 +12,12 @@ await mkdir(output, { recursive: true });
 const workerFile = path.resolve("tmp/postgres-audit/worker.cjs");
 await build({ entryPoints: ["scripts/integration/exchange-worker.ts"], outfile: workerFile, bundle: true,
   platform: "node", format: "cjs", packages: "external", tsconfig: "tsconfig.json", sourcemap: true,
+  // Some financial readers import the runtime beside their source file. Resolve them
+  // to the same loopback-only pool and timing instrumentation as the path alias.
+  plugins: [{ name: "audit-runtime", setup(bundle) {
+    bundle.onResolve({ filter: /^\.\/postgres-runtime$/ }, args =>
+      args.resolveDir === path.resolve("src/lib") ? { path: path.resolve("scripts/integration/postgres-runtime.ts") } : undefined);
+  } }],
   alias: { "server-only": path.resolve("src/test/server-only.ts"),
     "@/lib/postgres-runtime": path.resolve("scripts/integration/postgres-runtime.ts"),
     "@alpha-traders/contracts": path.resolve("packages/contracts/src/index.ts") } });
@@ -127,6 +133,9 @@ try {
   }
   const baselineMigration = await readFile("supabase/migrations/20261017003000_runtime_table_baseline.sql", "utf8");
   await pool.query(baselineMigration);
+  // Owner fee assignments query the effective recipient policy in production mode.
+  // Initialize the real migration with its default (no cutover) for this historical fixture.
+  await pool.query(await readFile("supabase/migrations/20261127020100_retire_legacy_commission_instructions.sql", "utf8"));
   const historyMigration = await readFile("supabase/migrations/20261017212857_commission_deposit_scan_progress.sql", "utf8");
   await pool.query(historyMigration);
   await pool.query(historyMigration);

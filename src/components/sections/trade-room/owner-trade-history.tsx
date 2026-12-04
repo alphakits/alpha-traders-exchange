@@ -10,6 +10,7 @@ import { FileClock, MessageCircle, ShieldCheck } from "lucide-react";
 import { localizeCardlessWithdrawalMessage, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 import { Button } from "@/components/ui/button";
 import { TradeOwnerActions } from "@/components/admin/trade-owner-actions";
+import { OwnerCorrectionAuditDetail } from "@/components/admin/completed-trade-correction";
 import { TradeEvidenceViewer } from "./trade-evidence-viewer";
 import { TradeReceiptPanel } from "./trade-receipt-panel";
 import { currencyText } from "@/components/ui/currency-text";
@@ -315,6 +316,7 @@ export function OwnerTradeHistory({ locale, room, onUpdated }: { locale: "ar" | 
       </div>)}
       {auditLogs.length ? <ol className="mt-4 space-y-3">{auditLogs.map((entry) => <li key={entry.id} className="rounded-xl border border-white/10 p-3 text-sm">
         <p dir="auto" className="whitespace-pre-wrap break-words">{currencyText(localizeTradeRoomSystemMessage(entry.details || entry.action.replaceAll("_", " "), roomLocale).text)}</p>
+        <OwnerCorrectionAuditDetail value={entry.newValue} requestId={request.id} locale={roomLocale} />
         {entry.reason ? <p dir="auto" className="mt-2 whitespace-pre-wrap break-words">{currencyText(entry.reason)}</p> : null}
         <time dateTime={entry.createdAt} className="mt-2 block text-xs text-[#9CA3AF]">{date(entry.createdAt)}</time>
       </li>)}</ol> : null}

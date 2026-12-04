@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type TestInfo } from "@playwright/test";
+import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import sharp from "sharp";
 import { OFFLINE_ACCOUNTS, OFFLINE_HEADERS, OFFLINE_PASSWORD, seedOfflineFixture } from "../scripts/usdt-request-offline-fixture.mjs";
 import type { AlphaExchangeDb, PurchaseRequest } from "../src/types/alpha-exchange";
@@ -44,6 +44,9 @@ async function blockExternalBrowserRequests(context: BrowserContext) {
   };
   for (const page of context.pages()) observePage(page);
   context.on("page", observePage);
+  // Playwright's HTTP interception does not cover live market WebSockets.
+  await context.routeWebSocket(url => !["127.0.0.1", "localhost"].includes(url.hostname),
+    socket => socket.close({ code: 1000, reason: "Offline fixture" }));
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
     return ["127.0.0.1", "localhost"].includes(url.hostname) ? route.continue() : route.abort("blockedbyclient");
@@ -53,6 +56,9 @@ async function state(api: APIRequestContext) {
   const response = await api.get("/api/testing/alpha-exchange-state", { headers: OFFLINE_HEADERS });
   expect(response.ok()).toBe(true);
   return await response.json() as AlphaExchangeDb;
+}
+async function expectRequestAmount(page: Page, amount: string) {
+  await expect(page.getByTestId("request-card").getByRole("heading", { level: 2, name: `${amount} USDT`, exact: true })).toBeVisible();
 }
 async function pasteAmount(input: Locator, text: string) {
   // Exercise the actual paste handler without changing the user's clipboard.
@@ -96,8 +102,11 @@ async function renderedColors(element: Locator) {
       const value = channel / 255;
       return sum + (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][index];
     }, 0);
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = style.borderTopColor; context.fillRect(0, 0, 1, 1);
+    const border = Array.from(context.getImageData(0, 0, 1, 1).data);
     const foregroundLuminance = luminance(rgba); const backgroundLuminance = luminance(background);
-    return { rgba, background, contrast: (Math.max(foregroundLuminance, backgroundLuminance) + 0.05) / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05) };
+    return { rgba, background, border, contrast: (Math.max(foregroundLuminance, backgroundLuminance) + 0.05) / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05) };
   });
   let colors = await measure();
   if (colors === null) {
@@ -116,11 +125,20 @@ async function expectGreenText(element: Locator) {
   expect(alpha).toBe(255);
   expect(contrast, "Money is legible against its composited solid background").toBeGreaterThanOrEqual(4.5);
 }
-async function expectBlueAction(element: Locator) {
-  const { background: [red, green, blue], contrast } = await renderedColors(element);
-  expect(blue, "Primary actions use a blue surface").toBeGreaterThan(red + 35);
-  expect(blue).toBeGreaterThan(green + 20);
-  expect(contrast, "Blue action labels stay readable").toBeGreaterThanOrEqual(4.5);
+async function expectExchangeAction(element: Locator) {
+  await expect(element).toBeEnabled();
+  // Enabling or hovering a control animates its surface and border together.
+  await expect(async () => {
+    const { background: [red, green, blue], border: [borderRed, borderGreen, borderBlue, borderAlpha], contrast } = await renderedColors(element);
+    expect(blue, "Exchange actions use a dark navy surface").toBeLessThan(80);
+    expect(blue).toBeGreaterThan(red + 12);
+    expect(blue).toBeGreaterThan(green + 5);
+    expect(borderBlue, "The blue border distinguishes the action from the surface").toBeGreaterThan(blue + 50);
+    expect(borderBlue).toBeGreaterThan(borderRed + 40);
+    expect(borderBlue).toBeGreaterThan(borderGreen + 15);
+    expect(borderAlpha).toBe(255);
+    expect(contrast, "Action labels stay readable").toBeGreaterThanOrEqual(4.5);
+  }).toPass({ timeout: 5_000 });
   let bounds = await element.boundingBox();
   if (bounds === null) {
     await expect.poll(async () => {
@@ -256,24 +274,24 @@ function notificationEngagementDestinationFeed(baseURL: string, actorId: string)
   };
 }
 
-function sellerNavigationFeeds(baseURL: string, actorId: string, expectedTrades: Array<{
-  id: string; status: string; perspective: "seller"; usdtAmount: string; fiatAmount: string;
-}>) {
+function tradeRoomNavigationFeeds(baseURL: string, side: "buyer" | "seller",
+  expected: Pick<PurchaseRequest, "id" | "buyerId" | "sellerId" | "status" | "usdtAmount" | "fiatAmount" | "pricePerUsdt">) {
+  // Focused Trade Rooms load their own participant snapshot and the signed-in
+  // account preferences. The marketplace ticker and dashboard feed live elsewhere.
   return [
-    marketDestinationFeed(baseURL),
     {
-      url: new URL("/api/alpha-exchange/seller/active-trades", baseURL).href,
-      label: "same seller and current active trades",
+      url: new URL(`/api/alpha-exchange/trade-room/${expected.id}`, baseURL).href,
+      label: "same trade, participants, terms and viewing side",
       validateBody: (body: unknown) => {
-        const value = body as { actorId?: unknown; trades?: Array<Record<string, unknown>>; error?: unknown } | null;
-        return value?.actorId === actorId && value.error === undefined && Array.isArray(value.trades)
-          && value.trades.length === expectedTrades.length
-          && expectedTrades.every(expected => value.trades!.some(trade => trade !== null && typeof trade === "object"
-            && trade.id === expected.id && trade.status === expected.status && trade.perspective === expected.perspective
-            && trade.usdtAmount === expected.usdtAmount && trade.fiatAmount === expected.fiatAmount));
+        const value = body as { request?: Partial<PurchaseRequest>; poke?: { counterpartRole?: unknown }; error?: unknown } | null;
+        const request = value?.request;
+        return value?.error === undefined && request?.id === expected.id && request.buyerId === expected.buyerId
+          && request.sellerId === expected.sellerId && request.status === expected.status && request.usdtAmount === expected.usdtAmount
+          && request.fiatAmount === expected.fiatAmount && request.pricePerUsdt === expected.pricePerUsdt
+          && value?.poke?.counterpartRole === (side === "seller" ? "buyer" : "seller");
       },
     },
-    notificationEngagementDestinationFeed(baseURL, actorId),
+    notificationEngagementDestinationFeed(baseURL, side === "seller" ? expected.sellerId : expected.buyerId),
   ];
 }
 
@@ -316,16 +334,13 @@ test("a seller counters 3.20 to 3.40, all ILS totals update, and wallet sharing 
     await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("3,434.00");
     await expect(sellerPage.getByTestId("trade-adjustment-preview").getByTestId("trade-subtotal")).toContainText("3,400.00");
     await expect(sellerPage.getByTestId("trade-adjustment-preview").getByTestId("trade-buyer-fee")).toContainText("34.00");
-    await expect(sellerPage.getByTestId("trade-adjustment-preview").getByTestId("trade-total-commission")).toContainText("20 USDT");
+    await expect(sellerPage.getByTestId("trade-adjustment-preview").getByTestId("trade-total-commission").locator("dd")).toHaveText("20.00 USDT");
     const proposed = sellerPage.waitForResponse(r => new URL(r.url()).pathname === api && r.request().method() === "PATCH");
     await send.click();
     expect((await proposed).ok()).toBe(true);
     // This reload was observed cancelling an old-document notification fetch.
     // The new document must prove the exact buyer identity and preferences.
-    await browserErrorAudit.navigate(buyerPage, () => buyerPage.reload(), [
-      marketDestinationFeed(baseURL!),
-      notificationEngagementDestinationFeed(baseURL!, setup.users.find(user => user.email === OFFLINE_ACCOUNTS.buyer.email)!.id),
-    ]);
+    await browserErrorAudit.navigate(buyerPage, () => buyerPage.reload(), tradeRoomNavigationFeeds(baseURL!, "buyer", purchase));
     await expect(buyerPage.locator("#chat textarea")).toHaveCount(0);
     await expect(buyerPage.getByTestId("inclusive-payment-total")).toContainText("Proposed total — awaiting buyer approval");
     await expect(buyerPage.getByTestId("inclusive-payment-total")).toContainText("3,434.00");
@@ -333,11 +348,10 @@ test("a seller counters 3.20 to 3.40, all ILS totals update, and wallet sharing 
     await buyerPage.getByRole("button", { name: "Accept these terms" }).click();
     const response = await accepted;
     expect(response.ok(), await response.text()).toBe(true);
-    expect((await response.json()).request).toMatchObject({ status: "accepted", usdtAmount: "1000", pricePerUsdt: "3.40", fiatAmount: "3434.00" });
-    await browserErrorAudit.navigate(sellerPage, () => sellerPage.reload(), sellerNavigationFeeds(baseURL!,
-      setup.users.find(user => user.email === OFFLINE_ACCOUNTS.seller.email)!.id,
-      [{ id: purchase.id, status: "accepted", perspective: "seller", usdtAmount: "1000", fiatAmount: "3434.00" }],
-    ));
+    const acceptedPurchase = (await response.json()).request as PurchaseRequest;
+    expect(acceptedPurchase).toMatchObject({ id: purchase.id, buyerId: purchase.buyerId, sellerId: purchase.sellerId,
+      status: "accepted", usdtAmount: "1000", pricePerUsdt: "3.40", fiatAmount: "3434.00" });
+    await browserErrorAudit.navigate(sellerPage, () => sellerPage.reload(), tradeRoomNavigationFeeds(baseURL!, "seller", acceptedPurchase));
     for (const [side, shareWallet] of [[buyerPage, true], [sellerPage, false]] as const) {
       const form = side.locator("#chat form");
       await form.getByRole("button", { name: shareWallet ? "Add wallet address" : /Add network/ }).click();
@@ -351,10 +365,7 @@ test("a seller counters 3.20 to 3.40, all ILS totals update, and wallet sharing 
     await sellerPage.bringToFront();
     // Keep native old-document diagnostics, and require fresh browser reads
     // from this seller's new document for every affected endpoint.
-    await browserErrorAudit.navigate(sellerPage, () => sellerPage.reload(), sellerNavigationFeeds(baseURL!,
-      setup.users.find(user => user.email === OFFLINE_ACCOUNTS.seller.email)!.id,
-      [{ id: purchase.id, status: "accepted", perspective: "seller", usdtAmount: "1000", fiatAmount: "3434.00" }],
-    ));
+    await browserErrorAudit.navigate(sellerPage, () => sellerPage.reload(), tradeRoomNavigationFeeds(baseURL!, "seller", acceptedPurchase));
     await expect(sellerPage.getByTestId("trade-chat-messages")).toContainText(wallet);
   } finally { await Promise.all([buyer.close(), seller.close()]); }
 });
@@ -436,8 +447,8 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await login(buyer.request, "buyer"); await login(seller.request, "seller");
     await buyerPage.goto("/en/usdt-exchange/requests");
     await expect(buyerPage.getByRole("heading", { name: "Request USDT", exact: true })).toBeVisible();
-    await expectBlueAction(buyerPage.getByRole("button", { name: "Create a request", exact: true }));
-    await expectBlueAction(buyerPage.getByRole("button", { name: "My buying requests", exact: true }));
+    await expectExchangeAction(buyerPage.getByRole("button", { name: "Create a request", exact: true }));
+    await expectExchangeAction(buyerPage.getByRole("button", { name: "My buying requests", exact: true }));
     await expectBlueText(buyerPage.getByRole("list", { name: "Request steps" }).locator('[aria-current="step"]'));
     await buyerPage.getByRole("button", { name: "Create a request", exact: true }).click();
     const amount = buyerPage.getByLabel("Amount (USDT)", { exact: true });
@@ -450,7 +461,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await expectGreenText(buyerPage.getByLabel("Requested price per USDT (ILS)", { exact: true }));
     await expectGreenMoney(buyerPage.getByRole("region", { name: "Price reference" }));
     await expectFees(buyerPage.getByRole("form", { name: "Request details" }), "16,500.00", "165.00", "16,665.00");
-    await expectBlueAction(buyerPage.getByRole("button", { name: "Publish request", exact: true }));
+    await expectExchangeAction(buyerPage.getByRole("button", { name: "Publish request", exact: true }));
     await buyerPage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await buyerPage.screenshot({ path: testInfo.outputPath("polished-buyer-form.png"), fullPage: true });
     const publication = buyerPage.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === root);
@@ -458,7 +469,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     expect((await publication).postDataJSON().terms.amount).toBe("5000");
     await expect(buyerPage).toHaveURL(/\/en\/usdt-exchange\/requests\/[^/]+$/);
     const demandId = buyerPage.url().split("/").pop()!;
-    await expect(buyerPage.getByTestId("request-card")).toContainText("5,000");
+    await expectRequestAmount(buyerPage, "5,000.00");
     await expectGreenMoney(buyerPage.getByTestId("request-card"));
     const buyerIdentity = buyerPage.getByTestId("request-card").getByTestId("request-counterparty-identity");
     await expect(buyerIdentity).toContainText(/AT-\d{6,7}/);
@@ -486,7 +497,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await expectGreenText(sellerPage.getByLabel("Your listing", { exact: false }));
     await expectGreenMoney(sellerPage.getByRole("form", { name: "Seller response" }));
     await expectFees(sellerPage.getByRole("form", { name: "Seller response" }), "16,750.00", "167.50", "16,917.50", true);
-    await expectBlueAction(sellerPage.getByRole("button", { name: "Send response", exact: true }));
+    await expectExchangeAction(sellerPage.getByRole("button", { name: "Send response", exact: true }));
     await sellerPage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await sellerPage.screenshot({ path: testInfo.outputPath("polished-seller-form.png"), fullPage: true });
     await sellerPage.getByRole("button", { name: "Send response", exact: true }).click();
@@ -531,7 +542,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await expect(sellerProfile).toHaveURL(/\/en\/u\/seller-[a-f0-9]+$/);
     await expect(sellerProfile.getByRole("main")).toContainText(/AT-\d{6,7}/);
     await sellerProfile.close();
-    await expectBlueAction(buyerPage.getByRole("button", { name: "Review response", exact: true }));
+    await expectExchangeAction(buyerPage.getByRole("button", { name: "Review response", exact: true }));
     await buyerPage.getByRole("button", { name: "Review response", exact: true }).click();
     const review = buyerPage.getByRole("form", { name: "Trade review" });
     await expectFees(review, "16,750.00", "167.50", "16,917.50");
@@ -541,7 +552,7 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await expect(review.getByRole("button", { name: "Open Trade Room", exact: true })).toBeDisabled();
     await receivingWallet.fill(wallet);
     await buyerPage.getByRole("checkbox", { name: "I checked the amount", exact: false }).check();
-    await expectBlueAction(buyerPage.getByRole("button", { name: "Open Trade Room", exact: true }));
+    await expectExchangeAction(buyerPage.getByRole("button", { name: "Open Trade Room", exact: true }));
     await expectBlueText(buyerPage.getByRole("list", { name: "Request steps" }).locator('[aria-current="step"]'));
     await buyerPage.evaluate(() => window.scrollTo(0, 0));
     await buyerPage.screenshot({ path: testInfo.outputPath("buyer-review-desktop.png"), fullPage: true });
@@ -557,10 +568,9 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await buyerPage.evaluate(() => window.scrollTo(0, 0));
     await buyerPage.screenshot({ path: testInfo.outputPath("trade-room-desktop.png"), fullPage: true });
     await sellerPage.bringToFront();
-    // Pending seller-side purchases are intentionally absent from the active
-    // header until acceptance. Prove that exact state for the same seller.
+    // The seller must load the same pending purchase and notification preferences.
     await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(`/en/trade-room/${tradeId}`),
-      sellerNavigationFeeds(baseURL!, stored.purchaseRequests[0].sellerId, []));
+      tradeRoomNavigationFeeds(baseURL!, "seller", stored.purchaseRequests[0]));
     await expect(sellerPage.getByTestId("trade-room-summary")).toBeVisible();
     const accepted = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${tradeId}`, { data: { status: "accepted", safetyAcknowledged: true } });
     expect(accepted.ok(), await accepted.text()).toBe(true);
@@ -685,7 +695,7 @@ for (const paymentMethod of ["Face-to-Face (Meet in Person)", "Cardless ATM With
           await cash.selectOption("1000"); await expectGreenText(cash);
           await expectReadableSelectPaint(cash, testInfo, "atm-cash-select-paint");
           await expectFees(form, "990.10", "9.90", "1,000.00");
-          await expect(form).toContainText("≈300");
+          await expect(cash.locator("..").getByText("300.03 USDT", { exact: true })).toBeVisible();
           await cash.scrollIntoViewIfNeeded();
           await page.screenshot({ path: testInfo.outputPath("atm-cash-selection-mobile.png") });
         } finally { await draft.close(); }
@@ -701,13 +711,13 @@ for (const paymentMethod of ["Face-to-Face (Meet in Person)", "Cardless ATM With
         try {
           await blockExternalBrowserRequests(preview);
           const page = await preview.newPage(); await page.goto(`/en/usdt-exchange/requests/${demand.id}`);
-          await expect(page.getByTestId("request-card")).toContainText(`≈${Math.round(Number(amount)).toLocaleString("en-US")}`);
+          await expectRequestAmount(page, "300.03");
           await page.getByRole("button", { name: "Review response", exact: true }).click();
           const review = page.getByRole("form", { name: "Trade review" });
           await expect(review.getByTestId("fee-breakdown")).toContainText("1,000.00");
           await expectFees(review, "990.10", "9.90", "1,000.00");
           await review.locator("summary").filter({ hasText: /exact USDT amount/i }).click();
-          await expect(review).toContainText(amount);
+          await expect(review.getByText(`${amount} USDT`, { exact: true })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
           await page.screenshot({ path: testInfo.outputPath("atm-review-mobile.png"), fullPage: true });
@@ -747,7 +757,7 @@ test("Arabic mobile request form renders RTL and publishes through the same API"
   const workspace = page.getByRole("region", { name: "طلبات الشراء", exact: true });
   await expect(workspace).toBeVisible();
   await expect(workspace).toHaveAttribute("dir", "rtl");
-  await expectBlueAction(page.getByRole("button", { name: "إنشاء طلب", exact: true }));
+  await expectExchangeAction(page.getByRole("button", { name: "إنشاء طلب", exact: true }));
   await page.getByRole("button", { name: "إنشاء طلب", exact: true }).click();
   const amount = page.getByLabel("المبلغ (USDT)", { exact: true });
   await pasteAmount(amount, "٥٬٠٠٠٫١٢");
@@ -756,10 +766,10 @@ test("Arabic mobile request form renders RTL and publishes through the same API"
   await expectGreenText(amount);
   await expectGreenText(page.getByLabel("السعر المطلوب لكل USDT (شيكل)", { exact: true }));
   await expectGreenMoney(page.getByRole("form"));
-  await expectBlueAction(page.getByRole("button", { name: "نشر الطلب", exact: true }));
+  await expectExchangeAction(page.getByRole("button", { name: "نشر الطلب", exact: true }));
   await page.getByRole("button", { name: "نشر الطلب", exact: true }).click();
   await expect(page).toHaveURL(/\/ar\/usdt-exchange\/requests\/[^/]+$/);
-  await expect(page.getByTestId("request-card")).toContainText("≈5,000");
+  await expectRequestAmount(page, "5,000.12");
   await expectGreenMoney(page.getByTestId("request-card"));
   await expectVisibleTextFits(page.getByTestId("request-card").getByTestId("request-counterparty-identity"));
   expect((await state(page.request)).usdtDemands?.[0].amount).toBe("5000.12");
@@ -774,6 +784,9 @@ for (const locale of ["en", "ar"] as const) {
     const buyer = await browser.newContext({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
     const seller = await browser.newContext({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
     await blockExternalBrowserRequests(buyer); await blockExternalBrowserRequests(seller);
+    // Load the bundled scanner in each new document before the app starts. A
+    // later page.addScriptTag can misattribute a concurrent WebKit CSP event.
+    await Promise.all([buyer.addInitScript({ path: axePath }), seller.addInitScript({ path: axePath })]);
     const buyerPage = await buyer.newPage(); const sellerPage = await seller.newPage();
     const ar = locale === "ar";
     const audit = async (page: import("@playwright/test").Page, stage: string) => {
@@ -789,7 +802,6 @@ for (const locale of ["en", "ar"] as const) {
       // partly passing beneath the sticky header after form navigation.
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-      await page.addScriptTag({ path: axePath });
       const result = await page.evaluate(async () => {
         const axe = (window as unknown as Window & { axe: typeof import("axe-core") }).axe;
         return axe.run(document.querySelector("main")!, {
@@ -814,7 +826,7 @@ for (const locale of ["en", "ar"] as const) {
       await buyerPage.keyboard.press("Tab");
       const amount = buyerPage.getByLabel(ar ? "المبلغ (USDT)" : "Amount (USDT)", { exact: true });
       await expectFocusedControlUnobscured(amount); await amount.fill("1000");
-      for (const label of ["500 USDT", "1,000 USDT", "5,000 USDT"]) {
+      for (const label of ["500.00 USDT", "1,000.00 USDT", "5,000.00 USDT"]) {
         await buyerPage.keyboard.press("Tab");
         await expectFocusedControlUnobscured(buyerPage.getByRole("button", { name: label, exact: true }));
       }
@@ -903,7 +915,7 @@ test("grouped drafts and invalid prices cannot publish, and a fresh quote restor
   await price.fill("3.30");
   await expect(publish).toBeEnabled();
   await publish.click();
-  await expect(page.getByTestId("request-card")).toContainText("5,000");
+  await expectRequestAmount(page, "5,000.00");
   expect((await state(page.request)).usdtDemands?.[0].amount).toBe("5000");
 });
 
@@ -992,7 +1004,7 @@ test("refreshing a changed request clears the seller's stale selection before se
     const renewed = await buyer.patch(`${root}/${demand.id}`, { data: { action: "renew", revision: demand.revision, terms: { ...terms, amount: "5000" } } });
     expect(renewed.ok(), await renewed.text()).toBe(true);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(page.getByTestId("request-card")).toContainText("5,000");
+    await expectRequestAmount(page, "5,000.00");
     await expect(listing).toHaveValue("");
     await expect(responseForm.getByRole("button", { name: "Send response", exact: true })).toBeDisabled();
     expect((await state(buyer)).usdtDemands?.[0].offers).toHaveLength(0);
@@ -1155,17 +1167,15 @@ for (const role of ["buyer", "seller"] as const) {
         await startEntryJourney(role === "seller" ? "/en/dashboard/seller" : "/en/dashboard", { width, height: 900 });
         await expect(page).toHaveURL(new RegExp(`/en/dashboard${role === "seller" ? "/seller" : ""}$`));
         const dashboardEntry = page.getByTestId("welcome-buy-requests");
-        const welcome = page.locator(".account-welcome").filter({ has: dashboardEntry });
+        const welcome = page.getByRole("region", { name: /Welcome back,/ }).filter({ has: dashboardEntry });
         await expect(welcome.getByRole("heading", { name: /Welcome back,/ })).toBeVisible();
         await expect(dashboardEntry).toHaveAccessibleName("Buy Requests");
         await expect(dashboardEntry).toHaveAttribute("href", `/en/usdt-exchange/requests?scope=${scope}`);
-        await expectBlueAction(dashboardEntry);
+        await expectExchangeAction(dashboardEntry);
         await expectVisibleTextFits(dashboardEntry);
         for (const action of await welcome.locator(".account-welcome__actions").locator("a,button").all()) {
           if (!await action.isVisible()) continue;
-          const { background: [red, green, blue] } = await renderedColors(action);
-          if (blue > red + 35 && blue > green + 20) await expectBlueAction(action);
-          else await expectBlueText(action);
+          await expectExchangeAction(action);
           await expectVisibleTextFits(action);
           const bounds = await action.boundingBox();
           expect(bounds!.height).toBeGreaterThanOrEqual(44);
@@ -1177,23 +1187,26 @@ for (const role of ["buyer", "seller"] as const) {
         await dashboardEntry.click();
         await expect(page).toHaveURL(new RegExp(`/en/usdt-exchange/requests\\?scope=${scope}$`));
         await expect(page.getByRole("button", { name: role === "seller" ? "Buyer requests · Sell USDT" : "My buying requests", exact: true })).toHaveAttribute("aria-pressed", "true");
-        await expect(page.getByTestId("request-card")).toContainText("5,000");
+        await expectRequestAmount(page, "5,000.00");
       }
       await startEntryJourney("/en/usdt-exchange", { width: 390, height: 844 });
       const exchangeEntry = page.getByRole("main").locator('a:not([data-testid="welcome-buy-requests"])').filter({ hasText: /^Buy Requests$/ });
       await expect(exchangeEntry).toHaveAttribute("href", `/en/usdt-exchange/requests?scope=${scope}`);
-      await expectBlueAction(exchangeEntry);
+      await expectExchangeAction(exchangeEntry);
       await exchangeEntry.click();
       await expect(page).toHaveURL(new RegExp(`/en/usdt-exchange/requests\\?scope=${scope}$`));
       for (const width of [320, 390, 768, 1024]) {
         await startEntryJourney(`/en/usdt-exchange/requests/${demand.id}`, { width, height: 844 });
-        const toggle = page.locator('summary[aria-label="Open menu"]');
+        const toggle = page.getByRole("button", { name: "Open menu", exact: true });
         await toggle.click();
-        const menu = toggle.locator("..");
+        const menu = page.getByRole("dialog", { name: "Menu", exact: true });
+        const tradeLinks = menu.getByRole("region", { name: "Trade", exact: true }).getByRole("link");
         const entry = menu.getByRole("link", { name: "Buy Requests", exact: true });
         await expect(entry).toHaveAttribute("href", `/en/usdt-exchange/requests?scope=${scope}`);
-        await expectBlueText(entry);
-        expect(await entry.evaluate(element => element.previousElementSibling?.textContent)).toMatch(/Alpha Exchange/);
+        await expect(tradeLinks.nth(0)).toHaveAccessibleName(/Alpha Exchange$/);
+        await expect(tradeLinks.nth(1)).toHaveAccessibleName("Buy Requests");
+        await expect(entry).toHaveAttribute("aria-current", "page");
+        expect((await renderedColors(entry)).contrast, "The selected menu label stays readable").toBeGreaterThanOrEqual(4.5);
         if (width === 320 || width === 390) {
           await entry.scrollIntoViewIfNeeded();
           await page.screenshot({ path: testInfo.outputPath(`${role}-menu-${width}px.png`) });
@@ -1201,16 +1214,17 @@ for (const role of ["buyer", "seller"] as const) {
         await entry.click();
         await expect(page).toHaveURL(new RegExp(`/en/usdt-exchange/requests\\?scope=${scope}$`));
         await expect(page.getByRole("button", { name: role === "seller" ? "Buyer requests · Sell USDT" : "My buying requests", exact: true })).toHaveAttribute("aria-pressed", "true");
-        await expectBlueAction(page.getByRole("button", { name: role === "seller" ? "Buyer requests · Sell USDT" : "My buying requests", exact: true }));
-        await expect(page.getByTestId("request-card")).toContainText("5,000");
-        await expect(toggle.locator("..")).not.toHaveAttribute("open", "");
+        await expectExchangeAction(page.getByRole("button", { name: role === "seller" ? "Buyer requests · Sell USDT" : "My buying requests", exact: true }));
+        await expectRequestAmount(page, "5,000.00");
+        await expect(toggle).toHaveAttribute("aria-expanded", "false");
+        await expect(menu).toBeHidden();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       }
       await page.setViewportSize({ width: 568, height: 320 });
-      const landscapeToggle = page.locator('summary[aria-label="Open menu"]');
-      await landscapeToggle.click();
-      const landscapeEntry = landscapeToggle.locator("..").getByRole("link", { name: "Buy Requests", exact: true });
-      const landscapePanel = landscapeToggle.locator("+ div");
+      await page.getByRole("button", { name: "Open menu", exact: true }).click();
+      const landscapeMenu = page.getByRole("dialog", { name: "Menu", exact: true });
+      const landscapeEntry = landscapeMenu.getByRole("link", { name: "Buy Requests", exact: true });
+      const landscapePanel = landscapeMenu.locator(".alpha-menu-scroll");
       // Hover waits for stable menu dimensions after the viewport change,
       // before we calculate the wheel distance from the panel and link bounds.
       await landscapePanel.hover();
@@ -1249,7 +1263,7 @@ test("buyer form stays readable without horizontal overflow from 320 to 1920 pix
   for (const width of [320, 375, 390, 768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(form.getByRole("button", { name: "Publish request", exact: true })).toBeEnabled();
-    await expectBlueAction(form.getByRole("button", { name: "Publish request", exact: true }));
+    await expectExchangeAction(form.getByRole("button", { name: "Publish request", exact: true }));
     await expectFees(form, "16,500.00", "165.00", "16,665.00");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `No overflow at ${width}px`).toBe(true);
     if (width === 320) {
@@ -1271,7 +1285,7 @@ test("buyer form stays readable without horizontal overflow from 320 to 1920 pix
   await form.getByTestId("fee-breakdown").scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("buyer-max-fees-320px.png") });
   await form.getByRole("button", { name: "Publish request", exact: true }).click();
-  await expect(page.getByTestId("request-card")).toContainText("≈1,000,000,000");
+  await expectRequestAmount(page, "1,000,000,000.00");
   await expect(page.getByTestId("request-card")).toContainText(longCity);
   await expectTextFits(page.getByTestId("request-card").getByText(longCity, { exact: false }));
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

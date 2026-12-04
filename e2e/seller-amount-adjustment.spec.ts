@@ -84,7 +84,7 @@ async function login(api: APIRequestContext, id: string, password: string) {
 }
 
 for (const method of methods) {
-  test(`seller adjustment through approval and settlement: ${method}`, async ({ browser, request, browserName }, info) => {
+  test(`seller adjustment through approval and settlement: ${method}`, { tag: "@offline-trade" }, async ({ browser, request, browserName }, info) => {
     test.setTimeout(150_000);
     const f = await fixture(request, method);
     const sellerFeeds = tradeRoomDestinationFeeds(f.id, f.listingId, f.sellerId, f.buyerId, "seller");
