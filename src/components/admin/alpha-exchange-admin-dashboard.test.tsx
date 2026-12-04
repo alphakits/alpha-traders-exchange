@@ -647,7 +647,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(within(dialog).getByRole("link", { name: "Open trade room history" }).getAttribute("href")).toBe("/en/trade-room/request-0?view=history");
   });
 
-  it.each(["current", "unavailable", "stale"] as const)("saves a dashboard correction once and reconciles a %s readback", async readback => {
+  it.each(["current", "unavailable", "stale"] as const)("saves a dashboard correction once and reconciles the %s readback", async readback => {
     navigationState.search = "section=purchase-requests";
     const trade = {
       id: "request-337", displayNumber: 337, buyerId: "buyer-1", buyerName: "Buyer", sellerId: "seller-1", listingId: listing.id,
@@ -700,7 +700,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
       if (readback === "unavailable") fireEvent(window, new Event("online"));
       else fireEvent.click(detail.getByRole("button", { name: "Refresh trade details" }));
     }
-    await waitFor(() => expect(detail.getByText("USDT Amount:").textContent).toContain("5,390"));
+    await detail.findByText(/^5,390(?:\.00)?$/, { selector: "bdi" });
     expect(detail.queryByText(warning)).toBeNull();
     fireEvent.click(openCorrection());
     expect(detail.getByRole<HTMLInputElement>("textbox", { name: "USDT sold" }).value).toBe("5390");
