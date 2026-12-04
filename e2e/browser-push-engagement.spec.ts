@@ -70,7 +70,7 @@ async function mockPushUi(page: Page, config: Config, mode: "prompt" | "blocked"
     const testWindow = window as Window & {
       __pushUiCalls?: number;
       __pushUiPermissionCalls?: number;
-      __pushUiEndpoint(path: string, method: string, body: unknown): Promise<{ status: number; body: unknown }>;
+      __pushUiEndpoint?(path: string, method: string, body: unknown): Promise<{ status: number; body: unknown }>;
     };
     const fetchResource = window.fetch.bind(window);
     window.fetch = async (input, init) => {
@@ -81,6 +81,7 @@ async function mockPushUi(page: Page, config: Config, mode: "prompt" | "blocked"
       const request = new Request(input, init);
       request.signal.throwIfAborted();
       const body = request.method === "GET" ? null : await request.json();
+      if (!testWindow.__pushUiEndpoint) throw new Error("Missing browser-push test binding.");
       const response = await testWindow.__pushUiEndpoint(url.pathname, request.method, body);
       request.signal.throwIfAborted();
       return Response.json(response.body, { status: response.status });

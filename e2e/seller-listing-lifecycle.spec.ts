@@ -926,50 +926,56 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
   expect(exchangeSectionOrder.requestsTop).toBeLessThan(exchangeSectionOrder.listingsTop);
 
   const commissionStatus = main.locator("#commission-status");
-  await expect(commissionStatus).toContainText("Choose one unpaid commission to pay.");
-  await expect(commissionStatus.getByRole("button", { name: /Trade #9201/ })).toHaveCount(1);
-  await expect(commissionStatus.getByRole("button", { name: /Trade #9202/ })).toHaveCount(1);
-  await expect(main.locator("#workspace-summary").getByRole("button", { name: /Commission Due:/ })).toContainText("2");
-
-  // A record-specific Pay Now action from the already-mounted exchange page
-  // must reveal the form in place. This regresses the mobile failure where a
-  // same-route push only jumped the seller back to the top of the page.
-  await commissionStatus.getByRole("button", { name: /Trade #9201/ }).click();
+  await expect(commissionStatus).toContainText("5.00 USDT");
+  const summaryCommission = main.locator("#workspace-summary").getByRole("button", { name: /Commission: Network, amount and payment status/ });
+  await expect(summaryCommission).toContainText("Open payment");
   const commissionPaymentPanel = main.locator("#commission-payment");
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/2\.\d{6} USDT/);
-  await expect(commissionPaymentPanel).toContainText("Send all 6 decimal places exactly as shown—do not round it.");
-  await commissionPaymentPanel.getByRole("button", { name: "Close commission payment" }).click();
-  await expect(commissionPaymentPanel).toHaveCount(0);
+  const checkout = commissionPaymentPanel.getByRole("region", { name: "Commission payment", exact: true });
+  const firstInvoice = `dashboard-commission-a-${suffix}`;
+  const secondInvoice = `dashboard-commission-b-${suffix}`;
+  const invoiceResponse = await seller.page.request.get("/api/alpha-exchange/my-listings");
+  expect(invoiceResponse.ok()).toBe(true);
+  const { commissionStatus: invoiceState } = await invoiceResponse.json() as {
+    commissionStatus: { payableRecords: { commissionId: string; relatedTradeDisplayNumber: number; amountDue: number; paymentAmountDue: number }[] };
+  };
+  expect(invoiceState.payableRecords).toHaveLength(2);
+  expect(invoiceState.payableRecords).toEqual(expect.arrayContaining([
+    expect.objectContaining({ commissionId: firstInvoice, relatedTradeDisplayNumber: 9201, amountDue: 2 }),
+    expect.objectContaining({ commissionId: secondInvoice, relatedTradeDisplayNumber: 9202, amountDue: 3 }),
+  ]));
+  await commissionStatus.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
 
-  // Leave exactly one commission unpaid so both Pay Now buttons shown in the
-  // seller's recording are exercised: Commission Status and Create Listing.
+  // Existing invoice notifications still open their individual six-decimal instructions.
+  async function checkInvoice(id: string) {
+    const record = invoiceState.payableRecords.find(item => item.commissionId === id);
+    if (!record) throw new Error("Missing seeded invoice.");
+    await seller.page.goto(`/en/usdt-exchange?commission=pay&commissionId=${encodeURIComponent(id)}#commission-payment`);
+    const previous = commissionPaymentPanel.getByTestId("commission-previous-payment-instructions");
+    await previous.locator(":scope > summary").click();
+    await expect(previous.getByTestId("commission-exact-payment-detail")).toHaveText(`${record.paymentAmountDue.toFixed(6)} USDT`);
+    await previous.getByRole("button", { name: "Close commission payment" }).click();
+    await expect(previous).toHaveCount(0);
+  }
+  await checkInvoice(firstInvoice);
+
   await updateRuntimeDb(seller.page.request, (db) => {
-    const firstCommission = db.commissionRecords.find((record) => record.id === `dashboard-commission-a-${suffix}`);
-    if (!firstCommission) throw new Error("First dashboard commission fixture was not found.");
-    firstCommission.paymentStatus = "paid";
-    firstCommission.paidAt = "2030-02-03T00:00:00.000Z";
-    firstCommission.updatedAt = firstCommission.paidAt;
+    const record = db.commissionRecords.find(item => item.id === firstInvoice);
+    if (!record) throw new Error("First dashboard commission fixture was not found.");
+    record.paymentStatus = "paid";
+    record.paidAt = "2030-02-03T00:00:00.000Z";
+    record.updatedAt = record.paidAt;
   });
-  await seller.page.reload({ waitUntil: "domcontentloaded" });
+  await seller.page.goto("/en/usdt-exchange");
   await expect(commissionStatus).toContainText("3.00 USDT");
+  await commissionStatus.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
+  await checkInvoice(secondInvoice);
 
-  await commissionStatus.getByRole("button", { name: "Pay Now", exact: true }).click();
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/3\.\d{6} USDT/);
-  await commissionPaymentPanel.getByRole("button", { name: "Close commission payment" }).click();
-  await expect(commissionPaymentPanel).toHaveCount(0);
-
+  await seller.page.goto("/en/usdt-exchange#create-listing");
   const createListingSection = main.locator("#create-listing");
-  await createListingSection.getByRole("button", { name: "Pay Now", exact: true }).click();
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/3\.\d{6} USDT/);
+  await createListingSection.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
 
   await updateRuntimeDb(seller.page.request, (db) => {
     for (const record of db.commissionRecords) {
@@ -981,7 +987,7 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
     }
   });
   await seller.page.reload({ waitUntil: "domcontentloaded" });
-  await expect(main.locator("#workspace-summary").getByRole("button", { name: /Commission Due:/ })).toHaveCount(0);
+  await expect(summaryCommission).toHaveCount(0);
   await expect(main.locator("#commission-status")).toContainText("No commission due");
 
   await seller.context.close();

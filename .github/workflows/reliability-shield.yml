@@ -234,10 +234,16 @@ jobs:
           docker run --rm --entrypoint node alpha-discord-worker:ci --check dist/discord-worker.js
           docker run --rm --entrypoint sh alpha-discord-worker:ci -c 'python3 --version && curl --version && test -r scripts/production_health.py'
 
-  critical-browser-flows:
-    name: Mobile and desktop critical flows
+  chromium-browser-shards:
+    name: Mobile and desktop critical flows (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PLAYWRIGHT_PORT: ${{ format('31{0}0', matrix.shard) }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -259,18 +265,69 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Verify the first click after section navigation
+        if: matrix.shard == 1
         run: node scripts/check-section-navigation.mjs --browser=chromium
 
       - name: Verify authenticated marketplace and Trade Room flows
-        run: npm run test:e2e
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/chromium-reports/shard-${{ matrix.shard }}.json
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4 --reporter=list,json
+
+      - name: Record the unsharded Chromium inventory
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/chromium-reports/discovery.json
+        run: npm run test:e2e -- --list --reporter=json --output="$RUNNER_TEMP/chromium-discovery"
 
       - name: Repeat commission fee and carry-forward acceptance without retries
+        if: matrix.shard == 2
         run: npm run test:e2e -- e2e/commission-carry-forward.spec.ts --retries=0 --repeat-each=3 --output=test-results/commission-repeat
 
       - name: Verify the bilingual trading journal and saved records
+        if: matrix.shard == 3
         run: |
           node scripts/build-journal-preview.mjs test-results/journal/Alpha-Traders-Trading-Journal.html
           node scripts/verify-journal-preview.mjs test-results/journal/Alpha-Traders-Trading-Journal.html
+
+      - name: Stage browser evidence at its release paths
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/chromium-evidence"
+          mkdir -p "$evidence"
+          if [[ -d test-results ]]; then mv test-results "$evidence/test-results"; fi
+          if [[ -d playwright-report ]]; then
+            mkdir -p "$evidence/playwright-report"
+            mv playwright-report "$evidence/playwright-report/shard-${{ matrix.shard }}"
+          fi
+      - name: Collect Chromium shard evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/chromium-evidence/
+          if-no-files-found: error
+          retention-days: 1
+
+  critical-browser-flows:
+    name: Mobile and desktop critical flows
+    if: always()
+    needs: chromium-browser-shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chromium-shard-*
+          merge-multiple: true
+      - name: Verify complete Chromium coverage and successful shard jobs
+        env:
+          SHARDS_RESULT: ${{ needs.chromium-browser-shards.result }}
+        run: |
+          node scripts/verify-chromium-shards.mjs test-results/chromium-reports 4
+          test "$SHARDS_RESULT" = success
 
       - name: Preserve journal screenshots and verification results
         if: always()
@@ -683,7 +740,7 @@ jobs:
   release-acceptance:
     name: Release acceptance
     if: always()
-    needs: [quality-gate, completed-trade-corrections, postgres-concurrency, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
+    needs: [quality-gate, completed-trade-corrections, postgres-concurrency, chromium-browser-shards, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -692,6 +749,7 @@ jobs:
           QUALITY_RESULT: ${{ needs.quality-gate.result }}
           CORRECTIONS_RESULT: ${{ needs.completed-trade-corrections.result }}
           DATABASE_RESULT: ${{ needs.postgres-concurrency.result }}
+          CHROMIUM_SHARDS_RESULT: ${{ needs.chromium-browser-shards.result }}
           BROWSER_RESULT: ${{ needs.critical-browser-flows.result }}
           PHONE_RESULT: ${{ needs.phone-verification-gate.result }}
           WEBKIT_RESULT: ${{ needs.webkit-browser-flows.result }}
@@ -702,6 +760,7 @@ jobs:
           test "$QUALITY_RESULT" = success
           test "$CORRECTIONS_RESULT" = success
           test "$DATABASE_RESULT" = success
+          test "$CHROMIUM_SHARDS_RESULT" = success
           test "$BROWSER_RESULT" = success
           test "$PHONE_RESULT" = success
           test "$WEBKIT_RESULT" = success

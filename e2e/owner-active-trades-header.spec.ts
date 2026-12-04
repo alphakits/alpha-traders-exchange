@@ -169,7 +169,8 @@ test.describe("Owner active trades in the shared website/app header", () => {
     const destination = await lastTrade.getAttribute("href");
     await lastTrade.click();
     await expect(page).toHaveURL(new RegExp(`${destination}$`));
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(header).toHaveCount(0);
+    await expect(page.getByRole("banner").getByRole("link", { name: "Back to Exchange", exact: true })).toBeVisible();
   });
 
   test("serves both active rooms to the owner without changing trade data", async ({ request }) => {

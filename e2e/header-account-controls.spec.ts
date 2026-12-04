@@ -27,11 +27,14 @@ test.describe("Responsive authenticated header", () => {
 
         for (const width of WIDTHS) {
           await page.setViewportSize({ width, height: 936 });
-          const menu = header.locator("details");
+          const menuButton = header.getByRole("button", { name: locale === "ar" ? "فتح القائمة" : "Open menu", exact: true });
+          const menu = header.getByRole("dialog", { name: locale === "ar" ? "القائمة" : "Menu", exact: true });
           if (width < 1280) {
-            await menu.locator("summary").click();
-            await expect(menu).toHaveAttribute("open", "");
-            await expect(menu.getByRole("link", { name: profileLabel, exact: true })).toBeVisible();
+            await menuButton.click();
+            await expect(menu).toBeVisible();
+            const account = menu.getByRole("link", { name: new RegExp(` · ${profileLabel}$`) });
+            await expect(account).toBeVisible();
+            await expect(account).toHaveAttribute("href", `/${locale}/profile`);
             await expect(menu.getByRole("button", { name: logoutLabel, exact: true })).toBeVisible();
           } else {
             await expect(header.getByRole("link", { name: profileLabel, exact: true })).toBeVisible();
@@ -50,7 +53,11 @@ test.describe("Responsive authenticated header", () => {
           });
           expect(geometry.clipped, `${locale} ${role} at ${width}px`).toEqual([]);
           expect(geometry.bodyWidth).toBeLessThanOrEqual(geometry.viewport);
-          if (width < 1280) await menu.locator("summary").press("Escape");
+          if (width < 1280) {
+            await page.keyboard.press("Escape");
+            await expect(menu).toBeHidden();
+            await expect(menuButton).toBeFocused();
+          }
 
           await header.getByRole("button", { name: locale === "ar" ? "الإشعارات" : "Notifications", exact: true }).click();
           const panel = header.getByTestId("notification-panel");
