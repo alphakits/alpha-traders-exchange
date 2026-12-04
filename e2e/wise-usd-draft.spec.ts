@@ -113,7 +113,7 @@ test("personal Wise USD accounts and Buy Request complete locally with private p
     await expect(page).toHaveURL(new RegExp(`/en/usdt-exchange/requests/${demand.id}$`));
     const publishedCard = page.getByTestId("request-card");
     await expect(publishedCard).toHaveCount(1);
-    await expect(publishedCard.getByRole("heading", { name: /1,000\s+USDT/ })).toBeVisible();
+    await expect(publishedCard.getByRole("heading", { level: 2, name: "1,000.00 USDT", exact: true })).toBeVisible();
     await expect(publishedCard).toContainText("USD 1.00");
     await expect(publishedCard).toContainText(/Bank Transfer.*Wise.*USD/);
     await expect(page.getByRole("region", { name: "Seller responses", exact: true })).toBeVisible();

@@ -107,17 +107,21 @@
   },
   "overrides": {
     "decode-uri-component": "$decode-uri-component",
-    "glob": "14.0.2",
-    "minimatch@^10.0.0": "11.0.1",
-    "minimatch@^11.0.0": "11.0.1",
-    "node-forge": "1.4.3",
+    "glob": "14.0.6",
+    "minimatch@^10.0.0": "11.0.8",
+    "minimatch@^11.0.0": "11.0.8",
+    "node-forge": "1.4.4",
     "zod": "$zod",
     "undici@^6.0.0": "6.29.1",
     "undici@^7.0.0": "7.30.1",
     "nanoid": "3.3.18",
     "postcss": "8.5.26",
     "shell-quote": "1.12.0",
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "cross-spawn@^7": "7.1.0",
+    "ws@^8": "8.23.0",
+    "ws@^7": "7.5.14",
+    "terser@^5": "5.51.3"
   },
   "allowScripts": {
     "@parcel/watcher@2.5.6": true,

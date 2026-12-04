@@ -39,6 +39,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned Chromium and WebKit runtimes
@@ -214,6 +216,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
 
@@ -246,6 +250,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
 
@@ -344,6 +350,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Install Chromium runtime
@@ -392,6 +400,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned WebKit runtime
@@ -558,6 +568,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned WebKit runtime
@@ -615,6 +627,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Prepare release web fixtures
+        uses: ./.github/actions/prepare-release-fixtures
       - name: Install locked dependencies
         run: npm ci
       - name: Verify pinned isolated browser runtime

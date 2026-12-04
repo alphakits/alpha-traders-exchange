@@ -111,20 +111,20 @@
     },
     {
       "name": "node-forge",
-      "version": "1.4.3",
+      "version": "1.4.4",
       "advisory": "GHSA-86w9-cpqp-85rv",
-      "source": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.3",
+      "source": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.4",
       "files": [
         {
           "path": "lib/rsa.js",
-          "originalSha256": "6632e195295ce76f6bb9131ee770dcd6cc1ee4ffac7906302208b00faf95a87f",
+          "originalSha256": "7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63",
           "edits": [],
-          "patchedSha256": "6632e195295ce76f6bb9131ee770dcd6cc1ee4ffac7906302208b00faf95a87f"
+          "patchedSha256": "7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63"
         }
       ],
-      "upstreamCommit": "936b24d939dc7261ee37982576f9cf2b410084ee",
+      "upstreamCommit": "7437e75874da8b4cffaf19ab0345696b7b2b1f31",
       "license": "(BSD-3-Clause OR GPL-2.0)",
-      "notes": "Upstream canonical DER verification supersedes the local nested-element and NULL-content backport. Version 1.4.3 also fixes GHSA-w4xr-hqv8-ch44, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, and GHSA-6889-vf6x-f3g5. The published package and upstream commit retain the reviewed RSA source hash and malformed-signature regression tests."
+      "notes": "The published RSA module matches the v1.4.4 release commit. It retains canonical DER signature validation and includes the upstream multi-prime RSA key fix for GHSA-w73w-hhm4-q25p."
     },
     {
       "name": "web-push",
