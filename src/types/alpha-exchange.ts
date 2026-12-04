@@ -568,6 +568,7 @@ export type TradeTimelineEventType =
   | "buyer_confirmation_overdue"
   | "trade_closed_manually"
   | "trade_inactivity_warning_sent"
+  | "completed_trade_corrected"
   | "bank_details_revealed";
 
 export interface TradeTimelineEntry {
@@ -910,7 +911,17 @@ export interface AdminAnnouncementRun {
 }
 
 export interface PurchaseRequest {
+  /** Revision token for transactional owner correction merges. */
+  completedTradeCorrectionId?: string;
   /** Server-owned receipt committed atomically with successful completion. */
+  /** Owner correction rules are retained for subsequent quantity changes. */
+  ownerCorrectedFees?: {
+    buyerFee: import("@/lib/completed-trade-correction-fees").CorrectionFeeRule;
+    sellerFee: import("@/lib/completed-trade-correction-fees").CorrectionFeeRule;
+    creditUsdt: string;
+    /** A zero-due correction closes the payable without turning its face value into a discount on a later revision. */
+    closedPayableIds: string[];
+  };
   completionReceipt?: import("@alpha-traders/contracts").TradeCompletionReceipt;
   buyerVolumeCredit?: BuyerVolumeCredit;
   /** Safe participant-facing provenance, without private owner audit details. */
@@ -1024,6 +1035,10 @@ export interface OwnerWalletCheckoutPolicy {
 }
 
 export interface CommissionRecord {
+  /** Additional receivable for an already settled trade. Original payment evidence stays with its original fee. */
+  correctionForRequestId?: string;
+  /** Marks this trade-backed fee as priced by an audited owner correction. */
+  ownerCorrectedAmount?: true;
   ownerResolution?: OwnerCommissionResolution;
   /** Audited owner exception for one unissued manual fee; never payment proof. */
   ownerCommissionException?: {
@@ -1187,6 +1202,7 @@ export interface MarketplaceEnforcementAuditEntry {
 }
 
 export type AuditAction =
+  | "trade_delivery_attestation"
   | "seller_approved"
   | "seller_verification_recorded"
   | "seller_rejected"

@@ -308,7 +308,7 @@ export function BuyerWorkspaceSection(props: BuyerWorkspaceSectionProps) {
                             <p className="text-sm font-semibold text-sky-100">{isAr ? "عرض جديد من البائع — ردك مطلوب" : "New seller offer — your response is needed"}</p>
                             <p dir="ltr" className="mt-2 break-words text-sm tabular-nums">{currencyText(`${pendingProposal.usdtAmount} USDT · ${pendingProposal.pricePerUsdt} ${request.currency}/USDT`)}</p>
                             <p className="mt-1 text-sm">{isAr ? "الإجمالي المقترح" : "Proposed total"}: {currencyText(`${pendingProposal.fiatAmount} ${request.currency}`)}</p>
-                            {request.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="mt-1 text-xs text-[#D1D5DB]">{isAr ? "يشمل عمولة المشتري 1%." : "Includes the buyer’s 1% fee."}</p> : null}
+                            {request.completionReceipt?.buyerFeeUsdt != null ? <p className="mt-1 text-xs text-[#D1D5DB]">{currencyText(isAr ? `عمولة المشتري: ${request.completionReceipt.buyerFeeUsdt} USDT.` : `Buyer fee: ${request.completionReceipt.buyerFeeUsdt} USDT.`)}</p> : request.feePolicyVersion === "buyer_seller_1pct_v1" ? <p className="mt-1 text-xs text-[#D1D5DB]">{isAr ? "يشمل عمولة المشتري 1%." : "Includes the buyer’s 1% fee."}</p> : null}
                             <Button type="button" variant="exchange" className="mt-3 min-h-11 w-full sm:w-auto" onMouseEnter={() => handlePrefetchTradeRoom(request.id)} onFocus={() => handlePrefetchTradeRoom(request.id)} onClick={() => handleOpenTradeRoom(request.id)}>{reviewOfferLabel}</Button>
                           </div> : null}
                           {isExpanded ? (

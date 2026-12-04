@@ -107,6 +107,7 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
   }, [onPreviewChange, previewActive, correctedAmount, correctedTotal, correctedPrice, request.id, request.updatedAt]);
   if (!["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status)) return null;
   if (![request.sellerId, request.buyerId].includes(actorId)) return null;
+  if (pending && proposal?.partialDelivery) return null;
   if (!pending && (!seller || (quantityFixed && !canCounter))) return null;
   const lockedMessage = roomText(roomLocale, isAr ? "المبلغ مقفل بعد إرسال الدفعة أو مشاركة رمز السحب أو تأكيد النقد أو بدء إرسال USDT." : "The amount is locked after payment is sent, a withdrawal code is shared, cash is confirmed, or USDT release starts.", "The amount is locked after payment is sent, a withdrawal code is shared, cash is confirmed, or USDT release starts.");
   const counterLockedMessage = roomText(roomLocale, isAr ? "العرض المقابل متاح فقط قبل قبول الصفقة." : "Counter-offers are only available before the trade is accepted.", "Counter-offers are only available before the trade is accepted.");

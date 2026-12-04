@@ -5,6 +5,7 @@ import { applyOwnerCommissionResolution, commissionIsResolved, OwnerCommissionVa
 import { assertOwnerCommissionStorageReady } from "./commission-owner-resolution-runtime";
 import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
 import { isOwnerDashboardAttachmentId, OwnerDashboardAttachmentError, ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
+import { PartialDeliveryError, recordPartialCashDelivery, type DeliveryAction } from "./partial-cash-delivery";
 import { parseTradeChatLocation, readTradeChatLocation, TRADE_LOCATION_MESSAGE } from "@alpha-traders/contracts";
 import { canShareTradeLocation, TRADE_LOCATION_UNAVAILABLE } from "@/lib/trade-location-policy";
 import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
@@ -13,6 +14,7 @@ import { isWisePaymentsEnabled } from "@/lib/wise-payments-capability";
 import { assertDemandActor, assertDemandEnabled, commitDemandMatch, isDemandReservedTrade, parseDemandMatchBinding, validateDemandMatch } from "@/lib/usdt-demand-policy";
 import { isRequestableMarketplaceListing, MAX_SELLER_ACTIVE_TRADES, minimumRequestableListingAmount } from "@/lib/requestable-listing";
 import { getMarketSnapshot as getDemandMarket } from "@/lib/market-service";
+import { assessedCommissions } from "./assessed-commissions";
 import { materializeCommissionShortfalls } from "./commission-shortfall-ledger";
 import type { BankTransferProvider, WiseUsdAccount, WiseUsdAccountSnapshot } from "@/types/wise";
 import { parseWiseUsdAccountDetails, maskWiseUsdAccount, createWiseUsdAccountSnapshot, getWiseUsdAccountFingerprint } from "@/lib/wise-bank-transfer";
@@ -71,6 +73,8 @@ import {
 } from "@/lib/marketplace-policy";
 import { evaluateSellerAchievements } from "@/lib/seller-achievements";
 import { runEnvValidation } from "@/lib/env-validation";
+import { StaleCompletedCorrectionSnapshotError } from "@/lib/completed-trade-correction-errors";
+import { isCompletedTradeCorrectionAudit, StaleListingCorrectionError } from "@/lib/completed-trade-correction-audit";
 import { getAlphaExchangeRepository, type ExchangeDatabaseClient, type SnapshotTableName, type TradeLifecycleTransaction } from "@/lib/alpha-exchange-repository";
 import { addRole, dedupeRoles, hasRole, isUserRole, normalizeRolesForUser, removeRole, resolvePrimaryRole } from "@/lib/roles";
 import { publishIsolatedRealtimeEvent, publishRealtimeEvent, type RealtimeEvent } from "@/lib/realtime";
@@ -384,7 +388,9 @@ let dbCache: { value: AlphaExchangeDb; updatedAt: number } | null = null;
 let dbReadInFlight: Promise<AlphaExchangeDb> | null = null;
 let dbWriteInFlight: Promise<void> = Promise.resolve();
 
+let storeCacheGeneration = 0;
 export function invalidateAlphaExchangeStoreCache() {
+  storeCacheGeneration += 1;
   dbCache = null;
   dbReadInFlight = null;
 }
@@ -1245,6 +1251,7 @@ function getCommissionAmountDueUsdt(db: AlphaExchangeDb, record: CommissionRecor
   const request = record.purchaseRequestId
     ? db.purchaseRequests.find((item) => item.id === record.purchaseRequestId)
     : undefined;
+  if (record.ownerCorrectedAmount || request?.ownerCorrectedFees) return sumCommissionAmounts([record.commissionAmount]);
   if (request) {
     if (isQaCommissionModeEnabled()) return 1;
     // The seller owes both shares on new-policy trades even if they failed to
@@ -2805,6 +2812,7 @@ const VALID_TRADE_TIMELINE_TYPES = {
   buyer_confirmation_overdue: true,
   trade_closed_manually: true,
   trade_inactivity_warning_sent: true,
+  completed_trade_corrected: true,
   bank_details_revealed: true,
 } satisfies Record<TradeTimelineEventType, true>;
 
@@ -3761,13 +3769,14 @@ async function readDb(options?: { bypassCache?: boolean; skipMaintenance?: boole
     return (await maintainMarketplaceSnapshot(cached)).snapshot;
   }
   if (!dbReadInFlight) {
+    const generation = storeCacheGeneration;
     dbReadInFlight = (async () => {
       try {
         const repository = await getAlphaExchangeRepository();
         const parsed = await repository.loadSnapshot();
         const normalized = normalizeDb(parsed);
         if (options?.skipMaintenance) {
-          dbCache = { value: normalized, updatedAt: Date.now() };
+          if (storeCacheGeneration === generation) dbCache = { value: normalized, updatedAt: Date.now() };
           return normalized;
         }
         const { snapshot, changed } = await maintainMarketplaceSnapshot(normalized);
@@ -3784,11 +3793,11 @@ async function readDb(options?: { bypassCache?: boolean; skipMaintenance?: boole
           });
         }
         if (!changed) {
-          dbCache = { value: snapshot, updatedAt: Date.now() };
+          if (storeCacheGeneration === generation) dbCache = { value: snapshot, updatedAt: Date.now() };
         }
         return snapshot;
       } finally {
-        dbReadInFlight = null;
+        if (storeCacheGeneration === generation) dbReadInFlight = null;
       }
     })();
   }
@@ -4659,6 +4668,7 @@ type ListingCreationWriteDelta = {
   newActivityLogs: AlphaExchangeActivityLogEntry[];
   newTrustHistoryEntries: TrustScoreChangeLog[];
   updatedTrustSnapshots: TrustSnapshotRecord[];
+  observedCorrectionIds: string[];
 };
 
 // Targeted read — fetches only the 11 tables required by createMarketplaceListing,
@@ -4675,21 +4685,11 @@ async function readDbForListingCreation(): Promise<{ db: AlphaExchangeDb; fromCa
   if (dbCache && now - dbCache.updatedAt <= DB_CACHE_TTL_MS) {
     return { db: structuredClone(dbCache.value), fromCache: true };
   }
-  if (!dbReadInFlight) {
-    dbReadInFlight = (async () => {
-      try {
-        const repository = await getAlphaExchangeRepository();
-        const partial = await repository.loadSnapshotForListingCreation();
-        const normalized = normalizeDb(partial);
-        ensureDisplayNumbers(normalized);
-        return normalized;
-      } finally {
-        dbReadInFlight = null;
-      }
-    })();
-  }
-  const db = await dbReadInFlight;
-  return { db: structuredClone(db), fromCache: false };
+  // The projection omits unrelated tables. Never share it via the full-store
+  // read promise used by account, trade and verification handlers.
+  const repository = await getAlphaExchangeRepository();
+  const partial = await repository.loadSnapshotForListingCreation();
+  return { db: normalizeDb(partial), fromCache: false };
 }
 
 // Targeted write — persists only the rows that changed during createMarketplaceListing.
@@ -4715,20 +4715,15 @@ async function writeDbForListingCreation(
       validateLatestBeforeCommit: validate, validateBeforeCommit: validate, cacheResult: false });
     return;
   }
+  const generation = storeCacheGeneration;
   const writeTask = dbWriteInFlight.then(async () => {
     const repository = await getAlphaExchangeRepository();
     await repository.saveListingCreationSnapshotTargeted(delta);
   });
   dbWriteInFlight = writeTask.catch(() => undefined);
-  try {
-    await writeTask;
-    if (fromCache) {
-      dbCache = { value: db, updatedAt: Date.now() };
-    } else {
-      dbCache = null;
-    }
-  } finally {
-    dbReadInFlight = null;
+  await writeTask;
+  if (storeCacheGeneration === generation) {
+    dbCache = fromCache ? { value: db, updatedAt: Date.now() } : null;
   }
 }
 
@@ -5946,6 +5941,31 @@ function publishCommittedMutationEvent(event: RealtimeEvent, source: "trade" | "
     logEvent("warn", { event: `${source}_realtime_publication`, outcome: "failed", reason: "delivery_failed", metadata: { eventType: event.type } });
   } catch {
     // Diagnostics must not turn a committed action into a failed response.
+  }
+}
+
+/** Publish only after the financial transaction commits. Durable records serve other replicas and reconnecting clients. */
+export function publishCompletedTradeCorrection(before: AlphaExchangeDb, after: AlphaExchangeDb, requestId: string) {
+  invalidateAlphaExchangeStoreCache();
+  const request = after.purchaseRequests.find(row => row.id === requestId);
+  if (!request) return;
+  publishCommittedMutationEvent({ type: "trade.status_changed",
+    payload: { requestId, request, status: request.status, publishedAtEpochMs: Date.now() } });
+  const previous = before.marketplaceListings.find(row => row.id === request.listingId);
+  const listing = after.marketplaceListings.find(row => row.id === request.listingId);
+  if (previous && listing) {
+    const recipient = privateListingEventRecipient(after, listing);
+    if (previous.availableAmount !== listing.availableAmount) publishCommittedListingEvent({ type: "listing.quantity_changed",
+      recipientUserId: recipient, payload: { listingId: listing.id, availableAmount: listing.availableAmount } });
+    if (previous.status !== listing.status) publishCommittedListingEvent({ type: "listing.status_changed",
+      recipientUserId: privateListingEventRecipient(before, previous) && recipient, payload: { listingId: listing.id, status: listing.status } });
+  }
+  const oldNotices = new Map(before.notifications.map(item => [item.id, item]));
+  for (const notification of after.notifications) {
+    const prior = oldNotices.get(notification.id);
+    if (notification.whatsappChannelOnly || (prior && notification.updatedAt === prior.updatedAt)) continue;
+    publishCommittedMutationEvent({ type: prior ? "notification.updated" : "notification.created",
+      recipientUserId: notification.userId, payload: { notification } });
   }
 }
 
@@ -9799,7 +9819,7 @@ export async function createMarketplaceListing(input: {
   responseTime: string;
   acceptedCommissionPolicy?: boolean;
   actorUserId: string;
-}) {
+}, correctionRetry = false): Promise<MarketplaceListing> {
   if (input.bankTransferProvider === "wise" || input.wiseAccountId) assertWisePaymentsRuntime();
   assertNoExchangeDirectContact(
     input.sellerDisplayName,
@@ -9808,7 +9828,12 @@ export async function createMarketplaceListing(input: {
     ...(input.photos ?? []),
   );
   const logProfile = createStoreProfileLogger("createMarketplaceListing");
-  const { db, fromCache } = await readDbForListingCreation();
+  // These two guarded paths use the general persistence API, which requires
+  // a complete, versioned baseline, including any earlier trade correction.
+  const requiresFullSnapshot = input.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired();
+  const { db, fromCache } = requiresFullSnapshot
+    ? { db: await readDb({ bypassCache: true }), fromCache: false }
+    : await readDbForListingCreation();
   logProfile("readDb");
   if (!input.acceptedCommissionPolicy) {
     throw new Error("You must confirm Alpha Traders commission policy (1% buyer + 1% seller = 2% total) before publishing a listing.");
@@ -9957,7 +9982,13 @@ export async function createMarketplaceListing(input: {
       newActivityLogs,
       newTrustHistoryEntries,
       updatedTrustSnapshots: db.trustSnapshots,
+      observedCorrectionIds: db.auditLogs.filter(isCompletedTradeCorrectionAudit).map(entry => entry.id),
     }, fromCache);
+  } catch (error) {
+    if (!(error instanceof StaleListingCorrectionError) && !(error instanceof StaleCompletedCorrectionSnapshotError)) throw error;
+    invalidateAlphaExchangeStoreCache();
+    if (correctionRetry) throw error;
+    return createMarketplaceListing(input, true);
   } finally { tradeMutationPublications.delete(db); }
   pendingPublications.notifications.forEach(publishNotificationPublication);
   pendingPublications.trustNotifications.forEach(publishNotificationPublication);
@@ -11151,7 +11182,8 @@ function acceptedCounterQuote(request: PurchaseRequest, listing?: MarketplaceLis
 export async function updateTradeTerms(input: {
   requestId: string; actorUserId: string;
   clientPlatform?: "mobile";
-  action: "counter_offer" | "propose_amount" | "propose_ils_amount" | "accept_amount" | "decline_terms" | "withdraw_terms";
+  action: "counter_offer" | "propose_amount" | "propose_ils_amount" | "accept_amount" | DeliveryAction;
+  actualCash?: string;
   value?: string; proposalId?: string; expectedUpdatedAt?: string; safetyAcknowledged?: boolean; cardlessCashAmount?: string;
 }) {
   let committed: PurchaseRequest | undefined;
@@ -11164,22 +11196,34 @@ export async function updateTradeTerms(input: {
     if (snapshot.disputes.some((item) => item.purchaseRequestId === request.id && item.status === "open")) throw new TradeBlockedError("trade-terms-invalid", "Resolve the dispute before changing trade terms.", input.requestId);
     const seller = request.sellerId === input.actorUserId;
     const proposal = request.termsProposal;
-    const creating = input.action === "counter_offer" || input.action === "propose_amount" || input.action === "propose_ils_amount";
+    const originalTerms = { usdtAmount: request.usdtAmount, fiatAmount: request.fiatAmount, pricePerUsdt: request.pricePerUsdt, proposal: proposal && { ...proposal } };
+    const partialAction = input.action === "report_partial_delivery" || input.action === "confirm_partial_delivery"
+      || Boolean(proposal?.partialDelivery && ["decline_terms", "withdraw_terms"].includes(input.action));
+    const creating = input.action === "report_partial_delivery" || input.action === "counter_offer" || input.action === "propose_amount" || input.action === "propose_ils_amount";
     if (request.bankTransferProvider === "wise" && (creating || input.action === "accept_amount")) assertWisePaymentsRuntime();
-    if ((creating || input.action === "accept_amount") && (areTradeAmountsLocked(request) || hasIrreversibleTradeProgress(snapshot, request))) throw new TradeBlockedError("trade-terms-invalid", "Trade amounts and price are locked at this stage. Adjustments require buyer approval before payment, withdrawal-code sharing, or cash confirmation.", input.requestId);
-    if (!creating && proposal && proposal.id === input.proposalId && proposal.status !== "pending") {
+    if (!partialAction && (creating || input.action === "accept_amount") && (areTradeAmountsLocked(request) || hasIrreversibleTradeProgress(snapshot, request))) throw new TradeBlockedError("trade-terms-invalid", "Trade amounts and price are locked at this stage. Adjustments require buyer approval before payment, withdrawal-code sharing, or cash confirmation.", input.requestId);
+    if (!partialAction && !creating && proposal && proposal.id === input.proposalId && proposal.status !== "pending") {
       const expected = input.action === "accept_amount" ? "accepted" : input.action === "withdraw_terms" ? "withdrawn" : "declined";
       if (proposal.status === expected && (input.action === "withdraw_terms" ? seller : !seller)) { committed = request; return snapshot; }
     }
     if (request.status === "pending" && (creating || input.action === "accept_amount")) {
       assertTradeParticipantsWhatsAppProof(snapshot, request.buyerId, request.sellerId, input.actorUserId);
     }
-    if (creating && (!input.expectedUpdatedAt || request.updatedAt !== input.expectedUpdatedAt)) throw new TradeBlockedError("trade-terms-invalid", "Trade changed. Refresh before proposing new terms.", input.requestId);
+    if (!partialAction && creating && (!input.expectedUpdatedAt || request.updatedAt !== input.expectedUpdatedAt)) throw new TradeBlockedError("trade-terms-invalid", "Trade changed. Refresh before proposing new terms.", input.requestId);
     const listing = snapshot.marketplaceListings.find((item) => item.id === request.listingId);
     if (!listing) throw new TradeBlockedError("trade-terms-invalid", "Listing is no longer available.", input.requestId);
     const now = nowIsoAfter(request.updatedAt);
     let message: string;
-    if (creating) {
+    if (partialAction) {
+      try {
+        const note = recordPartialCashDelivery(request, { ...input, action: input.action as DeliveryAction }, now);
+        if (!note) { committed = request; return snapshot; }
+        message = note;
+      } catch (error) {
+        if (error instanceof PartialDeliveryError) throw new TradeBlockedError("trade-terms-invalid", error.message, request.id);
+        throw error;
+      }
+    } else if (creating) {
       if (!seller) throw new TradeBlockedError("trade-terms-invalid", "Only the seller can propose new terms.", input.requestId);
       if (getTradeAmountAdjustmentCount(request) >= MAX_TRADE_AMOUNT_ADJUSTMENTS) throw new TradeBlockedError("trade-terms-invalid", "The two-adjustment limit has been reached. No further amount or price proposals are allowed for this trade.", input.requestId);
       if (proposal?.status === "pending") throw new TradeBlockedError("trade-terms-invalid", "Wait for the buyer or withdraw the current proposal first.", input.requestId);
@@ -11259,7 +11303,9 @@ export async function updateTradeTerms(input: {
       relatedRequestId: request.id, relatedTradeId: request.tradeId, relatedHref: requestDetailsHref(request.id),
       whatsappEvent: "trade_update", forceInApp: true, deferRealtime: true,
     });
-    await appendAuditLog(snapshot, { action: "admin_override", actorUserId: input.actorUserId, purchaseRequestId: request.id, details: message });
+    await appendAuditLog(snapshot, { action: partialAction ? "trade_delivery_attestation" : "admin_override", actorUserId: input.actorUserId, purchaseRequestId: request.id, details: message,
+      ...(partialAction ? { targetUserId: seller ? request.buyerId : request.sellerId, listingId: request.listingId, oldValue: originalTerms,
+        newValue: { usdtAmount: request.usdtAmount, fiatAmount: request.fiatAmount, currency: request.currency, proposal: { ...request.termsProposal } } } : {}) });
     committed = request;
     return snapshot;
   };
@@ -11973,6 +12019,8 @@ export function sanitizePurchaseRequestForActor(request: PurchaseRequest, actorU
     ...request,
     amountAdjustmentCount: getTradeAmountAdjustmentCount(request),
     trustReconciliation: undefined,
+    completedTradeCorrectionId: canViewPrivateContent ? request.completedTradeCorrectionId : undefined,
+    ownerCorrectedFees: canViewPrivateContent ? request.ownerCorrectedFees : undefined,
     historicalCompletion: canViewPrivateContent ? request.historicalCompletion : undefined,
     historicalCompletionSummary: isOwnerAttestedHistoricalCompletion(request) ? {
       source: "owner_attestation", recordedAt: request.historicalCompletion!.recordedAt, fiatAmountBasis: "saved_quote_reconstruction",
@@ -12537,7 +12585,7 @@ export async function getTradeRoomData(input: {
   // Prefer the commission created by this Trade Room. An active Trade Room
   // without its own commission can still surface the seller's next payable
   // record, but never a cross-seller or aggregate payment target.
-  const payableSellerCommission = sellerPendingCommissions.find((record) => record.purchaseRequestId === request.id)
+  const payableSellerCommission = sellerPendingCommissions.find((record) => record.purchaseRequestId === request.id || record.correctionForRequestId === request.id)
     ?? sellerPendingCommissions[0];
   const canViewSellerCommission = canViewPrivateContent || request.sellerId === input.actorUserId;
   const identityUsers = getSnapshotIdentityUsers(db);
@@ -14682,6 +14730,7 @@ type UpdatePurchaseRequestStatusInput = {
   nextStatus: PurchaseRequestStatus;
   completionMode?: "cash_trade" | "face_to_face" | "seller" | "admin_override";
   usdtSentConfirmed?: boolean;
+  actualSoldAmount?: string;
   completionReason?: string;
   safetyAcknowledged?: boolean;
   cardlessWithdrawalCode?: string;
@@ -15083,6 +15132,10 @@ async function updatePurchaseRequestStatusAttempt(
     declined: [],
     cancelled: [],
   };
+  if (input.nextStatus === "completed" && !isAdminCompletion && input.actualSoldAmount !== undefined
+    && (!canonicalizeTradeAmount(input.actualSoldAmount) || canonicalizeTradeAmount(input.actualSoldAmount) !== canonicalizeTradeAmount(request.usdtAmount))) {
+    throw new TradeBlockedError("actual-delivery-mismatch", "The actual delivery differs from the agreed amount. Confirm the revised amounts with the buyer or contact the owner before completing.", request.id);
+  }
   if (isSellerCompletion && !isSellerTradeCompletionAvailable(requestPaymentMethod, currentStatus)) {
     throw new TradeBlockedError("seller-completion-status-not-eligible", "Confirm payment and USDT delivery before completing the trade.", request.id);
   }
@@ -18859,11 +18912,10 @@ export async function getOwnerBusinessDashboardForAdmin(dbInput?: AlphaExchangeD
 
   // A carried shortfall is part of an existing fee. An owner-attested historical
   // fee has a recording time, not an established revenue occurrence time.
-  const generatedCommissions = db.commissionRecords.filter(record => record.source !== "tolerance_carry_forward"
-    && record.ownerSettlementAttestation?.source !== "owner_attestation");
-  const todayCommission = sumCommissionAmounts(generatedCommissions.filter((record) => isToday(record.createdAt)).map(record => record.commissionAmount));
-  const weekCommission = sumCommissionAmounts(generatedCommissions.filter((record) => isThisWeek(record.createdAt)).map(record => record.commissionAmount));
-  const monthCommission = sumCommissionAmounts(generatedCommissions.filter((record) => isThisMonth(record.createdAt)).map(record => record.commissionAmount));
+  const generatedCommissions = assessedCommissions(db.commissionRecords, db.purchaseRequests).filter(item => !item.historical);
+  const todayCommission = sumCommissionAmounts(generatedCommissions.filter(item => isToday(item.createdAt)).map(item => item.amount));
+  const weekCommission = sumCommissionAmounts(generatedCommissions.filter(item => isThisWeek(item.createdAt)).map(item => item.amount));
+  const monthCommission = sumCommissionAmounts(generatedCommissions.filter(item => isThisMonth(item.createdAt)).map(item => item.amount));
 
   const liveActivity = [
     ...db.sellerApplications
@@ -19805,7 +19857,7 @@ export async function getAlphaExchangeSummaryForAdmin(dbInput?: AlphaExchangeDb)
     pendingRequestsCount: db.purchaseRequests.filter((item) => item.status === "pending").length,
     completedRequestsCount: db.purchaseRequests.filter((item) => item.status === "completed" || item.status === "review_open" || Boolean(item.completedAt)).length,
     // Carried balances are already part of the original fee, not new revenue.
-    totalCommissionAmount: db.commissionRecords.reduce((acc, item) => acc + (item.source === "tolerance_carry_forward" ? 0 : item.commissionAmount), 0),
+    totalCommissionAmount: sumCommissionAmounts(assessedCommissions(db.commissionRecords, db.purchaseRequests).map(item => item.amount)),
   };
 }
 

@@ -2,13 +2,14 @@
 
 import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-locale";
 import { roomText } from "@/lib/trade-room-copy";
-import { calculateTradeFinancialBreakdown, canonicalizeTradeAmount, type TradeTermsQuote } from "@alpha-traders/contracts";
+import { calculateTradeFinancialBreakdown, canonicalizeTradeAmount, type TradeTermsQuote, type TradeCompletionReceipt } from "@alpha-traders/contracts";
 import { ChevronDown } from "lucide-react";
 import { currencyText } from "@/components/ui/currency-text";
 
 type FinancialTerms = TradeTermsQuote & {
   feePolicyVersion?: string;
   commissionCalculationVersion?: string;
+  completionReceipt?: TradeCompletionReceipt;
 };
 
 /** Both previews and accepted terms use the same versioned settlement arithmetic. */
@@ -29,7 +30,7 @@ export function TradeFinancialBreakdown({ terms, currency, isAr, seller, collaps
     ...(seller ? [
       { key: "seller-commission", label: roomText(roomLocale, isAr ? "عمولة البائع بعملة USDT" : "Seller commission in USDT", "Seller commission in USDT"), value: `${breakdown.sellerFeeUsdt} USDT` },
       { key: "buyer-commission", label: roomText(roomLocale, isAr ? "حصة المشتري المحصلة بعملة USDT" : "Buyer commission collected in USDT", "Buyer commission collected in USDT"), value: `${breakdown.buyerFeeUsdt} USDT` },
-      { key: "total-commission", label: roomText(roomLocale, isAr ? "إجمالي المستحق لألفا بعد الإكمال" : "Total due to Alpha after completion", "Total due to Alpha after completion"), value: `${breakdown.totalCommissionUsdt} USDT` },
+      { key: "total-commission", label: terms.completionReceipt ? (roomLocale === "he" ? "סך עמלת העסקה" : isAr ? "إجمالي عمولة الصفقة" : "Total trade commission") : roomText(roomLocale, isAr ? "إجمالي المستحق لألفا بعد الإكمال" : "Total due to Alpha after completion", "Total due to Alpha after completion"), value: `${breakdown.totalCommissionUsdt} USDT` },
     ] : []),
   ];
   const content = <dl data-testid="trade-financial-breakdown" className="mt-2 space-y-1 border-t border-white/10 pt-2 text-xs text-[#D1D5DB]">

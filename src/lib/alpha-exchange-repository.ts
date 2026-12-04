@@ -1,7 +1,10 @@
 import { markOwnerDashboardOverviewReadModel, ownerDashboardOverviewPurchaseRequests, requireOwnerDashboardOverviewUser, OwnerDashboardOverviewAccessError, type OwnerDashboardOverviewReadModel } from "@/lib/owner-dashboard-overview-read-model";
 import { commissionIsResolved } from "./commission-owner-resolution";
 import { assertWritableExchangeSnapshot, markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
-import { normalizeRolesForUser } from "@/lib/roles";
+import { prepareCompletedTradeCorrection, completedTradeCorrectionAuditId, type CompletedTradeCorrectionInput } from "@/lib/completed-trade-correction";
+import { CorrectionAccessError, CorrectionConflictError, StaleCompletedCorrectionSnapshotError } from "@/lib/completed-trade-correction-errors";
+import { hasRole, normalizeRolesForUser } from "@/lib/roles";
+import { COMPLETED_TRADE_CORRECTION_AUDIT_KIND, isCompletedTradeCorrectionAudit, StaleListingCorrectionError } from "./completed-trade-correction-audit";
 import { withLegacySellerReviews } from "@/lib/seller-activity-metrics";
 import { USDT_DEMAND_DECIMAL_UPGRADE_SQL, USDT_DEMAND_SCHEMA_SQL } from "@/lib/usdt-demand-schema";
 import { readUsdtDemandSchemaReadiness } from "@/lib/usdt-demand-schema-readiness";
@@ -565,6 +568,8 @@ const SNAPSHOT_TABLE_NAMES = [
 ] as const;
 
 export type SnapshotTableName = (typeof SNAPSHOT_TABLE_NAMES)[number];
+
+const CORRECTION_WRITE_TABLES = ["purchase_requests","listings","usdt_demands","commissions","audit_logs","users","trust_snapshots","notifications"] as const satisfies readonly SnapshotTableName[];
 
 const TRADE_LIFECYCLE_WRITE_TABLES = new Set<SnapshotTableName>([
   "usdt_demands", "purchase_requests", "listings", "notifications", "audit_logs", "commissions", "activity_logs", "sms_deliveries", "disputes", "evidence",
@@ -2185,6 +2190,12 @@ function mergeAppendOnlyRecords<T extends IdentifiedSnapshotRecord>(latest: T[],
 }
 
 function mergeSnapshotWithLatest(latest: AlphaExchangeDb, incoming: AlphaExchangeDb): AlphaExchangeDb {
+  // Maintenance that began before an owner correction cannot restore the old receipt,
+  // inventory or balances through timestamp-based merging. A fresh read may retry.
+  if (latest.auditLogs.some(entry => {
+    const marker = entry.newValue as { kind?: string; committedRuntimeVersion?: number } | undefined;
+    return isCompletedTradeCorrectionAudit(entry) && (marker?.committedRuntimeVersion ?? 0) > getVersion(incoming);
+  })) throw new StaleCompletedCorrectionSnapshotError();
   const latestById = new Map<string, unknown>();
   for (const item of latest.purchaseRequests) {
     latestById.set(item.id, item);
@@ -2955,6 +2966,152 @@ export class AlphaExchangeRepository {
       await close(error);
       throw error;
     }
+  }
+
+  /** The preview and save run the same planner against freshly locked financial records. */
+  async correctCompletedTrade(input: CompletedTradeCorrectionInput, expectedHash?: string,
+    onCommit?: (before: AlphaExchangeDb, after: AlphaExchangeDb) => void) {
+    await this.ensureReady();
+    const auditId = completedTradeCorrectionAuditId(input.operationId);
+    const plan = (snapshot: AlphaExchangeDb, version: number, reservedMicros?: ReadonlySet<number>) => {
+      const result = prepareCompletedTradeCorrection(snapshot, input, new Date().toISOString(), expectedHash, reservedMicros);
+      if (result.changed && expectedHash !== undefined) {
+        const audit = result.snapshot.auditLogs.find(row => row.id === auditId);
+        if (!audit || !audit.newValue || typeof audit.newValue !== "object") throw new Error("Missing correction audit.");
+        audit.newValue = { ...audit.newValue, committedRuntimeVersion: version + 1 };
+      }
+      return result;
+    };
+    const publish = (before: AlphaExchangeDb, result: ReturnType<typeof plan>) => {
+      if (!onCommit || expectedHash === undefined || !result.changed) return;
+      try { onCommit(before, result.snapshot); }
+      catch { /* The committed rows remain canonical if an in-process subscriber is unavailable. */ }
+    };
+    const response = (result: ReturnType<typeof plan>) => ({
+      preview: result.summary, previewHash: result.planHash, replayed: !result.changed,
+    });
+    if (this.usesMemoryFallback || !this.pool) {
+      if (isProductionSecurityRuntime()) throw new Error("Durable correction storage is unavailable.");
+      const snapshot = getLatestAvailableFallbackSnapshot();
+      const version = getVersion(snapshot);
+      const result = plan(snapshot, version);
+      if (expectedHash !== undefined && result.changed) syncMemoryFallbackSnapshot(result.snapshot, version + 1);
+      publish(snapshot, result);
+      return response(result);
+    }
+
+    const client = await this.pool.connect();
+    let destroy = false;
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(61422919, hashtext($1))", [input.requestId]);
+      await client.query("select pg_advisory_xact_lock(61422917)");
+      // Account and read-state writers can use row updates outside the financial queue.
+      // Acquire these locks before the projection so their independent changes survive.
+      const owner = await client.query<{payload: AlphaExchangeUser}>(`select payload from alpha_exchange.users where id=$1 for update`, [input.actorUserId]);
+      if (!owner.rows[0] || owner.rows[0].payload.disabled || !hasRole(owner.rows[0].payload, "owner")) throw new CorrectionAccessError();
+      const target = await client.query<{seller_id: string; buyer_id: string; listing_id: string; trade_id: string | null}>(
+        "select seller_id,buyer_id,listing_id,trade_id from alpha_exchange.purchase_requests where id=$1 for update", [input.requestId]);
+      if (!target.rows[0]) throw new CorrectionConflictError("Completed trade not found.");
+      const {seller_id: sellerId, buyer_id: buyerId, listing_id: listingId, trade_id: tradeId} = target.rows[0];
+      const parties = [sellerId, buyerId, input.actorUserId];
+      await client.query("select id from alpha_exchange.users where id=any($1::text[]) order by id for update", [parties]);
+      const prestigeNotice = "category='trust' and payload->>'title' in ('Prestige rank updated','Congratulations! New prestige rank unlocked')";
+      const noticePredicate = `(payload->>'relatedRequestId'=$1 or payload->>'relatedTradeId'=$2 or (user_id=$3 and ${prestigeNotice}))`;
+      await client.query(`select id from alpha_exchange.notifications where ${noticePredicate} order by id for update`, [input.requestId, tradeId, sellerId]);
+
+      // Each filter is static. Read the financial dependencies and their order in one
+      // statement, including offline recognition and retained global payment references.
+      const scopes = {
+        users: "id=any($1::text[])",
+        purchase_requests: "seller_id=$2 or buyer_id=$3 or listing_id=$4",
+        listings: "seller_id=$2 or id=$4",
+        usdt_demands: "purchase_request_id=$5 or payload->'offers' @> jsonb_build_array(jsonb_build_object('listingId',$4::text))",
+        commissions: "true",
+        audit_logs: `id=$6 or purchase_request_id=$5 or listing_id=$4 or target_user_id=any($1::text[])
+          or payload->'newValue'->>'kind' like 'commission_%' or payload->'newValue'->>'kind'='owner_offline_trade_recognition_v1'`,
+        trust_snapshots: "seller_id=$2",
+        notifications: `payload->>'relatedRequestId'=$5 or payload->>'relatedTradeId'=$7 or (user_id=$2 and ${prestigeNotice})`,
+        disputes: "purchase_request_id=$5",
+        marketplace_enforcement_records: "seller_id=$2",
+      } satisfies Partial<Record<SnapshotTableName, string>>;
+      const names = Object.keys(scopes) as (keyof typeof scopes)[];
+      const columns = names.map(name => `coalesce((select json_agg(json_build_object('payload', payload, 'sort_index', sort_index) order by sort_index)
+        from alpha_exchange.${name} where ${scopes[name]}), '[]'::json) as ${name}`);
+      type Projection = {version: string; identities: SnapshotIdentity[]; reserved_micros: string[]} & Record<keyof typeof scopes, IndexedPayload[]>;
+      const read = await client.query<Projection>(`select version::text, ${canonicalIdentityDirectorySql(8)} as identities,
+        array(select amount_micros::text from alpha_exchange.commission_checkout_amount_reservations) as reserved_micros,
+        ${columns.join(",")} from alpha_exchange.runtime_meta where singleton`,
+        [parties, sellerId, buyerId, listingId, input.requestId, auditId, tradeId, ALPHA_EXCHANGE_OWNER_EMAIL]);
+      const row = read.rows[0];
+      const version = Number(row?.version);
+      if (!row || !Number.isSafeInteger(version)) throw new Error("Missing runtime revision.");
+      const baseline = new Map<SnapshotTableName, IndexedPayload[]>(names.map(name => [name, row[name]]));
+      const snapshot = snapshotFromTableRows(Array.from(baseline, ([tableName, rows]) => ({tableName, rows})));
+      setSnapshotIdentityDirectory(snapshot, row.identities);
+      const result = plan(snapshot, version, new Set(row.reserved_micros.map(Number)));
+      if (result.changed) {
+        // Check the durable instruction registry as well as the editable audit projection.
+        // Old physical membership survives retired journal rows; it cannot safely be repriced.
+        const prior = new Map((baseline.get("commissions") ?? []).map(row => {
+          const fee = row.payload as CommissionRecord;
+          return [fee.id, fee];
+        }));
+        const revised = result.snapshot.commissionRecords.filter(fee => !isDeepStrictEqual(decodeWiseStorage(prior.get(fee.id)), JSON.parse(JSON.stringify(fee))));
+        const replaced = revised.filter(fee => prior.has(fee.id)).map(fee => fee.id);
+        const amounts = revised.filter(fee => fee.paymentExpectedAmount !== undefined && prior.get(fee.id)?.paymentExpectedAmount !== fee.paymentExpectedAmount)
+          .map(fee => String(Math.round(fee.paymentExpectedAmount! * 1_000_000)));
+        const blocked = await client.query<{conflict: boolean}>(`select
+          exists(select 1 from alpha_exchange.commission_v3_fee_memberships where fee_id=any($1::text[]))
+          or exists(select 1 from alpha_exchange.commission_batch_receipt_reservations where commission_ids && $1::text[])
+          or exists(select 1 from alpha_exchange.commission_checkouts c cross join lateral jsonb_array_elements(c.payload->'commissions') m
+                    where c.seller_id=$3 and m->>'id'=any($1::text[]))
+          or exists(select 1 from alpha_exchange.commission_checkout_amount_reservations where amount_micros=any($2::bigint[])) as conflict`,
+          [replaced, amounts, sellerId]);
+        if (blocked.rows[0]?.conflict !== false) throw new CorrectionConflictError("Issued payment instructions conflict with this correction. Review the commission checkout first.");
+      }
+      if (expectedHash !== undefined && result.changed) {
+        for (const name of CORRECTION_WRITE_TABLES) {
+          const table = getTable(name);
+          const rows = table.values(result.snapshot) as LifecycleRow[];
+          const before = baseline.get(name)!;
+          const key = name === "trust_snapshots" ? "sellerId" : "id";
+          const byId = new Map(before.map(row => [String(row.payload[key]), row]));
+          const changed = rows.filter(row => !isDeepStrictEqual(decodeWiseStorage(byId.get(String(row[key]))?.payload), JSON.parse(JSON.stringify(row))));
+          const retained = new Set(rows.map(row => row[key]));
+          if (retained.size !== rows.length || before.some(row => !retained.has(row.payload[key]))) throw new Error("Invalid correction identities.");
+          if (!changed.length) continue;
+          const newRows = changed.filter(row => !byId.has(String(row[key])));
+          const minimum = newRows.length ? (await client.query<{value: number}>(`select coalesce(min(sort_index),0) as value from alpha_exchange.${name}`)).rows[0].value : 0;
+          let position = minimum - newRows.length;
+          const positions = new Map(changed.map(row => [String(row[key]), byId.get(String(row[key]))?.sort_index ?? position++]));
+          if (name === "users") await upsertUsersTable(client, changed as AlphaExchangeUser[], positions);
+          else if (name === "trust_snapshots") {
+            for (const record of changed as TrustSnapshotRecord[]) await client.query(`insert into alpha_exchange.trust_snapshots
+              (seller_id,updated_at,sort_index,payload) values ($1,$2,$3,$4::jsonb)
+              on conflict (seller_id) do update set updated_at=excluded.updated_at,payload=excluded.payload`,
+              [record.sellerId,record.updatedAt,positions.get(record.sellerId),json(record)]);
+          } else await table.insert(client, changed, {rowSortIndexes: positions, evidenceContentById: new Map()});
+        }
+        const corrected = result.snapshot.purchaseRequests.find(r => r.id === input.requestId)!;
+        const [mirror] = getTable("trades").values({...result.snapshot, purchaseRequests: [corrected]}) as Array<{id: string; createdAt: string}>;
+        const mirrored = await client.query(`insert into alpha_exchange.trades
+          (id,purchase_request_id,listing_id,seller_id,buyer_id,status,completed_at,created_at,updated_at,sort_index,payload)
+          values($1,$2,$3,$4,$5,$6,$7,$8,$9,(select coalesce(max(sort_index),-1)+1 from alpha_exchange.trades),$10::jsonb)
+          on conflict (id) do update set status=excluded.status,completed_at=excluded.completed_at,
+          updated_at=excluded.updated_at,payload=excluded.payload where alpha_exchange.trades.purchase_request_id=excluded.purchase_request_id
+          and alpha_exchange.trades.listing_id=excluded.listing_id and alpha_exchange.trades.seller_id=excluded.seller_id and alpha_exchange.trades.buyer_id=excluded.buyer_id`,
+          [mirror.id,corrected.id,listingId,sellerId,buyerId,corrected.status,corrected.completedAt,mirror.createdAt,corrected.updatedAt,json(mirror)]);
+        if (mirrored.rowCount !== 1) throw new CorrectionConflictError("The trade history link changed. Refresh and review.");
+        await client.query("update alpha_exchange.runtime_meta set version=version+1,updated_at=now() where singleton");
+      }
+      await client.query("commit");
+      publish(snapshot, result);
+      return response(result);
+    } catch (error) {
+      destroy = await rollbackFailedTransaction(client, error);
+      throw error;
+    } finally { client.release(destroy); }
   }
 
   /** Commit one trade plus newly appended events without replacing shared tables. */
@@ -5044,12 +5201,16 @@ export class AlphaExchangeRepository {
       return this.loadSnapshot();
     }
     try {
+      // Read the correction journal first. A correction that commits during the
+      // independent table reads must invalidate the entire derived trust write.
+      const auditLogsResult = await pool.query<{ payload: AuditLogEntry }>(
+        "select payload from alpha_exchange.audit_logs order by sort_index asc",
+      );
       const [
         usersResult,
         listingsResult,
         purchaseRequestsResult,
         commissionsResult,
-        auditLogsResult,
         sellerApplicationsResult,
         activityLogsResult,
         disputesResult,
@@ -5060,7 +5221,6 @@ export class AlphaExchangeRepository {
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.listings order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.purchase_requests order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.commissions order by sort_index asc"),
-        pool.query<{ payload: unknown }>("select payload from alpha_exchange.audit_logs order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.seller_applications order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.activity_logs order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.disputes order by sort_index asc"),
@@ -5130,6 +5290,7 @@ export class AlphaExchangeRepository {
     newActivityLogs: AlphaExchangeActivityLogEntry[];
     newTrustHistoryEntries: TrustScoreChangeLog[];
     updatedTrustSnapshots: TrustSnapshotRecord[];
+    observedCorrectionIds: string[];
   }): Promise<void> {
     await this.ensureReady();
     const pool = this.pool;
@@ -5138,6 +5299,10 @@ export class AlphaExchangeRepository {
       // Apply delta directly to the in-memory snapshot
       ensureMemorySeed();
       const current = cloneSnapshot(globalThis.__alphaExchangeMemorySnapshot as SnapshotWithVersion);
+      const observed = new Set(delta.observedCorrectionIds);
+      if (current.auditLogs.some(entry => isCompletedTradeCorrectionAudit(entry) && !observed.has(entry.id))) {
+        throw new StaleListingCorrectionError();
+      }
       if (current.commissionRecords.some((record) => (
         record.sellerId === delta.newListing.sellerId
         && !commissionIsResolved(record)
@@ -5186,6 +5351,15 @@ export class AlphaExchangeRepository {
         if (isProductionSecurityRuntime() || !(error instanceof Error)
           || !/function .*pg_advisory_xact_lock.*does not exist/i.test(error.message)) throw error;
       }
+      // Listing creation recalculates trust for all sellers. The journal and
+      // projected balances must describe the same corrections under the lock.
+      const unseenCorrection = await client.query(
+        `select id from alpha_exchange.audit_logs
+          where action = 'admin_override' and payload #>> '{newValue,kind}' = $1
+            and not (id = any($2::text[])) limit 1`,
+        [COMPLETED_TRADE_CORRECTION_AUDIT_KIND, delta.observedCorrectionIds ?? []],
+      );
+      if (unseenCorrection.rows.length) throw new StaleListingCorrectionError();
       const blockingCommission = await client.query<{ id: string }>(
         `select id
            from alpha_exchange.commissions

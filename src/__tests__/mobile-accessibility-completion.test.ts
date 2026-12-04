@@ -62,6 +62,7 @@ describe("mobile accessibility completion", () => {
   it("keeps the guided seller-only cash completion explicit and confirmed in the native Trade Room", () => {
     const tradeRoom = source("apps/mobile/src/screens/trade-detail-screen.tsx");
     const mobileApi = source("apps/mobile/src/api/mobile-api.ts");
+    const amountConfirmation = source("apps/mobile/src/components/actual-delivery-fields.tsx");
 
     expect(tradeRoom).toContain("actions.canCompleteFaceToFace");
     expect(tradeRoom).toContain('t("cashUsdtCompletionConfirmation")');
@@ -71,10 +72,15 @@ describe("mobile accessibility completion", () => {
     expect(tradeRoom).toContain("actions.canMarkPaymentSent");
     expect(tradeRoom).toContain('t("sendAndConfirmWithdrawalCode")');
     expect(tradeRoom).toContain('t("handedOverCash")');
-    expect(tradeRoom).toContain('loading={busyAction === "complete-cash-trade"}');
+    expect(tradeRoom).toContain('completing={busyAction === "complete-cash-trade"}');
+    expect(tradeRoom).toContain("onComplete={confirmCashTradeCompletion}");
+    expect(amountConfirmation).toContain("accessibilityLabel={copy.amount}");
+    expect(amountConfirmation).toContain("loading={completing}");
+    expect(amountConfirmation).toContain("onPress={() => onComplete(actual.amount!)}");
     expect(tradeRoom).toContain("actions.canUploadPaymentEvidence");
     expect(tradeRoom).toContain("actions.canUploadReleaseEvidence");
     expect(tradeRoom).toContain('t("cashNoEvidenceBody")');
+    expect(mobileApi).toContain('body: { action: "complete_trade", usdtSentConfirmed: true, actualSoldAmount }');
     expect(mobileApi).toContain('body: { action: "complete_cash_trade" }');
   });
 

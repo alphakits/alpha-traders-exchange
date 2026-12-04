@@ -176,13 +176,16 @@ describe("mobile trade detail route", () => {
     expect(payload.trade.actions).toMatchObject({ canConfirmReceived: false, canCompleteTrade: false, canCompleteFaceToFace: false });
   });
 
-  it("accepts the explicit seller completion command on the native API", async () => {
+  it.each([
+    { client: "updated", amountBody: { actualSoldAmount: "5390" }, expectedAmount: "5390" },
+    { client: "already installed", amountBody: {}, expectedAmount: undefined },
+  ])("accepts the $client native seller completion command", async ({ amountBody, expectedAmount }) => {
     mocks.requireMobileApiUser.mockResolvedValue({ user: { id: "private-seller-id", role: "approved_seller" }, accessToken: "access", unauthorized: null });
     mocks.updatePurchaseRequestStatus.mockResolvedValue({ request: room({ status: "review_open" }).request, statusChanged: true });
-    const response = await PATCH(request("PATCH", { action: "complete_trade", usdtSentConfirmed: true }), { params: Promise.resolve({ requestId: "purchase-1" }) });
+    const response = await PATCH(request("PATCH", { action: "complete_trade", usdtSentConfirmed: true, ...amountBody }), { params: Promise.resolve({ requestId: "purchase-1" }) });
     expect(response.status).toBe(200);
     expect(mocks.updatePurchaseRequestStatus).toHaveBeenCalledWith(expect.objectContaining({
-      actorUserId: "private-seller-id", nextStatus: "completed", completionMode: "seller", usdtSentConfirmed: true,
+      actorUserId: "private-seller-id", nextStatus: "completed", completionMode: "seller", usdtSentConfirmed: true, actualSoldAmount: expectedAmount,
     }));
   });
   it("returns a whitelist projection without internal party, listing, timeline, evidence, or message identifiers", async () => {

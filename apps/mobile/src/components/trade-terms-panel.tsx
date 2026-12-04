@@ -61,6 +61,7 @@ export function TradeTermsPanel({ trade, isAr, disabled, onAction, onPreviewChan
     onPreviewChange?.(null);
   }
   if (!["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(trade.status)) return null;
+  if (pending && proposal?.partialDelivery) return null;
   if (!pending && (!seller || (quantityFixed && !canCounter))) return null;
   if (paymentLocked && !pending) return <View style={{ padding: 16, gap: 12 }}>
     <GoldButton disabled variant="outline">{isAr ? "تعديل المبلغ" : "Adjust Amount"}</GoldButton>

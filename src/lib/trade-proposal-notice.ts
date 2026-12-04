@@ -29,6 +29,12 @@ export function tradeProposalNotice(
   const eventKey = `trade-terms:${request.id}:${proposal.id}:${proposal.status}:${recipientId}`;
   const context = { recipientId, eventKey };
 
+  if (proposal.partialDelivery && proposal.status === "pending") return {
+    ...context,
+    title: { en: "Verify your delivery and cash payment", ar: "تحقّق من التسليم والدفع النقدي" },
+    message: { en: `Seller reports sending ${proposal.usdtAmount} USDT and receiving ${request.currency} ${proposal.fiatAmount}. Verify both amounts in the Trade Room.`,
+      ar: `أفاد البائع بإرسال ${proposal.usdtAmount} USDT واستلام ${request.currency} ${proposal.fiatAmount}. تحقّق من المبلغين في غرفة الصفقة.` },
+  };
   switch (proposal.status) {
     case "pending":
       return {

@@ -657,6 +657,7 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...adminPayload(), purchaseRequests })));
     const { rerender } = render(<AlphaExchangeAdminDashboard isOwner />);
     const dialog = await screen.findByRole("dialog", { name: "Purchase Request Details" });
+    expect(within(dialog).getByRole("button", { name: "Correct completed trade" })).toBeTruthy();
     expect(within(dialog).getByText("Historical Buyer")).toBeTruthy();
     expect(within(dialog).getByRole("link", { name: "Open trade room history" }).getAttribute("href")).toBe("/en/trade-room/history-request?view=history");
     expect((within(dialog).getByRole("button", { name: "Mark as completed" }) as HTMLButtonElement).disabled).toBe(true);

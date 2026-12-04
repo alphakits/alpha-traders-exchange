@@ -72,6 +72,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  completed-trade-corrections:
+    name: Completed trade correction accounting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: isolated-ci-only
+          POSTGRES_DB: alpha_exchange_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alpha_exchange_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Verify correction accounting, permissions and transaction recovery
+        env:
+          ALPHA_CORRECTION_TEST_DATABASE_URL: postgresql://postgres:isolated-ci-only@127.0.0.1:5432/alpha_exchange_ci
+        run: >-
+          npm test -- --maxWorkers=2 src/lib/completed-trade-correction
+          src/lib/partial-cash-delivery.test.ts src/components/admin/completed-trade-correction.test.tsx
+          'src/app/api/alpha-exchange/admin/trades/[requestId]/correction/route.test.ts'
+
   postgres-concurrency:
     name: PostgreSQL concurrency and transaction recovery
     runs-on: ubuntu-latest

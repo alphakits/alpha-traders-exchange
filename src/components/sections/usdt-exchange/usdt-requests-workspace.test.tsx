@@ -391,6 +391,16 @@ describe("USDT request workspace", () => {
     await screen.findByText("Your request is published again for 12 hours. One request slot was used.");
     expect(JSON.parse(String(fetcher.mock.calls.find(([, options]) => options?.method === "PATCH")![1]?.body))).toMatchObject({ action: "renew", revision: 1 });
   });
+  it("shows a fulfilled trade's final quantity and total alongside its original request", async () => {
+    const row: DemandView = { ...demand(), amount: "10000", state: "fulfilled", purchaseRequestId: "trade-one",
+      settlement: { usdtAmount: "5390", pricePerUsdt: "3.49", fiatAmount: "18999.21", currency: "ILS" } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [row] })));
+    render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId="demand-one" />);
+    const card = await screen.findByTestId("request-card");
+    expect(card.textContent).toMatch(/Settled.*5,390/);
+    expect(card.textContent).toMatch(/Originally requested.*10,000/);
+    expect(card.textContent).toMatch(/Final trade total.*18,999.21/);
+  });
   it.each(["matched", "fulfilled"] as const)("locks %s requests and explains where to find the accepted terms", async state => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [{ ...demand(), state, purchaseRequestId: "trade-one" }] })));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId="demand-one" />);

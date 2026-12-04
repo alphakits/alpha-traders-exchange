@@ -45,6 +45,7 @@ const eventLabels: Record<MobileTradeTimelineEvent, Record<MobileLocale, string>
   buyer_confirmation_overdue: { en: "Buyer confirmation overdue", ar: "تأخر تأكيد المشتري" },
   trade_closed_manually: { en: "Trade closed", ar: "تم إغلاق الصفقة" },
   trade_inactivity_warning_sent: { en: "Inactivity reminder sent", ar: "تم إرسال تذكير بعدم النشاط" },
+  completed_trade_corrected: { en: "Completed trade corrected by the owner", ar: "صحّح مالك المنصة الصفقة المكتملة" },
   bank_details_revealed: { en: "Bank details viewed", ar: "تم عرض التفاصيل البنكية" },
 };
 
