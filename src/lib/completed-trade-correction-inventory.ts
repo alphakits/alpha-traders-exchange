@@ -1,3 +1,4 @@
+import { isCompletedTradeCorrectionAudit } from "@/lib/completed-trade-correction-audit";
 import { CorrectionConflictError } from "@/lib/completed-trade-correction-errors";
 import { listingMaximumAfterAmountEdit, listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
 import { minimumRequestableListingAmount } from "@/lib/requestable-listing";
@@ -16,6 +17,23 @@ export function fromQuantityMicros(n: bigint) {
   if (n < BigInt(0)) throw new CorrectionConflictError("The corrected inventory would be negative.");
   const fraction = (n % MICRO).toString().padStart(6, "0").replace(/0+$/, "");
   return (n / MICRO).toString() + (fraction ? "." + fraction : "");
+}
+
+/** Only undo pauses known to be a result of settlement inventory, never an owner's publication choice. */
+function hasAutomaticInventoryPause(db: AlphaExchangeDb, listingId: string) {
+  const transitions = db.auditLogs.filter(a => {
+    if (a.listingId !== listingId) return false;
+    if (["listing_paused", "listing_resumed", "listing_reopened", "listing_closed", "listing_completed", "listing_removed", "listing_expired", "listing_cancelled"].includes(a.action)) return true;
+    if (!isCompletedTradeCorrectionAudit(a)) return false;
+    const change = (a.newValue as { summary?: { before?: { listingStatus?: string }; after?: { listingStatus?: string } } }).summary;
+    return Boolean(change?.after?.listingStatus && change.after.listingStatus !== change.before?.listingStatus);
+  }).sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+  const latest = transitions[0];
+  if (!latest) return false;
+  if (latest.action === "listing_paused") return !!latest.purchaseRequestId && !!latest.details?.includes("remainder is below");
+  if (!isCompletedTradeCorrectionAudit(latest)) return false;
+  const change = (latest.newValue as { summary: { after: { listingStatus: string } } }).summary;
+  return change.after.listingStatus === "paused";
 }
 
 /** Apply the difference once. A later absolute stock count owns the present balance. */
@@ -40,11 +58,12 @@ export function correctCompletedInventory(db: AlphaExchangeDb, request: Purchase
   listing.availableAmount = available;
   listing.updatedAt = recordedAt;
   // Closed, withdrawn, paused and expired listings retain their owner's publication decision.
-  if (!["completed", "active", "in_trade", "matched"].includes(listing.status)) return;
+  const automaticallyPaused = listing.status === "paused" && hasAutomaticInventoryPause(db, listing.id);
+  if (!automaticallyPaused && !["completed", "active", "in_trade", "matched"].includes(listing.status)) return;
   if (corrected === BigInt(0)) {
     listing.status = "completed";
     listing.completedAt = listing.completedAt ?? recordedAt;
-  } else if (listing.status === "completed" || listing.status === "active") {
+  } else if (listing.status === "completed" || listing.status === "active" || automaticallyPaused) {
     delete listing.completedAt;
     if (listing.expiresAt && Date.parse(listing.expiresAt) <= Date.parse(recordedAt)) {
       listing.status = "expired";

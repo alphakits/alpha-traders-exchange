@@ -31,8 +31,14 @@ export function correctParticipantVolumes(db: AlphaExchangeDb, seller: AlphaExch
   const volume = rounded(before.volume + delta);
   const completion = Date.parse(request.completedAt ?? request.completionReceipt?.completedAt ?? "");
   const oldHistory = seller.sellerPromotionHistory ?? [];
-  const history = oldHistory.filter(p => p.source !== "automatic" || Date.parse(p.promotedAt) < completion ||
-    sellerPrestigeRankWeight(p.rank) <= sellerPrestigeRankWeight(resolveSellerPrestigeRank(rounded(p.lifetimeCompletedVolumeUsdt + delta))));
+  // Each later correction must start from the previously reconciled volume at promotion time.
+  // The financial audit preserves the prior evidence, even when the earned rank does not yet change.
+  const history = oldHistory.flatMap(p => {
+    if (p.source !== "automatic" || Date.parse(p.promotedAt) < completion) return [p];
+    const adjusted = rounded(p.lifetimeCompletedVolumeUsdt + delta);
+    if (sellerPrestigeRankWeight(p.rank) > sellerPrestigeRankWeight(resolveSellerPrestigeRank(adjusted))) return [];
+    return [{ ...p, lifetimeCompletedVolumeUsdt: adjusted }];
+  });
   const wasAboveEarned = sellerPrestigeRankWeight(before.rank) > sellerPrestigeRankWeight(resolveSellerPrestigeRank(before.volume));
   let rank: SellerLevel = resolveSellerPrestigeRank(volume);
   if (wasAboveEarned && sellerPrestigeRankWeight(before.rank) > sellerPrestigeRankWeight(rank)) rank = before.rank;

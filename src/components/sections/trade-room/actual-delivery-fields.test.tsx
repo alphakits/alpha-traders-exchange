@@ -20,7 +20,7 @@ function mount(requestData: PurchaseRequest, seller: boolean) {
   render(<Form />);
 }
 it("requires the actual cash before asking a buyer to verify a partial sale", async () => {
-  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ request }));
+  const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockResolvedValue(Response.json({ request }));
   vi.stubGlobal("fetch", fetcher);
   mount(request, true);
   const input = screen.getByLabelText("How much USDT did you actually send?") as HTMLInputElement;
@@ -34,7 +34,7 @@ it("requires the actual cash before asking a buyer to verify a partial sale", as
   expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({ action: "report_partial_delivery", value: "5390", actualCash: "18999.21", expectedUpdatedAt: request.updatedAt });
 });
 it("requires buyer verification and exposes decline without charging commission", async () => {
-  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ request }));
+  const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockResolvedValue(Response.json({ request }));
   vi.stubGlobal("fetch", fetcher);
   mount({ ...request, termsProposal: { id: "proposal", kind: "amount_correction", status: "pending", usdtAmount: "5390", fiatAmount: "18999.21",
     pricePerUsdt: "3.49", createdAt: request.updatedAt, partialDelivery: { originalFiatAmount: "35249.00", originalUsdtAmount: "10000", currency: "ILS" } } }, false);

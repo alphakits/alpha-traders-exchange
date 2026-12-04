@@ -136,3 +136,22 @@ it("rechecks the exact payable reference when a separate checkout reserves it be
   expect(refreshed.snapshot.commissionRecords[0]?.paymentExpectedAmount).toBe(107.800002);
   expect(prepareCompletedTradeCorrection(db, input, completed, refreshed.planHash, reserved).summary).toEqual(refreshed.summary);
 });
+
+it("reconciles an automatic promotion across successive partial corrections crossing the threshold cumulatively", () => {
+  const first = prepareCompletedTradeCorrection(seed(), { ...input, usdtAmount: "9000" }, now);
+  expect(first.summary.after.sellerRank).toBe("gold");
+  expect(first.snapshot.users[1]!.sellerPromotionHistory![0]!.lifetimeCompletedVolumeUsdt).toBe(51881.34828);
+  const second = prepareCompletedTradeCorrection(first.snapshot, { ...input, operationId: "cumulative-correction", usdtAmount: "7000" }, now);
+  expect(second.summary.after).toMatchObject({ sellerLifetimeVolumeUsdt: "49881.34828", sellerRank: "silver" });
+  expect(second.snapshot.users[1]!.sellerPromotionHistory?.map(p => p.rank)).toEqual(["silver"]);
+});
+
+it("reopens a sellable remainder after reversing an automatic minimum-size pause, and preserves a later manual pause", () => {
+  const db = seed();
+  const first = prepareCompletedTradeCorrection(db, {...input, usdtAmount: "24980"}, now);
+  expect(first.snapshot.marketplaceListings[0]).toMatchObject({availableAmount:"20",status:"paused"});
+  const revised = {...input, operationId:"fix-minimum-remainder"};
+  expect(prepareCompletedTradeCorrection(first.snapshot,revised,now).summary.after).toMatchObject({listingAvailableUsdt:"19610",listingStatus:"active"});
+  first.snapshot.auditLogs.unshift({id:"manual-pause",action:"listing_paused",actorUserId:"seller",listingId:"listing-one",createdAt:"2026-12-02T10:01:00Z"});
+  expect(prepareCompletedTradeCorrection(first.snapshot,revised,"2026-12-02T10:02:00Z").summary.after.listingStatus).toBe("paused");
+});

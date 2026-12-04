@@ -92,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       - name: Verify correction accounting, permissions and transaction recovery
@@ -663,13 +663,14 @@ jobs:
   release-acceptance:
     name: Release acceptance
     if: always()
-    needs: [quality-gate, postgres-concurrency, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
+    needs: [quality-gate, completed-trade-corrections, postgres-concurrency, critical-browser-flows, phone-verification-gate, webkit-browser-flows, webkit-chat-regression, usdt-request-flows, wise-isolated-flows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require every independent regression job to pass
         env:
           QUALITY_RESULT: ${{ needs.quality-gate.result }}
+          CORRECTIONS_RESULT: ${{ needs.completed-trade-corrections.result }}
           DATABASE_RESULT: ${{ needs.postgres-concurrency.result }}
           BROWSER_RESULT: ${{ needs.critical-browser-flows.result }}
           PHONE_RESULT: ${{ needs.phone-verification-gate.result }}
@@ -679,6 +680,7 @@ jobs:
           WISE_RESULT: ${{ needs.wise-isolated-flows.result }}
         run: |
           test "$QUALITY_RESULT" = success
+          test "$CORRECTIONS_RESULT" = success
           test "$DATABASE_RESULT" = success
           test "$BROWSER_RESULT" = success
           test "$PHONE_RESULT" = success
