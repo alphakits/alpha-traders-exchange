@@ -4537,7 +4537,10 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                 request={selectedRequest}
                 isOwner={isOwner}
                 openDispute={selectedOpenDispute}
-                onUpdated={async () => { await fetchData({ silent: true }); }}
+                onUpdated={async () => {
+                  const overview = await fetchData({ silent: true });
+                  if (!overview) throw new Error("Trade details could not be refreshed.");
+                }}
               />
             </div>
           </div>

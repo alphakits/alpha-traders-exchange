@@ -647,6 +647,66 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(within(dialog).getByRole("link", { name: "Open trade room history" }).getAttribute("href")).toBe("/en/trade-room/request-0?view=history");
   });
 
+  it.each(["current", "unavailable", "stale"] as const)("saves a dashboard correction once and reconciles the %s readback", async readback => {
+    navigationState.search = "section=purchase-requests";
+    const trade = {
+      id: "request-337", displayNumber: 337, buyerId: "buyer-1", buyerName: "Buyer", sellerId: "seller-1", listingId: listing.id,
+      status: "review_open", usdtAmount: "10000", fiatAmount: "35249.00", currency: "ILS", paymentMethod: "Bank Transfer",
+      network: "TRC20", timeline: [], createdAt: "2026-09-23T00:00:00.000Z", updatedAt: "2026-09-23T00:00:00.000Z",
+    };
+    const before = {
+      usdtAmount: trade.usdtAmount, fiatAmount: trade.fiatAmount, buyerFeeUsdt: "100", sellerFeeUsdt: "100", commissionUsdt: "200",
+      sellerLifetimeVolumeUsdt: "10000", buyerLifetimeVolumeUsdt: "10000", listingAvailableUsdt: "15000",
+      listingStatus: "active", sellerRank: "gold", buyerRank: "bronze",
+    };
+    const after = { ...before, usdtAmount: "5390", fiatAmount: "18999.21", buyerFeeUsdt: "53.9", sellerFeeUsdt: "53.9",
+      commissionUsdt: "107.8", listingAvailableUsdt: "19610", sellerLifetimeVolumeUsdt: "5390", buyerLifetimeVolumeUsdt: "5390" };
+    const modes: string[] = [];
+    let savedOperationId: string | null = null;
+    let readbackState = readback;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/request-337/correction")) {
+        const { mode, operationId } = JSON.parse(String(init?.body));
+        modes.push(mode);
+        if (mode === "apply") savedOperationId = operationId;
+        return Response.json({ ok: true, previewHash: "reviewed-hash",
+          preview: { requestId: trade.id, currency: trade.currency, before, after, outstandingUsdt: "107.8", creditUsdt: "0" } });
+      }
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      if (savedOperationId && readbackState === "unavailable") return Response.json({}, { status: 503 });
+      const currentTrade = savedOperationId && readbackState === "current"
+        ? { ...trade, completedTradeCorrectionId: savedOperationId, usdtAmount: after.usdtAmount, fiatAmount: after.fiatAmount } : trade;
+      return Response.json({ ...adminPayload(), purchaseRequests: [currentTrade] });
+    });
+
+    render(<AlphaExchangeAdminDashboard isOwner />);
+    fireEvent.change(await screen.findByPlaceholderText("Search buyer, seller, listing..."), { target: { value: "337" } });
+    fireEvent.click(await screen.findByRole("button", { name: "View Details" }));
+    const detail = within(screen.getByRole("dialog", { name: "Purchase Request Details" }));
+    const openCorrection = () => detail.getByRole<HTMLButtonElement>("button", { name: "Correct completed trade" });
+    fireEvent.click(openCorrection());
+    fireEvent.change(detail.getByRole("textbox", { name: "USDT sold" }), { target: { value: "5390" } });
+    fireEvent.change(detail.getByLabelText("Reason for the audit log"), { target: { value: "Confirmed delivered amount" } });
+    fireEvent.click(detail.getByRole("button", { name: "Preview correction" }));
+    fireEvent.click(await detail.findByRole("button", { name: "Confirm correction" }));
+    await detail.findByText("Correction saved in the audit history.");
+
+    const warning = "Saved. Refresh to see the latest trade details.";
+    if (readback !== "current") {
+      await detail.findByText(warning);
+      expect(openCorrection().disabled).toBe(true);
+      expect(detail.queryByRole("button", { name: "Retry the same correction" })).toBeNull();
+      readbackState = "current";
+      if (readback === "unavailable") fireEvent(window, new Event("online"));
+      else fireEvent.click(detail.getByRole("button", { name: "Refresh trade details" }));
+    }
+    await detail.findByText(/^5,390(?:\.00)?$/, { selector: "bdi" });
+    expect(detail.queryByText(warning)).toBeNull();
+    fireEvent.click(openCorrection());
+    expect(detail.getByRole<HTMLInputElement>("textbox", { name: "USDT sold" }).value).toBe("5390");
+    expect(modes).toEqual(["preview", "apply"]);
+  });
+
   it.each(["completed", "review_open", "locked"])("returns from %s history with owner controls and safe completion state", async (status) => {
     navigationState.search = "section=purchase-requests&requestId=history-request&details=1";
     const purchaseRequests = [{
