@@ -40,6 +40,8 @@ import {
   deleteMarketplaceListingForSeller,
   findUserById,
   getNotificationsForUser,
+  getMarketplaceListings,
+  getPendingMarketplaceListingsForOwner,
   invalidateAlphaExchangeStoreCache,
   markAllNotificationsRead,
   reviewMarketplaceListingByOwner,
@@ -49,7 +51,7 @@ import {
 } from "@/lib/alpha-exchange-store";
 import { adminMarketplaceListingsDestination, listingDestination, sellerApplicationReviewDestination, sellerListingWorkspaceDestination } from "@/lib/action-destinations";
 import { toMobileNotification } from "@/lib/mobile-notifications";
-import { prepareListingReviewEmails } from "@/lib/marketplace-email-events";
+import { prepareListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { COMPLETE_SELLER_APPROVAL_CHECKLIST } from "@/lib/seller-approval-verification";
 import { AlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
@@ -237,34 +239,51 @@ describe("marketplace listing publication broadcasts", () => {
     } finally { unsubscribe(); }
   });
 
-  it("retains distinct seller and owner submission notices for two listings created within the deduplication window", async () => {
+  it("retains distinct seller and buyer publication notices for two listings created within the deduplication window", async () => {
     const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
     const first = await createMarketplaceListing(input);
     const second = await createMarketplaceListing({ ...input, price: "3.21" });
     const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
-    for (const userId of [OWNER_ID, LISTING_CREATOR_ID]) {
-      const submitted = persisted.notifications.filter(notification => notification.userId === userId && ["New Listing Pending Review", "Listing submitted"].includes(notification.title));
-      expect(submitted.map(notification => notification.relatedListingId).sort()).toEqual([first.id, second.id].sort());
-      expect(new Set(submitted.map(notification => notification.id)).size).toBe(2);
+    for (const [userId, title] of [[LISTING_CREATOR_ID, "Listing published"], [BUYER_ID, "🟢 New USDT Listing Available"]]) {
+      const published = persisted.notifications.filter(notification => notification.userId === userId && notification.title === title);
+      expect(published.map(notification => notification.relatedListingId).sort()).toEqual([first.id, second.id].sort());
+      expect(new Set(published.map(notification => notification.id)).size).toBe(2);
     }
   });
 
   it("filters opted-in publication alerts without changing generic alerts or creating purchases", async () => {
     await updateMarketplacePriceAlert(BUYER_ID, { enabled: true, maxPrice: "3.10", minUsdt: "200", paymentMethod: "Bank Transfer" });
     const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
-    await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
     const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
     expect(persisted.notifications.filter(item => item.userId === BUYER_ID && item.relatedListingId === listing.id)).toHaveLength(0);
     expect(persisted.notifications.some(item => item.userId === DUAL_ROLE_BUYER_ID && item.title === "🟢 New USDT Listing Available")).toBe(true);
     expect(persisted.purchaseRequests).toHaveLength(0);
     expect(persisted.commissionRecords).toHaveLength(0);
+    const deliver = await prepareListingPublicationEmails(listing);
+    await deliver();
+    expect(sendMarketplaceEmailMock).not.toHaveBeenCalledWith(expect.objectContaining({ to: BUYER_EMAIL }));
   });
 
-  it("only publishes a matching price alert after approval and keeps the account preference private", async () => {
+  it.each(["buyer blocks seller", "seller blocks buyer"])("honors %s for immediate and deferred publication notifications", async direction => {
+    const db = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    const [blocker, blocked] = direction === "buyer blocks seller" ? [BUYER_ID, LISTING_CREATOR_ID] : [LISTING_CREATOR_ID, BUYER_ID];
+    db.users.find(user => user.id === blocker)!.blockedUserIds = [blocked];
+    const listing = await createMarketplaceListing({
+      sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700",
+      price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Face-to-Face (Meet in Person)"],
+      minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID,
+    });
+    const read = await getNotificationsForUser({ userId: BUYER_ID });
+    expect(read.notifications.some(item => item.relatedListingId === listing.id)).toBe(false);
+    const deliver = await prepareListingPublicationEmails(listing);
+    await deliver();
+    expect(sendMarketplaceEmailMock).not.toHaveBeenCalledWith(expect.objectContaining({ to: BUYER_EMAIL }));
+    expect(sendMarketplaceEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: DUAL_ROLE_BUYER_EMAIL, event: "new_listing_published" }));
+  });
+
+  it("publishes a matching price alert at creation and keeps the account preference private", async () => {
     await updateMarketplacePriceAlert(BUYER_ID, { enabled: true, maxPrice: "3.50", minUsdt: "200", paymentMethod: "Bank Transfer" });
     const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
-    expect((globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb).notifications.some(item => item.id.startsWith("price-alert-"))).toBe(false);
-    await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
     const result = await getNotificationsForUser({ userId: BUYER_ID });
     const alert = result.notifications.find(item => item.id.startsWith("price-alert-"));
     expect(alert?.relatedListingId).toBe(listing.id);
@@ -375,68 +394,41 @@ describe("marketplace listing publication broadcasts", () => {
     }));
   });
 
-  it("keeps listing approvals visible, actionable, and backed up by email until resolved", async () => {
-    const snapshot = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
-    const owner = snapshot.users.find((user) => user.id === OWNER_ID);
-    expect(owner).toBeDefined();
-    owner!.notificationPreferences = { inApp: false, email: false, sms: false };
-
-    const listing = await createMarketplaceListing({
-      sellerId: LISTING_CREATOR_ID,
-      sellerDisplayName: "Listing Creator",
-      availableAmount: "700",
-      price: "3.20",
-      currency: "ILS",
-      network: "TRC20",
-      paymentMethods: ["Face-to-Face (Meet in Person)"],
-      minimumTrade: "50",
-      maximumTrade: "700",
-      responseTime: "5 min",
-      acceptedCommissionPolicy: true,
-      actorUserId: LISTING_CREATOR_ID,
+  it("keeps legacy owner review actionable for a previously submitted draft", async () => {
+    const db = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    const now = new Date().toISOString();
+    const listing = {
+      id: "legacy-pending", sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator",
+      photos: [], originalAmount: "700", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20",
+      paymentMethods: ["Face-to-Face (Meet in Person)"], paymentMethod: "Face-to-Face (Meet in Person)",
+      minimumTrade: "50", maximumTrade: "700", notes: "", sellerDescription: "", responseTime: "5 min",
+      status: "draft", approvalStatus: "pending", createdAt: now, updatedAt: now,
+    } satisfies AlphaExchangeDb["marketplaceListings"][number];
+    db.marketplaceListings.push(listing);
+    db.notifications.push({
+      id: "legacy-review-notice", userId: OWNER_ID, category: "listing", title: "New Listing Pending Review",
+      message: "Review this listing.", relatedListingId: listing.id, actionLabel: "Review Listing",
+      actionHref: adminMarketplaceListingsDestination(listing.id), isRead: false, state: "unread", createdAt: now,
     });
+    invalidateAlphaExchangeStoreCache();
+    expect((await getMarketplaceListings("active")).map(item => item.id)).not.toContain(listing.id);
+    expect((await getPendingMarketplaceListingsForOwner()).map(item => item.id)).toContain(listing.id);
 
-    const reviewDestination = adminMarketplaceListingsDestination(listing.id);
-    const ownerNotifications = await getNotificationsForUser({ userId: OWNER_ID });
-    expect(ownerNotifications.notifications).toContainEqual(expect.objectContaining({
-      category: "listing",
-      title: "New Listing Pending Review",
-      priority: "critical",
-      state: "unread",
-      relatedListingId: listing.id,
-      actionHref: reviewDestination,
-      relatedHref: reviewDestination,
-      actionLabel: "Review Listing",
-    }));
-    expect(sendMarketplaceEmailMock).toHaveBeenCalledWith(expect.objectContaining({
-      event: "owner_listing_review_required",
-      to: OWNER_EMAIL,
-      title: { ar: "إعلان يحتاج إلى الموافقة", en: "Listing Approval Required" },
-      actionPath: reviewDestination,
-    }));
-
-    await reviewMarketplaceListingByOwner({
-      listingId: listing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
-    });
-
-    const activeNotifications = await getNotificationsForUser({ userId: OWNER_ID });
-    expect(activeNotifications.notifications.some((notification) => notification.relatedListingId === listing.id)).toBe(false);
-    const archivedNotifications = await getNotificationsForUser({ userId: OWNER_ID, state: "archived" });
-    expect(archivedNotifications.notifications).toContainEqual(expect.objectContaining({
-      category: "listing",
-      state: "archived",
-      isRead: true,
-      relatedListingId: listing.id,
-    }));
+    const approved = await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
+    expect(approved).toMatchObject({ status: "active", approvalStatus: "approved", ownerReviewedBy: OWNER_ID });
+    expect((await getMarketplaceListings("active")).map(item => item.id)).toContain(listing.id);
+    expect((await getPendingMarketplaceListingsForOwner()).map(item => item.id)).not.toContain(listing.id);
+    const archived = await getNotificationsForUser({ userId: OWNER_ID, state: "archived" });
+    expect(archived.notifications).toContainEqual(expect.objectContaining({ id: "legacy-review-notice", isRead: true }));
+    const notifications = await getNotificationsForUser({ userId: BUYER_ID });
+    expect(notifications.notifications.filter(item => item.reason === "new_listing_published" && item.relatedListingId === listing.id)).toHaveLength(1);
   });
 
-  it("does not resurrect acknowledged trust alerts when a later listing is approved", async () => {
+  it("does not resurrect acknowledged trust alerts when a later listing is published", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-09-10T20:59:00.000Z"));
-      const firstListing = await createMarketplaceListing({
+      await createMarketplaceListing({
         sellerId: LISTING_CREATOR_ID,
         sellerDisplayName: "Listing Creator",
         availableAmount: "700",
@@ -451,17 +443,12 @@ describe("marketplace listing publication broadcasts", () => {
         acceptedCommissionPolicy: true,
         actorUserId: LISTING_CREATOR_ID,
       });
-      await reviewMarketplaceListingByOwner({
-        listingId: firstListing.id,
-        ownerUserId: OWNER_ID,
-        decision: "approve",
-      });
 
       await markAllNotificationsRead(OWNER_ID);
       expect((await getNotificationsForUser({ userId: OWNER_ID, includeActivity: false })).unreadCount).toBe(0);
 
       vi.setSystemTime(new Date("2026-09-10T21:01:00.000Z"));
-      const secondListing = await createMarketplaceListing({
+      await createMarketplaceListing({
         sellerId: LISTING_CREATOR_ID,
         sellerDisplayName: "Listing Creator",
         availableAmount: "500",
@@ -475,11 +462,6 @@ describe("marketplace listing publication broadcasts", () => {
         responseTime: "5 min",
         acceptedCommissionPolicy: true,
         actorUserId: LISTING_CREATOR_ID,
-      });
-      await reviewMarketplaceListingByOwner({
-        listingId: secondListing.id,
-        ownerUserId: OWNER_ID,
-        decision: "approve",
       });
 
       const ownerNotifications = await getNotificationsForUser({
@@ -495,7 +477,7 @@ describe("marketplace listing publication broadcasts", () => {
   });
 
   it("still alerts the owner when a seller genuinely enters the flagged state", async () => {
-    const firstListing = await createMarketplaceListing({
+    await createMarketplaceListing({
       sellerId: LISTING_CREATOR_ID,
       sellerDisplayName: "Listing Creator",
       availableAmount: "700",
@@ -510,14 +492,21 @@ describe("marketplace listing publication broadcasts", () => {
       acceptedCommissionPolicy: true,
       actorUserId: LISTING_CREATOR_ID,
     });
-    await reviewMarketplaceListingByOwner({
-      listingId: firstListing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
-    });
     await markAllNotificationsRead(OWNER_ID);
 
-    const secondListing = await createMarketplaceListing({
+    const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    const previousTrust = persisted.trustSnapshots.find((entry) => entry.sellerId === LISTING_CREATOR_ID);
+    expect(previousTrust).toBeDefined();
+    previousTrust!.snapshot = {
+      ...previousTrust!.snapshot,
+      trustScore: 90,
+      marketplaceViolations: 0,
+      disputesLost: 0,
+      cancellationRate: 0,
+    };
+    invalidateAlphaExchangeStoreCache();
+
+    await createMarketplaceListing({
       sellerId: LISTING_CREATOR_ID,
       sellerDisplayName: "Listing Creator",
       availableAmount: "500",
@@ -533,23 +522,6 @@ describe("marketplace listing publication broadcasts", () => {
       actorUserId: LISTING_CREATOR_ID,
     });
 
-    const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
-    const previousTrust = persisted.trustSnapshots.find((entry) => entry.sellerId === LISTING_CREATOR_ID);
-    expect(previousTrust).toBeDefined();
-    previousTrust!.snapshot = {
-      ...previousTrust!.snapshot,
-      trustScore: 90,
-      marketplaceViolations: 0,
-      disputesLost: 0,
-      cancellationRate: 0,
-    };
-    invalidateAlphaExchangeStoreCache();
-
-    await reviewMarketplaceListingByOwner({
-      listingId: secondListing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
-    });
 
     const ownerNotifications = await getNotificationsForUser({
       userId: OWNER_ID,
@@ -587,11 +559,6 @@ describe("marketplace listing publication broadcasts", () => {
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
       actorUserId: LISTING_CREATOR_ID,
-    });
-    await reviewMarketplaceListingByOwner({
-      listingId: listing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
     });
 
     const created = await createPurchaseRequest({
@@ -651,20 +618,10 @@ describe("marketplace listing publication broadcasts", () => {
     });
 
     const ownerNotifications = await getNotificationsForUser({ userId: OWNER_ID });
-    const ownerReview = ownerNotifications.notifications.find(
-      (notification) => notification.title === "New Listing Pending Review" && notification.relatedListingId === listing.id,
-    );
-    expect(ownerReview).toMatchObject({
-      relatedHref: adminMarketplaceListingsDestination(listing.id),
-      actionHref: adminMarketplaceListingsDestination(listing.id),
-      actionLabel: "Review Listing",
-    });
-
-    await reviewMarketplaceListingByOwner({
-      listingId: listing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
-    });
+    expect(ownerNotifications.notifications.some(item => item.relatedListingId === listing.id && item.actionLabel === "Review Listing")).toBe(false);
+    expect(sendMarketplaceEmailMock).not.toHaveBeenCalledWith(expect.objectContaining({ event: "owner_listing_review_required" }));
+    expect((await getPendingMarketplaceListingsForOwner()).map(item => item.id)).not.toContain(listing.id);
+    expect((await getMarketplaceListings("active", undefined, BUYER_ID)).map(item => item.id)).toContain(listing.id);
 
     const buyerNotifications = await getNotificationsForUser({ userId: BUYER_ID });
     const dualRoleNotifications = await getNotificationsForUser({ userId: DUAL_ROLE_BUYER_ID });
@@ -696,7 +653,7 @@ describe("marketplace listing publication broadcasts", () => {
       expect(toMobileNotification(notice, "en").destination).toEqual({ screen: "marketplace" });
     }
     expect(creatorNotifications.notifications).toContainEqual(expect.objectContaining({
-      title: "Listing Approved",
+      title: "Listing published",
       relatedListingId: listing.id,
       actionLabel: "Manage Listing",
       actionHref: sellerListingWorkspaceDestination(listing),
@@ -743,16 +700,7 @@ describe("marketplace listing publication broadcasts", () => {
       actorUserId: LISTING_CREATOR_ID,
     });
 
-    const approvedListing = await reviewMarketplaceListingByOwner({
-      listingId: listing.id,
-      ownerUserId: OWNER_ID,
-      decision: "approve",
-    });
-
-    const deliver = await prepareListingReviewEmails({
-      decision: "approve",
-      listing: approvedListing,
-    });
+    const deliver = await prepareListingPublicationEmails(listing);
     await deliver();
 
     const rawCalls = sendMarketplaceEmailMock.mock.calls as unknown[][];
@@ -765,8 +713,8 @@ describe("marketplace listing publication broadcasts", () => {
     }
     const listingBroadcastCalls = calls.filter((call) => call.event === "new_listing_published");
 
-    expect(calls.some((call) => call.event === "listing_approved" && call.to === SELLER_EMAIL)).toBe(true);
-    expect(calls.find((call) => call.event === "listing_approved" && call.to === SELLER_EMAIL)?.recipientLocale).toBe("en");
+    expect(calls.some((call) => call.event === "listing_published" && call.to === SELLER_EMAIL)).toBe(true);
+    expect(calls.find((call) => call.event === "listing_published" && call.to === SELLER_EMAIL)?.recipientLocale).toBe("en");
     expect(listingBroadcastCalls.find((call) => call.to === BUYER_EMAIL)?.recipientLocale).toBe("ar");
     expect(listingBroadcastCalls.find((call) => call.to === DUAL_ROLE_BUYER_EMAIL)?.recipientLocale).toBe("en");
 

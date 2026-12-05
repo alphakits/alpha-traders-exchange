@@ -85,7 +85,7 @@ real financial data, or private customer data.
 | --- | --- | --- | --- | --- | --- |
 | Fictional buyer | `[required]` | Verified, onboarded | `[required]` | `[required]` | `[required]` |
 | Fictional approved seller | `[required]` | Verified, approved | `[required]` | `[required]` | `[required]` |
-| Review listing | `[required]` | Approved, clearly fictional | `[required]` | `[required]` | `[required]` |
+| Review listing | `[required]` | Published, clearly fictional | `[required]` | `[required]` | `[required]` |
 | Non-financial Trade Room | `[required]` | Both roles can inspect safety paths | `[required]` | `[required]` | `[required]` |
 
 ## Technical evidence index

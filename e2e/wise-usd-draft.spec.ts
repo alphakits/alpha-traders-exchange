@@ -87,7 +87,7 @@ test("personal Wise USD accounts and Buy Request complete locally with private p
       responseTime: "5 min", expirationHours: 24, acceptedCommissionPolicy: true,
     } }));
     const listingId = created.listing.id as string;
-    await ok(await reviewer.patch(`/api/alpha-exchange/admin/listings/${listingId}`, { data: { action: "approve" } }));
+    expect(created.listing).toMatchObject({ status: "active", approvalStatus: "approved" });
     const publicListings = await ok(await outsider.get("/api/alpha-exchange/listings"));
     expect(JSON.stringify(publicListings)).not.toContain("00002002002");
     expect(JSON.stringify(publicListings)).not.toContain("00001001001");

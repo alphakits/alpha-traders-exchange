@@ -24,7 +24,6 @@ import {
   type MobileSellerListing,
   type MobileSellerListingApprovalStatus,
   type MobileSellerListingsResponse,
-  type MobileSellerListingStatus,
 } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
 import {
@@ -36,28 +35,13 @@ import { useAuth } from "../auth/auth-context";
 import { canUseSellerTools } from "../auth/seller-access";
 import { GoldButton } from "../components/gold-button";
 import { useLocale } from "../i18n/locale-context";
-import type { MessageKey } from "../i18n/messages";
+import { listingStatusKey, type MessageKey } from "../i18n/messages";
 import { mergeUniquePages, nextPageOffset } from "../query/paged-data";
 import {
   formatCount,
   formatCurrencyAmountAsUsd,
 } from "../finance/financial-display";
 import { useUsdDisplayRate } from "../finance/use-usd-display-rate";
-
-function listingStatusKey(status: MobileSellerListingStatus): MessageKey {
-  const keys: Record<MobileSellerListingStatus, MessageKey> = {
-    draft: "statusDraft",
-    active: "statusActive",
-    paused: "statusPaused",
-    matched: "statusMatched",
-    in_trade: "statusInTrade",
-    expired: "statusExpired",
-    completed: "statusCompleted",
-    cancelled: "statusCancelled",
-    closed: "statusClosed",
-  };
-  return keys[status];
-}
 
 function approvalStatusKey(status: MobileSellerListingApprovalStatus): MessageKey {
   const keys: Record<MobileSellerListingApprovalStatus, MessageKey> = {
@@ -246,7 +230,7 @@ export function SellerWorkspaceScreen() {
               <Text monetary style={[styles.detail, isRTL && styles.rtlText]}>
                 {t("minimum")}: {formatListingTradeLimit(item.minimumTrade)} · {t("maximum")}: {formatListingTradeLimit(item.maximumTrade)} USDT
               </Text>
-              {item.approvalStatus ? (
+              {item.approvalStatus && item.approvalStatus !== "approved" ? (
                 <Text style={[styles.detail, isRTL && styles.rtlText]}>
                   {t("listingApproval")}: {t(approvalStatusKey(item.approvalStatus))}
                 </Text>

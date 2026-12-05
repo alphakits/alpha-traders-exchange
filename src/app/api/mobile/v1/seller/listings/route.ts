@@ -1,8 +1,9 @@
+import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest } from "next/server";
 import {
   canPublishListings,
-  createMarketplaceListing,
+  createMarketplaceListingWithOutcome,
   getMyMarketplaceListings,
   getSellerListingWorkspaceSummary,
 } from "@/lib/alpha-exchange-store";
@@ -140,6 +141,8 @@ export async function POST(request: NextRequest) {
     const body = await readMobileJsonBody(request);
     if (body?.bankTransferProvider === "wise" || body?.wiseAccountId) return mobileError("INVALID_REQUEST", requestId, locale, 400);
     if (!body) return mobileError("INVALID_REQUEST", requestId, locale, 400);
+    const clientOperationId = body.clientOperationId;
+    if (clientOperationId !== undefined && typeof clientOperationId !== "string") return mobileError("INVALID_REQUEST", requestId, locale, 400);
     const availableAmount = String(body.availableAmount ?? "").trim();
     const price = normalizeListingPrice(String(body.price ?? "").trim()) ?? "";
     const currency = String(body.currency ?? "ILS").trim().slice(0, 10).toUpperCase() || "ILS";
@@ -177,12 +180,13 @@ export async function POST(request: NextRequest) {
         return mobileError("INVALID_REQUEST", requestId, locale, 400);
       }
     }
-    const marketRate = currency === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
-    if (getListingPriceValidationError({ price, currency, marketRate })) {
-      return mobileError("INVALID_REQUEST", requestId, locale, 400);
+    if (clientOperationId === undefined) {
+      const marketRate = currency === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
+      if (getListingPriceValidationError({ price, currency, marketRate })) return mobileError("INVALID_REQUEST", requestId, locale, 400);
     }
 
-    const listing = await createMarketplaceListing({
+    const { listing, created } = await createMarketplaceListingWithOutcome({
+      clientOperationId,
       sellerId: auth.user.id,
       sellerDisplayName: auth.user.fullName,
       availableAmount,
@@ -201,9 +205,15 @@ export async function POST(request: NextRequest) {
       acceptedCommissionPolicy: true,
       actorUserId: auth.user.id,
     });
-    return mobileJson({ listing: toMobileSellerListing(listing) }, requestId, { status: 201 });
+    if (created) scheduleListingPublicationEmails(listing);
+    return mobileJson({ listing: toMobileSellerListing(listing) }, requestId, { status: created ? 201 : 200 });
   } catch (error) {
     if (error instanceof FxReferenceUnavailableError) return mobileError("SERVICE_UNAVAILABLE", requestId, locale, 503);
+    if (error instanceof Error && error.name === "ListingPublicationConflictError") {
+      return mobileError("LISTING_ACTION_NOT_ALLOWED", requestId, locale, 409, {
+        message: locale === "ar" ? "سبق نشر إعلان ببيانات مختلفة باستخدام هذا الطلب. تحقق من إعلاناتك." : "This publish request was already used with different details. Check your listings.",
+      });
+    }
     const access = mobileMarketplaceAccessError(error);
     if (access) return mobileError(access.code, requestId, locale, access.status);
     logEvent("error", {

@@ -3,6 +3,7 @@ import { BrandedText as Text } from "../../src/components/branded-text";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
+import * as Crypto from "expo-crypto";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MobileSellerListingCreateRequest, MobileSellerListingUpdateRequest, MobileSupportedNetwork } from "@alpha-traders/contracts";
 import { getListingBankSelectionLimit, sellerFeeResponsibilityNotice, isFxPairUsable, maximumIlsListingPrice, listingMaximumTracksAvailableAmount } from "@alpha-traders/contracts";
@@ -18,6 +19,7 @@ import { useAuth } from "../../src/auth/auth-context";
 import { canUseSellerTools } from "../../src/auth/seller-access";
 import { GoldButton } from "../../src/components/gold-button";
 import { NativePageShell } from "../../src/components/native-page-shell";
+import { listingStatusKey } from "../../src/i18n/messages";
 import { useLocale } from "../../src/i18n/locale-context";
 import {
   financialNumber,
@@ -73,7 +75,7 @@ export default function NewSellerListingScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { status, user, requestWithSession } = useAuth();
-  const { locale, isRTL } = useLocale();
+  const { locale, isRTL, t } = useLocale();
   const { rate: usdIlsRate, available: marketReferenceAvailable, quote: marketQuote } = useUsdDisplayReference();
   const isAr = locale === "ar";
   const canSell = canUseSellerTools(user);
@@ -94,6 +96,7 @@ export default function NewSellerListingScreen() {
   const [changeExplanation, setChangeExplanation] = useState("");
   const [error, setError] = useState("");
   const initializedListingRef = useRef("");
+  const publishAttemptRef = useRef<{ signature: string; id: string } | null>(null);
 
   const bankAccountsQuery = useQuery({
     enabled: status === "authenticated" && canSell,
@@ -154,14 +157,24 @@ export default function NewSellerListingScreen() {
   const maximumListingPrice = marketReferenceAvailable ? maximumIlsListingPrice(usdIlsRate) : 0;
 
   const mutation = useMutation({
-    mutationFn: () => requestWithSession((tokens, requestLocale) => isEditing
-      ? updateMobileSellerListing(tokens, requestLocale, listingId, {
+    mutationFn: () => {
+      if (isEditing) {
+        return requestWithSession((tokens, requestLocale) => updateMobileSellerListing(tokens, requestLocale, listingId, {
           ...payload,
           changeReason,
           changeExplanation: changeExplanation.trim(),
-        })
-      : createMobileSellerListing(tokens, requestLocale, payload)),
-    onSuccess: async () => {
+        }));
+      }
+      const signature = JSON.stringify([user?.id, payload]);
+      if (publishAttemptRef.current?.signature !== signature) {
+        publishAttemptRef.current = { signature, id: Crypto.randomUUID() };
+      }
+      const publication = { ...payload, clientOperationId: publishAttemptRef.current.id };
+      return requestWithSession((tokens, requestLocale) => createMobileSellerListing(tokens, requestLocale, publication));
+    },
+    onSuccess: async ({ listing }) => {
+      publishAttemptRef.current = null;
+      const isPublished = listing.status === "active" && listing.approvalStatus === "approved";
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["mobile-seller-listings"] }),
         queryClient.invalidateQueries({ queryKey: ["mobile-marketplace"] }),
@@ -169,14 +182,15 @@ export default function NewSellerListingScreen() {
         queryClient.invalidateQueries({ queryKey: ["mobile-seller-listing"] }),
       ]);
       Alert.alert(
-        isEditing ? (isAr ? "تم تحديث العرض" : "Listing updated") : (isAr ? "تم إرسال العرض" : "Listing submitted"),
-        isEditing
-          ? (isAr ? "تم حفظ التعديلات وتحديث حالة العرض." : "Your changes were saved and the listing status was updated.")
-          : (isAr ? "عرضك الآن بانتظار مراجعة الإدارة." : "Your listing is now waiting for admin review."),
+        isEditing ? (isAr ? "تم تحديث العرض" : "Listing updated")
+          : isPublished ? (isAr ? "تم نشر العرض" : "Listing published") : (isAr ? "تم حفظ العرض" : "Listing saved"),
+        isPublished
+          ? (isAr ? "تم نشر عرضك في السوق." : "Your listing is live in the marketplace.")
+          : (isAr ? `حالة عرضك الحالية: ${t(listingStatusKey(listing.status))}.` : `Current listing status: ${t(listingStatusKey(listing.status))}.`),
         [{ text: isAr ? "فتح مساحة البائع" : "Open seller workspace", onPress: () => router.replace("/(tabs)/seller") }],
       );
     },
-    onError: (mutationError) => setError(mutationError instanceof Error ? formatFinancialText(mutationError.message, usdIlsRate) : (isAr ? "تعذر إرسال العرض." : "The listing could not be submitted.")),
+    onError: (mutationError) => setError(mutationError instanceof Error ? formatFinancialText(mutationError.message, usdIlsRate) : (isAr ? "تعذّر حفظ العرض." : "The listing could not be saved.")),
   });
   const deleteMutation = useMutation({
     mutationFn: () => requestWithSession((tokens, requestLocale) => deleteMobileSellerListing(tokens, requestLocale, listingId, {
@@ -405,7 +419,7 @@ export default function NewSellerListingScreen() {
         {error ? <Text accessibilityRole="alert" style={[styles.error, isRTL && styles.rtlText]}>{error}</Text> : null}
         <Text style={[styles.reference, isRTL && styles.rtlText]}>{marketReferenceAvailable ? `USD / ILS: ₪${usdIlsRate.toFixed(5)}` : (isAr ? "بانتظار سعر USD/ILS محدّث" : "Waiting for a fresh USD/ILS quote")}</Text>
         <GoldButton disabled={!marketReferenceAvailable || (isEditing && !listingQuery.data)} loading={mutation.isPending} onPress={validateAndSubmit}>
-          {isEditing ? (isAr ? "حفظ التعديلات" : "Save changes") : (isAr ? "إرسال العرض للمراجعة" : "Submit listing for review")}
+          {isEditing ? (isAr ? "حفظ التعديلات" : "Save changes") : (isAr ? "نشر العرض" : "Publish listing")}
         </GoldButton>
         {isEditing ? (
           <GoldButton disabled={mutation.isPending} loading={deleteMutation.isPending} onPress={requestDelete} variant="outline">

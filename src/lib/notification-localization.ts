@@ -39,6 +39,7 @@ const ARABIC_TITLE_BY_ENGLISH: Record<string, string> = {
   "seller marketplace privileges revoked": "تم إلغاء صلاحيات البائع في السوق",
   "new listing pending review": "عرض جديد بانتظار المراجعة",
   "listing submitted": "تم إرسال العرض",
+  "listing published": "تم نشر العرض",
   "listing submitted for review": "تم إرسال العرض للمراجعة",
   "listing approval required": "العرض يحتاج إلى موافقة",
   "listing changes need review": "تعديلات العرض تحتاج إلى مراجعة",
@@ -574,6 +575,10 @@ const ARABIC_ACTIVITY_DETAILS_TEMPLATES: NotificationMessageTemplate[] = [
   {
     pattern: /^Listing (.+?) was resubmitted and is pending admin approval\.$/i,
     translate: ([listing]) => `أُعيد إرسال العرض ${entityReference(listing)}، وهو بانتظار موافقة الإدارة.`,
+  },
+  {
+    pattern: /^Listing (.+?) is now live in the marketplace\.$/i,
+    translate: ([listing]) => `العرض ${entityReference(listing)} منشور الآن في السوق.`,
   },
   {
     pattern: /^Listing (.+?) approved and now live\.$/i,

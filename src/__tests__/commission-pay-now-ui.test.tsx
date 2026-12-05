@@ -503,7 +503,7 @@ describe("seller commission Pay commission", () => {
 
     const createListing = document.getElementById("create-listing");
     expect(createListing).toBeNull();
-    expect(screen.queryByRole("button", { name: "Submit Listing" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Publish listing" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Create Listing" })).toBeNull();
   });
 

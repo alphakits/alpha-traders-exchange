@@ -1280,6 +1280,12 @@ test("seller workspace accepts an ATM request with native confirmations suppress
     await expect(card).toBeVisible({ timeout: 30_000 });
     const accept = card.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeEnabled();
+    // A mobile deep link should leave the whole first action above the fixed navigation.
+    await expect.poll(() => accept.evaluate(button => {
+      const action = button.getBoundingClientRect();
+      const navigation = document.querySelector("[data-mobile-bottom-navigation]")?.getBoundingClientRect();
+      return Boolean(navigation?.height && action.bottom <= navigation.top);
+    })).toBe(true);
     await accept.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();

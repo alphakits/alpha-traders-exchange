@@ -480,11 +480,11 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   }, [isArabic]);
   const liveActivityTypeLabel = useCallback((value: OwnerBusinessDashboardMetrics["liveActivity"][number]["type"]) => {
     const english: Record<typeof value, string> = {
-      new_seller_joined: "New Seller Joined", trade_completed: "Trade Completed", listing_approved: "Listing Approved",
+      new_seller_joined: "New Seller Joined", trade_completed: "Trade Completed", listing_approved: "Listing Approved", listing_published: "Listing Published",
       review_submitted: "Review Submitted", trust_score_updated: "Trust Score Updated", dispute_opened: "Dispute Opened",
     };
     const arabic: Record<typeof value, string> = {
-      new_seller_joined: "انضم بائع جديد", trade_completed: "اكتملت صفقة", listing_approved: "تم اعتماد عرض",
+      new_seller_joined: "انضم بائع جديد", trade_completed: "اكتملت صفقة", listing_approved: "تم اعتماد عرض", listing_published: "تم نشر عرض",
       review_submitted: "تم إرسال تقييم", trust_score_updated: "تم تحديث درجة الثقة", dispute_opened: "تم فتح نزاع",
     };
     return isArabic ? arabic[value] : english[value];
@@ -496,6 +496,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     }
     const tradeCompleted = entry.message.match(/^Trade (.+) completed\.$/);
     if (tradeCompleted) return `اكتملت الصفقة ${tradeCompleted[1]}.`;
+    const listingPublished = entry.message.match(/^Listing (\S+) published by (.+)\.$/);
+    if (listingPublished) return `نشر ${listingPublished[2]} العرض ${listingPublished[1]}.`;
     const listingApproved = entry.message.match(/^Listing (\S+) approved for (.+)\.$/);
     if (listingApproved) return `تم اعتماد العرض ${listingApproved[1]} للبائع ${listingApproved[2]}.`;
     const reviewSubmitted = entry.message.match(/^Review submitted for trade (.+)\.$/);

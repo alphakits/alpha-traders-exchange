@@ -9,6 +9,7 @@ const NOTIFICATION_STREAM_RECONNECT_MAX_MS = 30_000;
 type Options = {
   enabled?: boolean;
   onNotifications: (event: Event, firstSnapshot?: boolean) => void;
+  onMarketplaceChanged?: () => void;
 };
 
 export function getNotificationStreamReconnectDelayMs(attempt: number) {
@@ -29,7 +30,7 @@ export function getNotificationStreamReconnectDelayMs(attempt: number) {
  * the browser retry an unauthorized request indefinitely, while temporary
  * network or server failures can recover without a page reload.
  */
-export function useAuthenticatedNotificationStream({ enabled = true, onNotifications }: Options) {
+export function useAuthenticatedNotificationStream({ enabled = true, onNotifications, onMarketplaceChanged }: Options) {
   const canonicalSession = useOptionalCanonicalSession();
   const hasCanonicalSession = Boolean(canonicalSession);
   const canonicalUserId = canonicalSession?.user?.id ?? null;
@@ -63,7 +64,9 @@ export function useAuthenticatedNotificationStream({ enabled = true, onNotificat
     let active = true;
     let disposed = false;
     let reconnectTimeout: number | null = null;
-    const stream = new EventSource("/api/alpha-exchange/notifications/stream");
+    const stream = new EventSource(onMarketplaceChanged
+      ? "/api/alpha-exchange/notifications/stream?marketplace=1"
+      : "/api/alpha-exchange/notifications/stream");
     let firstSnapshot = true;
     const handleNotifications = (event: Event) => {
       reconnectAttemptsRef.current = 0;
@@ -128,6 +131,7 @@ export function useAuthenticatedNotificationStream({ enabled = true, onNotificat
       if (document.visibilityState !== "hidden") setStreamCycle((value) => value + 1);
     };
 
+    if (onMarketplaceChanged) stream.addEventListener("marketplace-changed", onMarketplaceChanged);
     stream.addEventListener("notifications", handleNotifications);
     stream.addEventListener("error", onError as EventListener);
     stream.addEventListener("reconnect", onError as EventListener);
@@ -144,10 +148,11 @@ export function useAuthenticatedNotificationStream({ enabled = true, onNotificat
       window.removeEventListener("beforeunload", handlePageExit);
       window.removeEventListener("pageshow", handlePageShow);
       window.removeEventListener("online", handleOnline);
+      if (onMarketplaceChanged) stream.removeEventListener("marketplace-changed", onMarketplaceChanged);
       stream.removeEventListener("notifications", handleNotifications);
       stream.removeEventListener("error", onError as EventListener);
       stream.removeEventListener("reconnect", onError as EventListener);
       stream.close();
     };
-  }, [canonicalSessionResolving, canonicalUserId, documentVisible, enabled, hasCanonicalSession, refreshCanonicalSession, streamCycle]);
+  }, [canonicalSessionResolving, canonicalUserId, documentVisible, enabled, hasCanonicalSession, onMarketplaceChanged, refreshCanonicalSession, streamCycle]);
 }

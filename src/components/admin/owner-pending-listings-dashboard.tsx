@@ -170,7 +170,7 @@ export function OwnerPendingListingsDashboard({ locale = "en" }: { locale?: "ar"
       <Card className="border-white/10 bg-[#0B0B0B]/95">
         <CardHeader>
           <CardTitle>{t("Pending Listings (Owner Review)", "العروض المعلّقة (مراجعة المالك)")}</CardTitle>
-          <CardDescription>{t("Only the owner can approve, reject, or request changes before listings go live.", "المالك وحده يستطيع الموافقة أو الرفض أو طلب تعديلات قبل نشر العرض.")}</CardDescription>
+          <CardDescription>{t("New listings from approved sellers go live immediately. Any listings still awaiting your review appear here.", "تُنشر العروض الجديدة للبائعين المعتمدين فورًا. ستجد هنا أي عروض لا تزال بانتظار مراجعتك.")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {loading ? <p className="text-sm text-[#9CA3AF]">{t("Loading pending listings...", "جارٍ تحميل العروض المعلّقة...")}</p> : null}

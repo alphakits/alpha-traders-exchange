@@ -46,7 +46,7 @@ import { POST } from "@/app/api/mobile/v1/admin/overview/route";
 type Channel = "web" | "mobile";
 type Decision = "approve" | "reject" | "request_changes";
 const owner = { id: "owner-review-test", role: "owner", roles: ["owner"] };
-const committedListing = { id: "listing-review-test", sellerId: "seller-review-test", status: "active", approvalStatus: "approved" };
+const committedListing = { id: "listing-review-test", sellerId: "seller-review-test", status: "active", approvalStatus: "approved", ownerReviewedAt: "2026-12-01T10:00:00Z" };
 const deliver = vi.fn(async () => undefined);
 const requestId = "listing-review-test-request";
 
@@ -102,6 +102,14 @@ beforeEach(() => {
 });
 
 describe.each(["web", "mobile"] as const)("%s listing review post-commit reliability", (channel) => {
+  it("keeps a redundant approval of a seller-published listing from sending a second announcement", async () => {
+    mocks.reviewMarketplaceListingByOwner.mockResolvedValueOnce({ ...committedListing, ownerReviewedAt: undefined });
+    const response = await send(channel);
+    expect(response.status).toBe(200);
+    expect(mocks.prepareListingReviewEmails).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
   it.each(["approve", "reject"] as const)("prepares %s mail synchronously and schedules the original delivery exactly once", async (decision) => {
     const response = await send(channel, decision);
     await expectCommittedResponse(response, channel);

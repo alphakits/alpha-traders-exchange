@@ -75,7 +75,7 @@ import { evaluateSellerAchievements } from "@/lib/seller-achievements";
 import { runEnvValidation } from "@/lib/env-validation";
 import { StaleCompletedCorrectionSnapshotError } from "@/lib/completed-trade-correction-errors";
 import { isCompletedTradeCorrectionAudit, StaleListingCorrectionError } from "@/lib/completed-trade-correction-audit";
-import { getAlphaExchangeRepository, type ExchangeDatabaseClient, type SnapshotTableName, type TradeLifecycleTransaction } from "@/lib/alpha-exchange-repository";
+import { StaleListingCreationError, getAlphaExchangeRepository, type ExchangeDatabaseClient, type SnapshotTableName, type TradeLifecycleTransaction } from "@/lib/alpha-exchange-repository";
 import { addRole, dedupeRoles, hasRole, isUserRole, normalizeRolesForUser, removeRole, resolvePrimaryRole } from "@/lib/roles";
 import { publishIsolatedRealtimeEvent, publishRealtimeEvent, type RealtimeEvent } from "@/lib/realtime";
 import { scheduleBrowserPushDelivery } from "@/lib/browser-push";
@@ -1558,7 +1558,8 @@ function isListingLocked(status: ListingStatus) {
 }
 
 function canListingReceiveRequests(listing: MarketplaceListing) {
-  return (listing.status === "active" || isListingLocked(listing.status)) && toNumber(listing.availableAmount) > 0;
+  return (listing.status === "active" || isListingLocked(listing.status))
+    && (!listing.approvalStatus || listing.approvalStatus === "approved") && toNumber(listing.availableAmount) > 0;
 }
 
 function isListingPendingApproval(listing: MarketplaceListing) {
@@ -1568,7 +1569,6 @@ function isListingPendingApproval(listing: MarketplaceListing) {
 function privateListingEventRecipient(db: AlphaExchangeDb, listing: MarketplaceListing) {
   const seller = db.users.find((user) => user.id === listing.sellerId);
   const publicListing = canListingReceiveRequests(listing)
-    && listing.approvalStatus !== "pending" && listing.approvalStatus !== "rejected" && listing.approvalStatus !== "changes_requested"
     && seller && !seller.disabled && !seller.isProfileHidden && canPublishListings(seller);
   return publicListing ? undefined : listing.sellerId;
 }
@@ -1751,8 +1751,13 @@ function getSellerEnforcementRestrictionMessage(db: AlphaExchangeDb, sellerId: s
   return "Your seller account is temporarily restricted for compliance review. If you already paid, submit your receipt from the recovery case. No new transfer is requested.";
 }
 
-function getSellerListingBlockReason(db: AlphaExchangeDb, sellerId: string) {
-  if (needsMarketplaceWhatsAppVerification(db.users.find(user => user.id === sellerId))) return WHATSAPP_TRADING_MESSAGE;
+function getSellerListingBlockReason(db: AlphaExchangeDb, sellerId: string, existingListingId?: string) {
+  const seller = db.users.find(user => user.id === sellerId);
+  if (!seller || seller.disabled) return "This account is restricted.";
+  if (!canPublishListings(seller)) return "Approved seller access is required.";
+  if (seller.isProfileHidden || seller.sellerStatus === "suspended") return "Your seller profile must be visible to publish a listing.";
+  if (isSellerUnavailableForNewBuyers(seller.availabilityStatus)) return "Turn off vacation mode before publishing a listing.";
+  if (needsMarketplaceWhatsAppVerification(seller)) return WHATSAPP_TRADING_MESSAGE;
   const enforcementRestriction = getSellerEnforcementRestrictionMessage(db, sellerId);
   if (enforcementRestriction) {
     return enforcementRestriction;
@@ -1761,11 +1766,19 @@ function getSellerListingBlockReason(db: AlphaExchangeDb, sellerId: string) {
   if (pendingCommissionCount > 0) {
     return listingCommissionRequiredMessage();
   }
-  const openListingCount = getSellerOpenListingCount(db, sellerId);
+  const existing = existingListingId && db.marketplaceListings.find(listing => listing.id === existingListingId && listing.sellerId === sellerId);
+  const openListingCount = getSellerOpenListingCount(db, sellerId) - (existing && isListingCountedAgainstCreateLimit(existing.status) ? 1 : 0);
   if (openListingCount >= MAX_ACTIVE_LISTINGS_PER_SELLER) {
     return "You already have 2 open listings, including listings awaiting review. Close one before creating another.";
   }
   return null;
+}
+
+function assertEligibleListingPublisher(db: AlphaExchangeDb, sellerId: string, actorUserId: string, existingListingId?: string) {
+  assertSellerListingActor(db, sellerId, actorUserId);
+  const blockReason = getSellerListingBlockReason(db, sellerId, existingListingId);
+  if (blockReason === WHATSAPP_TRADING_MESSAGE) throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", blockReason);
+  if (blockReason) throw new Error(blockReason);
 }
 
 function getListingByIdOrThrow(db: AlphaExchangeDb, listingId: string) {
@@ -3709,6 +3722,7 @@ function normalizeDb(db: AlphaExchangeDb): AlphaExchangeDb {
       ownerReviewReason: typeof (listing as { ownerReviewReason?: string }).ownerReviewReason === "string"
         ? (listing as { ownerReviewReason: string }).ownerReviewReason.trim()
         : undefined,
+      publishedBySellerAt: typeof listing.publishedBySellerAt === "string" ? listing.publishedBySellerAt : undefined,
       ownerReviewedAt: typeof (listing as { ownerReviewedAt?: string }).ownerReviewedAt === "string"
         ? (listing as { ownerReviewedAt: string }).ownerReviewedAt
         : undefined,
@@ -4371,12 +4385,6 @@ async function readDbForSelectedTables(
 }
 
 async function readDbForMarketplaceListings(viewerUserId?: string) {
-  if (dbCache && Date.now() - dbCache.updatedAt <= DB_CACHE_TTL_MS) {
-    return {
-      db: structuredClone(dbCache.value),
-      canonicalCommissionBlockedSellerIds: null as string[] | null,
-    };
-  }
   // Development-only tester seeding needs the complete user/application set.
   // Production never enables this path.
   if (isDevelopmentTesterSeedEnabled()) {
@@ -4676,59 +4684,41 @@ type ListingCreationWriteDelta = {
   observedCorrectionIds: string[];
 };
 
-// Targeted read — fetches only the 11 tables required by createMarketplaceListing,
-// dropping the 11 tables that are never read on this code path (seller_profiles,
-// seller_settings, trades, evidence, sessions, password_reset_tokens,
-// seller_reports, private_beta_invites, private_beta_invite_uses,
-// beta_feedback, beta_announcements).
-// Returns the full cached db when the cache is warm (TTL: 1 s) to avoid any
-// DB round-trip at all. fromCache=true signals that the caller may update the
-// cache with the mutated db after writing; fromCache=false signals it should
-// invalidate so the next read performs a fresh full load.
-async function readDbForListingCreation(): Promise<{ db: AlphaExchangeDb; fromCache: boolean }> {
-  const now = Date.now();
-  if (dbCache && now - dbCache.updatedAt <= DB_CACHE_TTL_MS) {
-    return { db: structuredClone(dbCache.value), fromCache: true };
-  }
-  // The projection omits unrelated tables. Never share it via the full-store
-  // read promise used by account, trade and verification handlers.
+// A fresh projection also lets a client retry an already-committed publish
+// against another replica that may still have the seller's old slot count.
+async function readDbForListingCreation() {
   const repository = await getAlphaExchangeRepository();
-  const partial = await repository.loadSnapshotForListingCreation();
-  return { db: normalizeDb(partial), fromCache: false };
+  return normalizeDb(await repository.loadSnapshotForListingCreation());
 }
 
-// Targeted write — persists only the rows that changed during createMarketplaceListing.
-// The listing, trust, audit, notifications and activity commit atomically so
-// a failed required event cannot leave an apparently successful partial save.
-// Cache is updated when db came from the full cached read (fromCache=true) so
-// subsequent in-process hits reflect the new listing immediately. When the read
-// was a targeted partial read the cache is invalidated to force a fresh full load.
+// Persist the listing, trust changes, audit trail and notification intents atomically.
 async function writeDbForListingCreation(
   db: AlphaExchangeDb,
   delta: ListingCreationWriteDelta,
-  fromCache: boolean,
+  expectedVersion: number,
 ) {
   if (delta.newListing.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired()) {
     const validate = (snapshot: AlphaExchangeDb) => {
-      assertTradingWhatsAppProof(snapshot, delta.newListing.sellerId);
+      assertEligibleListingPublisher(snapshot, delta.newListing.sellerId, delta.newListing.sellerId, delta.newListing.id);
       if (delta.newListing.bankTransferProvider === "wise") {
         assertWiseListingShape(delta.newListing);
         getReviewedWiseAccount(snapshot.users.find(user => user.id === delta.newListing.sellerId), delta.newListing.wiseAccountId);
       }
     };
     await writeDb(db, { selectedTables: ["listings", "audit_logs", "notifications", "activity_logs", "trust_snapshots", "trust_score_history"],
-      validateLatestBeforeCommit: validate, validateBeforeCommit: validate, cacheResult: false });
+      validateLatestBeforeCommit: () => { throw new StaleListingCreationError(); }, validateBeforeCommit: validate, cacheResult: false });
     return;
   }
+  if (!Number.isSafeInteger(expectedVersion)) throw new StaleListingCreationError();
   const generation = storeCacheGeneration;
   const writeTask = dbWriteInFlight.then(async () => {
     const repository = await getAlphaExchangeRepository();
-    await repository.saveListingCreationSnapshotTargeted(delta);
+    await repository.saveListingCreationSnapshotTargeted(delta, expectedVersion);
   });
   dbWriteInFlight = writeTask.catch(() => undefined);
   await writeTask;
   if (storeCacheGeneration === generation) {
-    dbCache = fromCache ? { value: db, updatedAt: Date.now() } : null;
+    dbCache = null;
   }
 }
 
@@ -4912,15 +4902,60 @@ export function isEligibleBuyerForListingBroadcast(
 
 function getListingBroadcastRecipients(db: AlphaExchangeDb, creatorUserId: string) {
   const byUserId = new Map<string, AlphaExchangeUser>();
+  const blockedBySeller = userBlockedIds(db.users.find(user => user.id === creatorUserId));
   for (const user of db.users) {
+    if (blockedBySeller.has(user.id) || user.blockedUserIds?.includes(creatorUserId)) continue;
     if (!isEligibleBuyerForListingBroadcast(user, creatorUserId)) continue;
     if (!byUserId.has(user.id)) byUserId.set(user.id, user);
   }
   return [...byUserId.values()];
 }
 
+function canBroadcastListing(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  const seller = db.users.find(user => user.id === listing.sellerId);
+  if (!seller || seller.disabled || seller.isProfileHidden || seller.sellerStatus === "suspended"
+    || !canPublishListings(seller) || isSellerUnavailableForNewBuyers(seller.availabilityStatus)
+    || getSellerActiveEnforcementRecord(db, seller.id) || !isRequestableMarketplaceListing(listing)) return false;
+  if (listing.bankTransferProvider === "wise") {
+    try {
+      assertWiseListingShape(listing);
+      getReviewedWiseAccount(seller, listing.wiseAccountId);
+    } catch { return false; }
+  }
+  return true;
+}
+
+async function deliverListingPromotionEmails(emails: TradeMutationPublications["promotionEmails"]) {
+  for (const email of emails) {
+    try { await sendSellerPrestigePromotionEmail(email); }
+    catch {
+      try { logEvent("warn", { event: "listing_promotion_email_delivery", outcome: "failed", resourceId: email.promotionId }); }
+      catch { /* The acknowledged listing transaction is authoritative. */ }
+    }
+  }
+}
+
+function appendListingPublicationNotifications(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  if (!canBroadcastListing(db, listing)) return [];
+  const seller = db.users.find(user => user.id === listing.sellerId)!;
+  const href = listingDestination(listing);
+  const publications: DeferredNotificationPublication[] = [];
+  for (const recipient of getListingBroadcastRecipients(db, listing.sellerId)) {
+    if (readMarketplacePriceAlert(recipient.marketplacePriceAlert).enabled) continue;
+    const publication = pushNotification(db, {
+      userId: recipient.id, category: "listing", title: "🟢 New USDT Listing Available",
+      message: `${publicAccountName(seller)} published ${listing.availableAmount} USDT on ${listing.network} at ${listing.price} ${listing.currency}/USDT.`,
+      relatedListingId: listing.id, relatedHref: href, actionHref: href, actionLabel: "View listing",
+      reason: NEW_LISTING_NOTIFICATION_REASON, deferRealtime: true,
+    });
+    if (publication) publications.push(publication);
+  }
+  return publications.concat(appendMatchingPriceAlerts(db, listing));
+}
+
 function appendMatchingPriceAlerts(db: AlphaExchangeDb, listing: MarketplaceListing, previous?: MarketplaceListing) {
   const publications: DeferredNotificationPublication[] = [];
+  if (!canBroadcastListing(db, listing)) return publications;
   for (const user of getListingBroadcastRecipients(db, listing.sellerId)) {
     const preference = readMarketplacePriceAlert(user.marketplacePriceAlert);
     if (!priceAlertMatchesListing(preference, listing)) continue;
@@ -5022,9 +5057,13 @@ async function sendSellerPrestigePromotionEmail(input: {
   return result.ok;
 }
 
-export async function getListingBroadcastEmailRecipients(creatorUserId: string) {
-  const db = await readDb();
+export async function getListingBroadcastEmailRecipients(creatorUserId: string, listingId?: string) {
+  const db = listingId ? await readDb({ bypassCache: true }) : await readDb();
+  const listing = listingId && db.marketplaceListings.find(row => row.id === listingId && row.sellerId === creatorUserId);
+  if (listingId && (!listing || !canBroadcastListing(db, listing))) return [];
   return getListingBroadcastRecipients(db, creatorUserId)
+    .filter(user => !listing || !readMarketplacePriceAlert(user.marketplacePriceAlert).enabled
+      || priceAlertMatchesListing(readMarketplacePriceAlert(user.marketplacePriceAlert), listing))
     .map((user) => ({
       id: user.id,
       fullName: user.fullName,
@@ -9724,7 +9763,7 @@ async function ensureDevelopmentTesterMarketplaceListing(db: AlphaExchangeDb) {
     return;
   }
 
-  const listing = await createMarketplaceListing({
+  await createMarketplaceListing({
     sellerId: testerSeller.id,
     sellerDisplayName: testerSeller.fullName,
     availableAmount: "250",
@@ -9742,14 +9781,6 @@ async function ensureDevelopmentTesterMarketplaceListing(db: AlphaExchangeDb) {
     acceptedCommissionPolicy: true,
     actorUserId: testerSeller.id,
   });
-  if (owner) {
-    await reviewMarketplaceListingByOwner({
-      listingId: listing.id,
-      ownerUserId: owner.id,
-      decision: "approve",
-      reason: "Development tester listing.",
-    });
-  }
 }
 function createStoreProfileLogger(scope: string) {
   const startedAt = Date.now();
@@ -9805,7 +9836,8 @@ function canRevealTradeBankDetailsToActor(request: PurchaseRequest, actorUserId:
     && isBankDetailsDisclosureStage(request.status),
   );
 }
-export async function createMarketplaceListing(input: {
+type CreateMarketplaceListingInput = {
+  clientOperationId?: string;
   sellerId: string;
   sellerDisplayName: string;
   photos?: string[];
@@ -9828,7 +9860,13 @@ export async function createMarketplaceListing(input: {
   responseTime: string;
   acceptedCommissionPolicy?: boolean;
   actorUserId: string;
-}, correctionRetry = false): Promise<MarketplaceListing> {
+};
+
+export async function createMarketplaceListing(input: CreateMarketplaceListingInput): Promise<MarketplaceListing> {
+  return (await createMarketplaceListingWithOutcome(input)).listing;
+}
+
+export async function createMarketplaceListingWithOutcome(input: CreateMarketplaceListingInput, attempt = 0): Promise<{ listing: MarketplaceListing; created: boolean }> {
   if (input.bankTransferProvider === "wise" || input.wiseAccountId) assertWisePaymentsRuntime();
   assertNoExchangeDirectContact(
     input.sellerDisplayName,
@@ -9840,16 +9878,38 @@ export async function createMarketplaceListing(input: {
   // These two guarded paths use the general persistence API, which requires
   // a complete, versioned baseline, including any earlier trade correction.
   const requiresFullSnapshot = input.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired();
-  const { db, fromCache } = requiresFullSnapshot
-    ? { db: await readDb({ bypassCache: true }), fromCache: false }
+  const db = requiresFullSnapshot
+    ? await readDb({ bypassCache: true })
     : await readDbForListingCreation();
   logProfile("readDb");
   if (!input.acceptedCommissionPolicy) {
     throw new Error("You must confirm Alpha Traders commission policy (1% buyer + 1% seller = 2% total) before publishing a listing.");
   }
-  const blockReason = getSellerListingBlockReason(db, input.sellerId);
-  if (blockReason === WHATSAPP_TRADING_MESSAGE) throw new TradeBlockedError("WHATSAPP_VERIFICATION_REQUIRED", blockReason);
-  if (blockReason) throw new Error(blockReason);
+  assertSellerListingActor(db, input.sellerId, input.actorUserId);
+  const operation = input.clientOperationId;
+  if (operation !== undefined && (typeof operation !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operation))) {
+    throw new Error("A valid publication request ID is required.");
+  }
+  const listingId = operation
+    ? `listing-${createHash("sha256").update(JSON.stringify([input.sellerId, operation.toLowerCase()])).digest("hex")}`
+    : `listing-${randomUUID()}`;
+  // Preserve the original submission across seller edits, account renames and retries.
+  const inputHash = operation && createHash("sha256").update(JSON.stringify(Object.entries(input)
+    .filter(([key, value]) => value !== undefined && !["clientOperationId", "actorUserId", "sellerDisplayName"].includes(key))
+    .sort(([a], [b]) => a.localeCompare(b)))).digest("hex");
+  if (operation) {
+    const existing = db.marketplaceListings.find(row => row.id === listingId);
+    if (existing) {
+      const audit = db.auditLogs.find(row => row.listingId === listingId && row.action === "listing_created");
+      if ((audit?.newValue as { inputHash?: string } | undefined)?.inputHash !== inputHash) {
+        const error = new Error("This publish request was already used with different listing details.");
+        error.name = "ListingPublicationConflictError";
+        throw error;
+      }
+      return { listing: existing, created: false };
+    }
+  }
+  assertEligibleListingPublisher(db, input.sellerId, input.actorUserId);
   logProfile("getSellerListingBlockReason");
   const now = nowIso();
   const canonicalPrice = normalizeListingPrice(input.price);
@@ -9890,7 +9950,7 @@ export async function createMarketplaceListing(input: {
     }
   }
   const listing: MarketplaceListing = {
-    id: `listing-${randomUUID()}`,
+    id: listingId,
     sellerId: input.sellerId,
     sellerDisplayName: input.sellerDisplayName,
     photos: (input.photos ?? []).map((photo) => String(photo).trim()).filter(Boolean).slice(0, 6),
@@ -9911,12 +9971,14 @@ export async function createMarketplaceListing(input: {
     notes: input.notes?.trim() || "",
     sellerDescription: input.sellerDescription?.trim() || "",
     responseTime: input.responseTime.trim() || "5 min",
-    status: "draft",
-    approvalStatus: "pending",
+    status: "active",
+    approvalStatus: "approved",
+    publishedBySellerAt: now,
     createdAt: now,
     updatedAt: now,
   };
   listing.paymentMethod = listing.paymentMethods[0] ?? "Bank Transfer";
+  if (!isRequestableMarketplaceListing(listing)) throw new Error("Choose a future expiry and a tradable amount for the selected payment method.");
   db.marketplaceListings.push(listing);
   // Assign display numbers for the new listing (ensureDisplayNumbers is idempotent
   // for items that already have a number, so existing listings are unaffected).
@@ -9925,7 +9987,7 @@ export async function createMarketplaceListing(input: {
 
   // Snapshot array lengths before any mutations so we can compute the delta afterwards.
   const auditCountBefore = db.auditLogs.length;
-  const notifCountBefore = db.notifications.length;
+  const priorNotificationIds = new Set(db.notifications.map(item => item.id));
   const activityCountBefore = db.activityLog.length;
   const trustHistoryCountBefore = db.trustScoreHistory.length;
 
@@ -9939,40 +10001,29 @@ export async function createMarketplaceListing(input: {
     actorUserId: input.actorUserId,
     targetUserId: input.sellerId,
     listingId: listing.id,
-    details: `Created listing ${listing.id} with ${listing.availableAmount} USDT available.`,
+    details: `Published listing ${listing.id} directly to the marketplace with ${listing.availableAmount} USDT available.`,
+    newValue: { status: listing.status, approvalStatus: listing.approvalStatus, ...(operation ? { inputHash } : {}) },
   });
   logProfile("appendAuditLog");
-  const reviewDestination = adminMarketplaceListingsDestination(listing.id);
-  for (const adminUser of getAdminNotificationRecipients(db)) {
-    pushNotification(db, {
-      userId: adminUser.id,
-      category: "listing",
-      title: "New Listing Pending Review",
-      message: `${input.sellerDisplayName} submitted listing ${listing.id} for admin approval.`,
-      relatedListingId: listing.id,
-      relatedHref: reviewDestination,
-      actionHref: reviewDestination,
-      actionLabel: "Review Listing",
-      dedupeKey: reviewDestination,
-      priority: "critical",
-      forceInApp: true,
-    });
-  }
   pushNotification(db, {
     userId: input.sellerId,
     category: "listing",
-    title: "Listing submitted",
-    message: `Listing ${listing.id} was submitted for admin review.`,
+    title: "Listing published",
+    titleEn: "Listing published",
+    titleAr: "تم نشر الإعلان",
+    message: "Your listing is now live in the marketplace.",
+    messageEn: "Your listing is now live in the marketplace.",
+    messageAr: "إعلانك متاح الآن في السوق.",
     relatedListingId: listing.id,
     relatedHref: sellerListingWorkspaceDestination(listing),
-    dedupeKey: sellerListingWorkspaceDestination(listing),
   });
+  const buyerNotifications = appendListingPublicationNotifications(db, listing);
   logProfile("pushNotification");
   pushActivityLog(db, {
     userId: input.sellerId,
     category: "listing",
-    title: "Listing submitted for review",
-    details: `Listing ${listing.id} is pending admin approval before going live.`,
+    title: "Listing published",
+    details: `Listing ${listing.id} is now live in the marketplace.`,
   });
   logProfile("pushActivityLog");
   await recalculateTrustEngine(db, { reason: "Listing created", triggeredBy: input.actorUserId });
@@ -9980,7 +10031,7 @@ export async function createMarketplaceListing(input: {
 
   // Compute deltas — new entries were prepended via unshift so they sit at the front.
   const newAuditLogs = db.auditLogs.slice(0, db.auditLogs.length - auditCountBefore);
-  const newNotifications = db.notifications.slice(0, db.notifications.length - notifCountBefore);
+  const newNotifications = db.notifications.filter(item => !priorNotificationIds.has(item.id));
   const newActivityLogs = db.activityLog.slice(0, db.activityLog.length - activityCountBefore);
   const newTrustHistoryEntries = db.trustScoreHistory.slice(0, db.trustScoreHistory.length - trustHistoryCountBefore);
 
@@ -9993,41 +10044,24 @@ export async function createMarketplaceListing(input: {
       newTrustHistoryEntries,
       updatedTrustSnapshots: db.trustSnapshots,
       observedCorrectionIds: db.auditLogs.filter(isCompletedTradeCorrectionAudit).map(entry => entry.id),
-    }, fromCache);
+    }, (db as AlphaExchangeDb & { __runtimeVersion: number }).__runtimeVersion);
   } catch (error) {
-    if (!(error instanceof StaleListingCorrectionError) && !(error instanceof StaleCompletedCorrectionSnapshotError)) throw error;
+    if (!(error instanceof StaleListingCreationError) && !(error instanceof StaleListingCorrectionError) && !(error instanceof StaleCompletedCorrectionSnapshotError)) throw error;
     invalidateAlphaExchangeStoreCache();
-    if (correctionRetry) throw error;
-    return createMarketplaceListing(input, true);
+    if (attempt >= 2) throw error;
+    return createMarketplaceListingWithOutcome(input, attempt + 1);
   } finally { tradeMutationPublications.delete(db); }
   pendingPublications.notifications.forEach(publishNotificationPublication);
+  buyerNotifications.forEach(publishNotificationPublication);
   pendingPublications.trustNotifications.forEach(publishNotificationPublication);
   pendingPublications.trustEvents.forEach(publishCommittedListingEvent);
-  for (const email of pendingPublications.promotionEmails) await sendSellerPrestigePromotionEmail(email);
-  await dispatchOwnerActionRequiredEmails(db, {
-    event: "owner_listing_review_required",
-    title: { ar: "إعلان يحتاج إلى الموافقة", en: "Listing Approval Required" },
-    message: {
-      ar: `قدّم ${input.sellerDisplayName} إعلانًا بكمية ${listing.availableAmount} USDT على شبكة ${listing.network}. راجع الإعلان قبل نشره.`,
-      en: `${input.sellerDisplayName} submitted ${listing.availableAmount} USDT on ${listing.network}. Review the listing before it can go live.`,
-    },
-    actionLabel: { ar: "مراجعة الإعلان", en: "Review Listing" },
-    actionHref: reviewDestination,
-    referenceLabel: listing.id,
-  });
-  await sendListingOwnerLifecycleEmail(db, listing, {
-    event: "listing_submitted",
-    title: { ar: "تم إرسال الإعلان", en: "Listing Submitted" },
-    message: {
-      ar: "تم إرسال إعلانك بنجاح، وهو بانتظار مراجعة الإدارة.",
-      en: "Your listing was submitted successfully and is waiting for admin review.",
-    },
-    idempotencyKey: `listing-${listing.id}-submitted`,
-  });
   logProfile("writeDbForListingCreation");
-  publishCommittedListingEvent({ type: "listing.created", payload: { listing } });
+  publishCommittedListingEvent({ type: "listing.created", recipientUserId: listing.sellerId, payload: { listing } });
+  // Public viewers refetch their own permitted projection without exposing the seller's payout data.
+  publishCommittedListingEvent({ type: "listing.status_changed", payload: { listingId: listing.id, status: listing.status } });
   logProfile("publishRealtimeEvent");
-  return listing;
+  await deliverListingPromotionEmails(pendingPublications.promotionEmails);
+  return { listing, created: true };
 }
 
 export async function updateMarketplaceListingForSeller(input: {
@@ -10111,6 +10145,9 @@ export async function updateMarketplaceListingForSeller(input: {
       input.maximumTrade, input.expiresAt, input.expirationHours, input.notes, input.sellerDescription,
       input.responseTime].every(value => value === undefined);
   if (!isWiseRiskReducingEdit && (current.bankTransferProvider === "wise" || input.bankTransferProvider === "wise")) assertWisePaymentsRuntime();
+  if (input.status === "active" && (current.status === "draft" || (current.approvalStatus && current.approvalStatus !== "approved"))) {
+    throw new Error("Pending approval listings cannot be activated by sellers.");
+  }
   // Mobile networks can deliver a successful status mutation after the client
   // has already timed out. Repeating the same pause/resume request must not
   // create another audit event or overwrite a newer listing snapshot.
@@ -10129,9 +10166,6 @@ export async function updateMarketplaceListingForSeller(input: {
   if (input.status && input.status !== "active" && input.status !== "paused") {
     throw new Error("Sellers can only switch listings between active and paused.");
   }
-  if (current.status === "draft" && input.status === "active") {
-    throw new Error("Pending approval listings cannot be activated by sellers.");
-  }
   if (input.status === "paused" && current.status !== "active") {
     throw new Error("Only active listings can be paused.");
   }
@@ -10139,7 +10173,7 @@ export async function updateMarketplaceListingForSeller(input: {
   const shouldResubmitForApproval = current.status === "draft" && (
     current.approvalStatus === "rejected" || current.approvalStatus === "changes_requested"
   );
-  const updatedAt = nowIso();
+  const updatedAt = nowIsoAfter(current.updatedAt);
   // Relisting can also happen through an ordinary edit: extending the expiry,
   // adding stock after a sale, or resubmitting a rejected draft. Check the debt
   // itself, regardless of the sale age or the commission's future due date.
@@ -10420,7 +10454,9 @@ export async function renewMarketplaceListing(input: {
     }
   }
   if (isListingLocked(listing.status)) throw new Error("This listing is locked by an active trade and cannot be renewed.");
-  if (listing.status === "draft") throw new Error("Pending approval listings cannot be renewed.");
+  if (listing.status === "draft" || (listing.approvalStatus && listing.approvalStatus !== "approved")) {
+    throw new Error("Pending approval listings cannot be renewed.");
+  }
   if (listing.status === "completed" || listing.status === "cancelled" || listing.status === "closed") {
     throw new Error("This listing can no longer be renewed.");
   }
@@ -10432,7 +10468,7 @@ export async function renewMarketplaceListing(input: {
     await expireListing(db, listing, input.actorUserId, "Listing reached expiration at renewal time.");
   }
 
-  const now = nowIso();
+  const now = nowIsoAfter(listing.updatedAt);
   const previousStatus = listing.status;
   const previousExpiresAt = listing.expiresAt;
   listing.status = "active";
@@ -10584,7 +10620,7 @@ export async function adminOverrideMarketplaceListing(input: {
   if (input.action === "renew" || input.action === "extend") {
     await assertListingPriceAtCurrentReference(listing);
   }
-  const now = nowIso();
+  const now = nowIsoAfter(listing.updatedAt);
   const before = {
     status: listing.status,
     expiresAt: listing.expiresAt,
@@ -10794,12 +10830,22 @@ export async function reviewMarketplaceListingByOwner(input: {
   decision: "approve" | "reject" | "request_changes";
   reason?: string;
 }) {
-  const db = await readDb();
+  const db = await readDb({ bypassCache: true });
+  assertAccountAdministrationActor(db, input.ownerUserId, false);
   const index = db.marketplaceListings.findIndex((listing) => listing.id === input.listingId);
   if (index === -1) throw new Error("Listing not found.");
   const current = db.marketplaceListings[index];
   const trimmedReason = String(input.reason ?? "").trim();
-  if (input.decision === "approve") assertTradingWhatsAppProof(db, current.sellerId);
+  if (input.decision === "approve") {
+    if (current.status === "active" && current.approvalStatus === "approved") return current;
+    if (!isListingPendingApproval(current)) throw new Error("Only a listing pending review can be approved.");
+    assertEligibleListingPublisher(db, current.sellerId, current.sellerId, current.id);
+    if (!isRequestableMarketplaceListing({ ...current, status: "active", approvalStatus: "approved" })) {
+      throw new Error("The listing must have a future expiry and a tradable amount before it can go live.");
+    }
+  } else if (!isListingPendingApproval(current) && current.status !== "active") {
+    throw new Error("Only pending or active listings can be returned for changes.");
+  }
   if (current.bankTransferProvider === "wise" && input.decision === "approve") {
     assertWiseListingShape(current);
     getReviewedWiseAccount(db.users.find(user => user.id === current.sellerId), current.wiseAccountId);
@@ -10808,9 +10854,6 @@ export async function reviewMarketplaceListingByOwner(input: {
     throw new Error("Reason is required.");
   }
   if (input.decision === "approve") await assertListingPriceAtCurrentReference(current);
-  // A cached create can leave this snapshot one version behind its committed
-  // listing. Give the review a strictly newer revision even within one clock
-  // tick so the repository's stale-snapshot merge retains the owner decision.
   const now = nowIsoAfter(current.updatedAt);
   const nextStatus: ListingStatus = input.decision === "approve" ? "active" : "draft";
   const nextApprovalStatus: ListingApprovalStatus =
@@ -10826,6 +10869,10 @@ export async function reviewMarketplaceListingByOwner(input: {
     updatedAt: now,
   };
 
+  const effects: TradeMutationPublications = {
+    notifications: [], trustNotifications: [], trustEvents: [], promotionEmails: [], calculatingTrust: false,
+  };
+  tradeMutationPublications.set(db, effects);
   await appendAuditLog(db, {
     action:
       input.decision === "approve"
@@ -10856,26 +10903,7 @@ export async function reviewMarketplaceListingByOwner(input: {
     relatedListingId: current.id,
     relatedHref: sellerListingWorkspaceDestination(current),
   });
-  const priceAlertPublications: DeferredNotificationPublication[] = [];
-  if (input.decision === "approve") {
-    const listing = db.marketplaceListings[index];
-    const listingSummary = `${listing.availableAmount} USDT on ${listing.network} at ${listing.price} ${listing.currency}/USDT`;
-    for (const recipient of getListingBroadcastRecipients(db, listing.sellerId)) {
-      if (readMarketplacePriceAlert(recipient.marketplacePriceAlert).enabled) continue;
-      pushNotification(db, {
-        userId: recipient.id,
-        category: "listing",
-        title: "🟢 New USDT Listing Available",
-        message: `${listing.sellerDisplayName} published ${listingSummary}.`,
-        relatedListingId: listing.id,
-        relatedHref: listingDestination(listing),
-        actionHref: listingDestination(listing),
-        actionLabel: "View listing",
-        reason: NEW_LISTING_NOTIFICATION_REASON,
-      });
-    }
-    priceAlertPublications.push(...appendMatchingPriceAlerts(db, listing));
-  }
+  const priceAlertPublications = input.decision === "approve" ? appendListingPublicationNotifications(db, db.marketplaceListings[index]) : [];
   pushActivityLog(db, {
     userId: current.sellerId,
     category: "listing",
@@ -10894,19 +10922,24 @@ export async function reviewMarketplaceListingByOwner(input: {
       input.decision === "approve" ? "Listing approved" : input.decision === "reject" ? "Listing rejected" : "Listing changes requested",
     triggeredBy: input.ownerUserId,
   });
-  const validateApproval = input.decision === "approve" && (current.bankTransferProvider === "wise" || isMarketplaceWhatsAppVerificationRequired())
-    ? (snapshot: AlphaExchangeDb) => {
-        assertTradingWhatsAppProof(snapshot, current.sellerId);
-        assertAccountAdministrationActor(snapshot, input.ownerUserId, false);
-        if (current.bankTransferProvider === "wise") {
-          assertWiseListingShape(current);
-          getReviewedWiseAccount(snapshot.users.find(user => user.id === current.sellerId), current.wiseAccountId);
-        }
-      }
-    : undefined;
-  await writeDb(db, { selectedTables: LISTING_TRUST_WRITE_TABLES, validateLatestBeforeCommit: validateApproval, validateBeforeCommit: validateApproval });
+  try {
+    await writeDb(db, {
+      selectedTables: LISTING_TRUST_WRITE_TABLES,
+      // Never apply an owner action or alert list derived from an older revision.
+      validateLatestBeforeCommit: () => { throw new ConcurrentListingMutationError(); },
+    });
+  } finally { tradeMutationPublications.delete(db); }
+  effects.notifications.forEach(publishNotificationPublication);
+  effects.trustNotifications.forEach(publishNotificationPublication);
+  effects.trustEvents.forEach(publishCommittedListingEvent);
   priceAlertPublications.forEach(publishNotificationPublication);
-  publishArchivedNotifications(archivedAdminNotifications);
+  for (const notification of archivedAdminNotifications) {
+    publishCommittedListingEvent({ type: "notification.updated", recipientUserId: notification.userId, payload: { notification } });
+  }
+  if (input.decision === "approve" || current.status === "active") {
+    publishCommittedListingEvent({ type: "listing.status_changed", payload: { listingId: current.id, status: nextStatus } });
+  }
+  await deliverListingPromotionEmails(effects.promotionEmails);
   return db.marketplaceListings[index];
 }
 
@@ -10935,7 +10968,7 @@ export async function deleteMarketplaceListingForSeller(input: {
   const previousStatus = listing.status;
   const listingEventRecipient = privateListingEventRecipient(db, listing);
   listing.status = "closed";
-  listing.closedAt = nowIso();
+  listing.closedAt = nowIsoAfter(listing.updatedAt);
   listing.updatedAt = listing.closedAt;
   listing.activeTradeRequestId = undefined;
   listing.lockedAt = undefined;
@@ -18949,6 +18982,12 @@ export async function getOwnerBusinessDashboardForAdmin(dbInput?: AlphaExchangeD
       message: `Trade ${request.tradeId ?? request.id} completed.`,
       createdAt: completionStamp(request),
     })),
+    ...db.marketplaceListings.flatMap(listing => listing.publishedBySellerAt ? [{
+      id: `listing-published-${listing.id}`,
+      type: "listing_published" as const,
+      message: `Listing ${listing.id} published by ${listing.sellerDisplayName}.`,
+      createdAt: listing.publishedBySellerAt,
+    }] : []),
     ...db.marketplaceListings
       .filter((listing) => listing.status === "active" && listing.ownerReviewedAt)
       .map((listing) => ({

@@ -79,7 +79,7 @@ import { commissionPaymentDestination, getCommissionPaymentNotificationDestinati
 import { groupOwnTrades } from "@/lib/trades-workspace";
 import { adminActiveTradesDestination } from "@/lib/action-destinations";
 import { runClientRequest } from "@/lib/client-request-deadline";
-import { confirmedSellerListing, sellerListingEditChanges, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
+import { confirmedListingPublication, confirmedSellerListing, sellerListingEditChanges, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
 import { getCommissionWorkspaceAction, sortDashboardActivityNewestFirst } from "@/lib/dashboard-workspace";
 import {
   getExplicitNonTradeRoomNotificationDestination,
@@ -792,6 +792,11 @@ export async function readApiErrorMessage(response: Response, fallback: string) 
   const localizeCandidate = (value: string) => {
     if (isListingCommissionRequiredMessage(value)) return listingCommissionRequiredMessage(containsArabicText(fallbackText));
     if (!containsArabicText(fallbackText) || containsArabicText(value)) return value;
+    if (value === "Your seller profile must be visible to publish a listing.") return "أظهر ملف البائع في السوق قبل نشر عرضك.";
+    if (value === "Turn off vacation mode before publishing a listing.") return "أوقف وضع الإجازة قبل نشر عرضك.";
+    if (value === "Choose a future expiry and a tradable amount for the selected payment method.") return "اختر وقت انتهاء مستقبليًا ومبلغًا صالحًا لطريقة الدفع المحددة.";
+    if (value === "This account is restricted.") return "هذا الحساب مقيّد.";
+    if (value === "Approved seller access is required.") return "يتطلب نشر العرض حساب بائع معتمدًا.";
     if (value === "Expired listings must be renewed before they can go live again.") return "انتهت صلاحية العرض. اضغط تجديد لتحديث صلاحيته قبل عرضه للمشترين من جديد.";
     if (value === "You already have 2 open listings, including listings awaiting review. Close one before creating another.") return "لديك بالفعل عرضان مفتوحان، بما في ذلك العروض بانتظار المراجعة. أغلق أحدهما قبل إنشاء عرض آخر أو استئنافه أو تجديده.";
     if (/listing is locked by an active trade/i.test(value)) return "العرض مقفل بسبب صفقة نشطة. افتح غرفة التداول لإكمال الصفقة أولاً.";
@@ -1009,6 +1014,15 @@ export function listingStatusLabel(status: string | null | undefined, isAr = fal
     return isAr ? LISTING_STATUS_LABELS_AR[key] : LISTING_STATUS_LABELS_EN[key];
   }
   return isAr && !containsArabicText(value) ? "غير معروف" : value;
+}
+
+function listingPublicationMessage(listing: MarketplaceListing, isAr: boolean, copied = false) {
+  if (listing.status === "active" && listing.approvalStatus === "approved") {
+    if (copied) return isAr ? "📋 تم نشر نسخة العرض في السوق." : "📋 Your copied listing is live in the marketplace.";
+    return isAr ? "تم نشر عرضك في السوق." : "Your listing is live in the marketplace.";
+  }
+  const status = listingStatusLabel(listing.status, isAr);
+  return isAr ? `سبق نشر عرضك. حالته الحالية: ${status}.` : `Your listing was already published. Current status: ${status}.`;
 }
 
 export function listingChangeReasonLabel(reason: string, isAr = false) {
@@ -1581,6 +1595,9 @@ export function UsdtExchangePage({
   const [listingActionKey, setListingActionKey] = useState<string | null>(null);
   const listingMutationInFlightRef = useRef(false);
   const sellerWorkspaceRevisionRef = useRef(0);
+  const marketRevisionRef = useRef(0);
+  const listingPublishAttemptRef = useRef<{ signature: string; id: string } | null>(null);
+  const marketplaceChangedRef = useRef<(() => void) | null>(null);
   const listingMutationControllerRef = useRef<AbortController | null>(null);
   const listingMutationNeedsRefreshRef = useRef(false);
   const [listingMutationNeedsRefresh, setListingMutationNeedsRefresh] = useState(false);
@@ -2206,8 +2223,9 @@ export function UsdtExchangePage({
   const syncListingState = useCallback((listing: MarketplaceListing | null, options?: { remove?: boolean }) => {
     if (!listing) return;
     sellerWorkspaceRevisionRef.current += 1;
+    marketRevisionRef.current += 1;
     const shouldRemove = options?.remove === true || listing.status === "closed" || listing.status === "cancelled";
-    const isPubliclyVisible = ["active", "matched", "in_trade"].includes(listing.status) && listing.approvalStatus !== "pending" && listing.approvalStatus !== "rejected";
+    const isPubliclyVisible = ["active", "matched", "in_trade"].includes(listing.status) && (listing.approvalStatus === undefined || listing.approvalStatus === "approved");
     setMyListings((prev) => {
       const next = shouldRemove ? prev.filter((item) => item.id !== listing.id) : [listing, ...prev.filter((item) => item.id !== listing.id)];
       return next.filter((item) => item.status !== "closed" && item.status !== "cancelled");
@@ -2620,13 +2638,14 @@ export function UsdtExchangePage({
     const controller = new AbortController();
     let cancelled = false;
 
+    const initialRevision = marketRevisionRef.current;
     async function loadListings(shellReadyAt: number, listingsPromise: Promise<Response>) {
       try {
         const listingsRes = await listingsPromise;
         if (cancelled) return;
         if (!listingsRes.ok) throw new Error("Marketplace listings are temporarily unavailable.");
         const listingsJson = (await listingsRes.json()) as { listings: MarketplaceListing[] };
-        if (cancelled) return;
+        if (cancelled || initialRevision !== marketRevisionRef.current) return;
         setListings(listingsJson.listings ?? []);
         listingsLoadedAtRef.current = Date.now();
         appendLoginJourneyStep("Dashboard data loading", shellReadyAt, Date.now());
@@ -2667,9 +2686,10 @@ export function UsdtExchangePage({
 
   const hasSelectedListing = selectedListingSnapshot !== null;
   useEffect(() => {
-    if (isLoadingListings || (isDashboardWorkspace && !hasSelectedListing)) return;
+    if (isDashboardWorkspace && !hasSelectedListing) return;
     let disposed = false;
     let controller: AbortController | null = null;
+    let marketChangedWhileLoading = false;
     const refreshListings = async () => {
       if (disposed || controller || document.visibilityState !== "visible") return;
       controller = new AbortController();
@@ -2680,7 +2700,8 @@ export function UsdtExchangePage({
         });
         if (!response.ok) return;
         const payload = await response.json() as { listings?: MarketplaceListing[] };
-        if (!disposed && revision === sellerWorkspaceRevisionRef.current && Array.isArray(payload.listings)) {
+        if (!disposed && !marketChangedWhileLoading && revision === sellerWorkspaceRevisionRef.current && Array.isArray(payload.listings)) {
+          marketRevisionRef.current += 1;
           setListings(payload.listings);
           listingsLoadedAtRef.current = Date.now();
           // A confirmed removal must not revive the dialog's old terms through
@@ -2695,7 +2716,17 @@ export function UsdtExchangePage({
         }
       } catch {
         // Retain the last usable market on transient read failures. Mutations still validate durable state.
-      } finally { controller = null; }
+      } finally {
+        controller = null;
+        if (!disposed && marketChangedWhileLoading) {
+          marketChangedWhileLoading = false;
+          void refreshListings();
+        }
+      }
+    };
+    marketplaceChangedRef.current = () => {
+      if (controller) marketChangedWhileLoading = true;
+      else void refreshListings();
     };
     const resume = () => { void refreshListings(); };
     if (hasSelectedListing) resume();
@@ -2704,12 +2735,13 @@ export function UsdtExchangePage({
     document.addEventListener("visibilitychange", resume);
     return () => {
       disposed = true;
+      marketplaceChangedRef.current = null;
       controller?.abort();
       window.clearInterval(interval);
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [closeListingModal, hasSelectedListing, isAr, isDashboardWorkspace, isLoadingListings, setStatusMessage, tracedReadFetch]);
+  }, [closeListingModal, hasSelectedListing, isAr, isDashboardWorkspace, setStatusMessage, tracedReadFetch]);
 
   useEffect(() => {
     if (!sessionUser) return;
@@ -2832,7 +2864,12 @@ export function UsdtExchangePage({
       // Keep stream updates best-effort and preserve current UI state on malformed payloads.
     }
   }, [commissionPayOpen, hasSellerWorkspaceAccess, refreshSellerWorkspace, selectedCommissionIdForRefresh]);
-  useAuthenticatedNotificationStream({ enabled: Boolean(sessionUser && notificationsInitialized), onNotifications: handleNotificationStream });
+  const handleMarketplaceChanged = useCallback(() => marketplaceChangedRef.current?.(), []);
+  useAuthenticatedNotificationStream({
+    enabled: Boolean(sessionUser && notificationsInitialized),
+    onNotifications: handleNotificationStream,
+    onMarketplaceChanged: !isDashboardWorkspace || hasSelectedListing ? handleMarketplaceChanged : undefined,
+  });
 
   useEffect(() => {
     if (isSessionResolving) return;
@@ -4512,7 +4549,7 @@ export function UsdtExchangePage({
   // An unconfirmed result is reconciled by reading saved listings, never by retrying the write.
   async function performListingMutation(options: {
     key: string; path: string; method: "POST" | "PATCH" | "DELETE"; body: Record<string, unknown>;
-    validate: (payload: { listing?: MarketplaceListing; success?: boolean }) => boolean;
+    validate: (payload: { listing?: MarketplaceListing; success?: boolean }, replay: boolean) => boolean;
     onSuccess: (payload: { listing?: MarketplaceListing; success?: boolean }) => void;
     onError?: (message: string) => void;
   }) {
@@ -4537,15 +4574,24 @@ export function UsdtExchangePage({
       report(message ? `${message} ${recovery}` : recovery);
     };
     try {
+      let requestBody = options.body;
+      if (options.method === "POST") {
+        const signature = JSON.stringify([userId, options.key, options.body]);
+        if (listingPublishAttemptRef.current?.signature !== signature) {
+          listingPublishAttemptRef.current = { signature, id: crypto.randomUUID() };
+        }
+        requestBody = { ...options.body, clientOperationId: listingPublishAttemptRef.current.id };
+      }
       const result = await runClientRequest(controller, 15_000, async signal => {
         const response = await fetch(options.path, {
           method: options.method,
           headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": userId },
-          body: JSON.stringify(options.body), signal,
+          body: JSON.stringify(requestBody), signal,
         });
         if (!response.ok) return { payload: null, status: response.status, error: await readApiErrorMessage(response, safeErrorMessage("listing", isAr)) };
-        const payload = await response.json() as { listing?: MarketplaceListing; success?: boolean };
-        if (!payload || !options.validate(payload)) throw new Error("Listing mutation receipt does not confirm the requested change");
+        const payload = await response.json() as { listing?: MarketplaceListing; success?: boolean; clientOperationId?: string };
+        const replay = options.method === "POST" && response.status === 200;
+        if (!payload || (replay && payload.clientOperationId !== requestBody.clientOperationId) || !options.validate(payload, replay)) throw new Error("Listing mutation receipt does not confirm the requested change");
         return { payload, status: response.status, error: null };
       });
       if (!isCurrent()) return;
@@ -4560,6 +4606,7 @@ export function UsdtExchangePage({
         }
         return;
       }
+      if (options.method === "POST") listingPublishAttemptRef.current = null;
       options.onSuccess(result.payload);
       backgroundRefreshSellerWorkspace();
     } catch {
@@ -4693,13 +4740,10 @@ export function UsdtExchangePage({
     };
     await performListingMutation({
       key: `${listing.id}:duplicate`, path: "/api/alpha-exchange/listings", method: "POST", body,
-      validate: payload => confirmedSellerListing(payload.listing, { sellerId: listing.sellerId, differentFromId: listing.id,
-        changes: { availableAmount: body.availableAmount, price: body.price, currency: body.currency, network: body.network, maximumTrade: body.maximumTrade } }),
+      validate: (payload, replay) => confirmedListingPublication(payload.listing, { sellerId: listing.sellerId, differentFromId: listing.id }, body, replay),
       onSuccess: payload => {
         syncListingState(payload.listing!);
-        setSellerWorkspaceMessage(payload.listing!.status === "draft"
-          ? (isAr ? "📋 تم نسخ العرض وإرساله للمراجعة. سيظهر للمشترين بعد الموافقة." : "📋 Listing duplicated and submitted for review. Buyers will see it after approval.")
-          : (isAr ? "📋 تم نسخ العرض بنجاح." : "📋 Listing duplicated successfully."));
+        setSellerWorkspaceMessage(listingPublicationMessage(payload.listing!, isAr, true));
         setEditingListingId(null);
       },
     });
@@ -4743,8 +4787,7 @@ export function UsdtExchangePage({
     };
     await performListingMutation({
       key: "create:new", path: "/api/alpha-exchange/listings", method: "POST", body,
-      validate: payload => confirmedSellerListing(payload.listing, { sellerId: sessionUser.id,
-        changes: { availableAmount: body.availableAmount, price: body.price, currency: body.currency, network: body.network, maximumTrade: body.maximumTrade } }),
+      validate: (payload, replay) => confirmedListingPublication(payload.listing, { sellerId: sessionUser.id }, body, replay),
       onError: message => { setListingCreateResult({ tone: "error", message }); setSellerWorkspaceMessage(message); },
       onSuccess: payload => {
         syncListingState(payload.listing!);
@@ -4754,9 +4797,7 @@ export function UsdtExchangePage({
           minimumTrade: "0", maximumTrade: "", sellerDescription: "",
         }));
         setListingCommissionAgreement(false);
-        setListingCreateResult({ tone: "success", message: payload.listing!.status === "draft"
-          ? (isAr ? "تم إرسال العرض للمراجعة. سيظهر للمشترين بعد الموافقة." : "Listing submitted for review. Buyers will see it after approval.")
-          : (isAr ? "تم إنشاء العرض بنجاح." : "Listing created successfully.") });
+        setListingCreateResult({ tone: "success", message: listingPublicationMessage(payload.listing!, isAr) });
       },
     });
   }
@@ -5752,7 +5793,7 @@ export function UsdtExchangePage({
           <Link href={demandListingIntent ? `/usdt-exchange/requests/${encodeURIComponent(demandListingIntent)}` : buyRequestsHref} className={requestPrimary}>
             {currencyText(demandListingIntent ? (isAr ? "العودة إلى طلب USDT" : "Return to the USDT request") : (isAr ? "طلبات الشراء" : "Buy Requests"))}
           </Link>
-          <p className="mt-2 text-sm leading-6 text-gray-300">{currencyText(demandListingIntent ? (isAr ? "عد إلى الطلب بعد موافقة المالك على عرضك." : "Return to the request after your listing receives owner approval.") : interfaceAccess.canSell ? (isAr ? "تصفح طلبات المشترين وأرسل سعرك من عرضك المعتمد." : "Browse buyer requests and send your price from an approved listing.") : (isAr ? "انشر المبلغ المطلوب وراجع ردود البائعين المعتمدين." : "Post the amount you need and review responses from approved sellers."))}</p>
+          <p className="mt-2 text-sm leading-6 text-gray-300">{currencyText(demandListingIntent ? (isAr ? "بعد نشر عرضك، عد إلى طلب الشراء لإرسال سعرك." : "After publishing your listing, return to the buy request to send your price.") : interfaceAccess.canSell ? (isAr ? "تصفح طلبات المشترين وأرسل سعرك من عرضك المعتمد." : "Browse buyer requests and send your price from an approved listing.") : (isAr ? "انشر المبلغ المطلوب وراجع ردود البائعين المعتمدين." : "Post the amount you need and review responses from approved sellers."))}</p>
         </div> : null}
         {sessionUser && hasBuyerRole ? <MarketplacePriceAlertPanel key={sessionUser.id} userId={sessionUser.id} isAr={isAr} /> : null}
         <div id="buyer-marketplace-listings" tabIndex={desktopBuyerNavigation ? -1 : undefined} className={cn("mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2 min-[1440px]:grid-cols-3", desktopBuyerNavigation && "scroll-mt-24")}>

@@ -1,4 +1,4 @@
-import { randomBytes, scrypt as scryptCallback } from "node:crypto";
+import { randomBytes, randomUUID, scrypt as scryptCallback } from "node:crypto";
 import { promisify } from "node:util";
 import { expect, request, test, type APIRequestContext } from "@playwright/test";
 import type { AlphaExchangeDb, UserRole } from "@/types/alpha-exchange";
@@ -269,54 +269,69 @@ test.describe("listing publication notification regression", () => {
     await api.dispose();
   });
 
-  test("publishing approved listing notifies every eligible buyer exactly once without duplicates after edit", async () => {
+  test("a seller publishes directly to the buyer marketplace and notifies eligible buyers once, including after an edit", async ({ page }) => {
     test.setTimeout(120_000);
-    const ownerApi = await loginApi(OWNER.email, OWNER.password);
     const sellerApi = await loginApi(SELLER.email, SELLER.password);
 
-    const createResponse = await sellerApi.post("/api/alpha-exchange/listings", {
-      data: {
-        availableAmount: "550",
-        price: "3.20",
-        currency: "ILS",
-        network: "TRC20",
-        paymentMethods: ["Bank Transfer"],
-        bankAccountId: `bank-${QA_USER_IDS.seller}`,
-        bankName: "Bank Hapoalim",
-        minimumTrade: "50",
-        maximumTrade: "550",
-        responseTime: "5 min",
-        acceptedCommissionPolicy: true,
-      },
+    const buyerLogin = await page.request.post("/api/auth/login", {
+      headers: { "x-forwarded-for": "198.51.100.20" },
+      data: { email: BUYERS[0].email, password: BUYERS[0].password },
     });
+    expect(buyerLogin.ok(), await buyerLogin.text()).toBe(true);
+    await page.goto("/en/usdt-exchange");
+    await expect(page.locator("#buyer-marketplace-listings")).toBeVisible();
+    const publishData = {
+      clientOperationId: randomUUID(),
+      availableAmount: "550",
+      price: "3.20",
+      currency: "ILS",
+      network: "TRC20",
+      paymentMethods: ["Bank Transfer"],
+      bankAccountId: `bank-${QA_USER_IDS.seller}`,
+      bankName: "Bank Hapoalim",
+      minimumTrade: "50",
+      maximumTrade: "550",
+      responseTime: "5 min",
+      acceptedCommissionPolicy: true,
+    };
+    const createResponse = await sellerApi.post("/api/alpha-exchange/listings", { data: publishData });
     expect(createResponse.ok(), await createResponse.text()).toBeTruthy();
-    const createdPayload = await createResponse.json() as { listing?: { id: string; sellerId: string } };
+    const createdPayload = await createResponse.json() as { listing?: { id: string; sellerId: string; approvalStatus: string; status: string } };
     const listingId = String(createdPayload.listing?.id ?? "");
     const creatorUserId = String(createdPayload.listing?.sellerId ?? "");
     expect(listingId).toBeTruthy();
+    expect(createdPayload.listing).toMatchObject({ status: "active", approvalStatus: "approved" });
 
-    const approveResponse = await ownerApi.patch(`/api/alpha-exchange/admin/listings/${encodeURIComponent(listingId)}`, {
-      data: { action: "approve" },
-    });
-    expect(approveResponse.ok(), await approveResponse.text()).toBeTruthy();
+    const replay = await sellerApi.post("/api/alpha-exchange/listings", { data: publishData });
+    expect(replay.status(), await replay.text()).toBe(200);
+    expect(await replay.json()).toMatchObject({ listing: { id: listingId, status: "active" } });
 
-    const dbAfterApprove = await readRuntimeDb(ownerApi);
+    const feed = await page.request.get("/api/alpha-exchange/listings");
+    expect(feed.ok(), await feed.text()).toBe(true);
+    expect((await feed.json()).listings).toEqual(expect.arrayContaining([expect.objectContaining({ id: listingId })]));
+    const publicCard = page.locator(`[id="listing-${listingId}"]`);
+    await expect(publicCard.getByRole("button", { name: /Buy USDT from/i })).toBeVisible({ timeout: 30_000 });
+
+    const dbAfterPublish = await readRuntimeDb(sellerApi);
+    expect(dbAfterPublish.notifications.filter(notification => notification.relatedListingId === listingId)
+      .map(notification => notification.title)).not.toContain("Listing submitted for review");
+    expect(dbAfterPublish.marketplaceListings.filter(listing => listing.sellerId === creatorUserId)).toHaveLength(1);
     const qaBuyerIds: string[] = [QA_USER_IDS.buyer1, QA_USER_IDS.buyer2, QA_USER_IDS.buyer3];
     expect(qaBuyerIds).toHaveLength(3);
     const qaBuyerIdSet = new Set(qaBuyerIds);
 
-    const notificationCounts = countListingPublicationNotifications(dbAfterApprove, listingId);
+    const notificationCounts = countListingPublicationNotifications(dbAfterPublish, listingId);
     for (const buyerId of qaBuyerIds) {
       expect(notificationCounts.get(buyerId) ?? 0).toBe(1);
     }
     expect(notificationCounts.get(creatorUserId) ?? 0).toBe(0);
 
     const emailToUserId = new Map<string, string>(
-      dbAfterApprove.users.map((user) => [user.email.trim().toLowerCase(), user.id]),
+      dbAfterPublish.users.map((user) => [user.email.trim().toLowerCase(), user.id]),
     );
-    await waitForListingPublicationEmailAttempts(ownerApi, listingId, qaBuyerIds.length);
+    await waitForListingPublicationEmailAttempts(sellerApi, listingId, qaBuyerIds.length);
     const { counts: emailCountsByUser } = await waitForListingPublicationEmailCountsByUser({
-      api: ownerApi,
+      api: sellerApi,
       listingId,
       qaBuyerIds,
       emailToUserId,
@@ -328,26 +343,26 @@ test.describe("listing publication notification regression", () => {
     }
     expect(emailCountsByUser.get(creatorUserId) ?? 0).toBe(0);
 
-    const inAppRecipientsAfterApprove = new Set(
+    const inAppRecipientsAfterPublish = new Set(
       [...notificationCounts.entries()]
         .filter(([, count]) => count === 1)
         .map(([userId]) => userId)
         .filter((userId) => qaBuyerIdSet.has(userId)),
     );
-    const emailRecipientsAfterApprove = new Set(
+    const emailRecipientsAfterPublish = new Set(
       [...emailCountsByUser.entries()]
         .filter(([, count]) => count === 1)
         .map(([userId]) => userId)
         .filter((userId) => qaBuyerIdSet.has(userId)),
     );
-    expect([...inAppRecipientsAfterApprove].sort()).toEqual([...emailRecipientsAfterApprove].sort());
+    expect([...inAppRecipientsAfterPublish].sort()).toEqual([...emailRecipientsAfterPublish].sort());
 
     const editResponse = await sellerApi.patch(`/api/alpha-exchange/listings/${encodeURIComponent(listingId)}`, {
       data: { notes: "QA edit should not re-trigger listing publication broadcasts." },
     });
     expect(editResponse.ok(), await editResponse.text()).toBeTruthy();
 
-    const dbAfterEdit = await readRuntimeDb(ownerApi);
+    const dbAfterEdit = await readRuntimeDb(sellerApi);
     const notificationCountsAfterEdit = countListingPublicationNotifications(dbAfterEdit, listingId);
     for (const buyerId of qaBuyerIds) {
       expect(notificationCountsAfterEdit.get(buyerId) ?? 0).toBe(1);
@@ -355,7 +370,7 @@ test.describe("listing publication notification regression", () => {
     expect(notificationCountsAfterEdit.get(creatorUserId) ?? 0).toBe(0);
 
     const { counts: emailCountsByUserAfterEdit } = await waitForListingPublicationEmailCountsByUser({
-      api: ownerApi,
+      api: sellerApi,
       listingId,
       qaBuyerIds,
       emailToUserId,
@@ -381,7 +396,6 @@ test.describe("listing publication notification regression", () => {
     );
     expect([...inAppRecipientsAfterEdit].sort()).toEqual([...emailRecipientsAfterEdit].sort());
 
-    await ownerApi.dispose();
     await sellerApi.dispose();
   });
 });

@@ -30,7 +30,6 @@ import {
   getSellerReviews,
   invalidateAlphaExchangeStoreCache,
   postTradeRoomMessage,
-  reviewMarketplaceListingByOwner,
   submitBuyerTradeReview,
   submitSellerReviewResponse,
   updatePurchaseRequestStatus,
@@ -142,7 +141,7 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
 }
 
 async function createApprovedListing(sellerId: string, index: number) {
-  const listing = await createMarketplaceListing({
+  return createMarketplaceListing({
     sellerId,
     sellerDisplayName: `Scale Seller ${index + 1}`,
     availableAmount: "500",
@@ -157,12 +156,6 @@ async function createApprovedListing(sellerId: string, index: number) {
     acceptedCommissionPolicy: true,
     actorUserId: sellerId,
   });
-  await reviewMarketplaceListingByOwner({
-    listingId: listing.id,
-    ownerUserId: OWNER_ID,
-    decision: "approve",
-  });
-  return listing;
 }
 
 function submitPurchase(listingId: string, buyerId: string, index: number) {

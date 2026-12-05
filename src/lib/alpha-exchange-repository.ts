@@ -2552,6 +2552,12 @@ async function queryReadWithRetry<T extends QueryResultRow>(
   throw new Error("Database read retry exhausted.");
 }
 
+export class StaleListingCreationError extends Error {
+  constructor() {
+    super("Marketplace information changed during publication. Please try again.");
+  }
+}
+
 export class AlphaExchangeRepository {
   private readonly pool: Pool | null;
   private usesMemoryFallback: boolean;
@@ -5203,6 +5209,9 @@ export class AlphaExchangeRepository {
     try {
       // Read the correction journal first. A correction that commits during the
       // independent table reads must invalidate the entire derived trust write.
+      const meta = await pool.query<{ version: string }>(
+        "select version::text as version from alpha_exchange.runtime_meta where singleton = true",
+      );
       const auditLogsResult = await pool.query<{ payload: AuditLogEntry }>(
         "select payload from alpha_exchange.audit_logs order by sort_index asc",
       );
@@ -5216,6 +5225,7 @@ export class AlphaExchangeRepository {
         disputesResult,
         trustSnapshotsResult,
         trustScoreHistoryResult,
+        enforcementResult,
       ] = await Promise.all([
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.users order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.listings order by sort_index asc"),
@@ -5226,6 +5236,7 @@ export class AlphaExchangeRepository {
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.disputes order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.trust_snapshots order by sort_index asc"),
         pool.query<{ payload: unknown }>("select payload from alpha_exchange.trust_score_history order by sort_index asc"),
+        pool.query<{ payload: MarketplaceEnforcementRecord }>("select payload from alpha_exchange.marketplace_enforcement_records where status = 'active'"),
       ]);
 
       const users = fromPayloadRows<AlphaExchangeUser>(usersResult.rows as Array<{ payload: AlphaExchangeUser }>);
@@ -5244,8 +5255,9 @@ export class AlphaExchangeRepository {
           )
         : { rows: [] as Array<{ payload: unknown }> };
 
-      return {
+      return attachVersion({
         users,
+        marketplaceEnforcementRecords: fromPayloadRows(enforcementResult.rows),
         marketplaceListings: fromPayloadRows(listingsResult.rows as Array<{ payload: MarketplaceListing }>),
         purchaseRequests: fromPayloadRows(purchaseRequestsResult.rows as Array<{ payload: PurchaseRequest }>),
         commissionRecords: fromPayloadRows(commissionsResult.rows as Array<{ payload: CommissionRecord }>),
@@ -5267,7 +5279,7 @@ export class AlphaExchangeRepository {
         betaAnnouncements: [],
         adminAnnouncementRuns: [],
         sellerReviews: [],
-      } as AlphaExchangeDb;
+      } as AlphaExchangeDb, Number(meta.rows[0].version));
     } catch (error) {
       if (error instanceof WiseStorageError) throw error;
       logEvent("warn", {
@@ -5291,7 +5303,7 @@ export class AlphaExchangeRepository {
     newTrustHistoryEntries: TrustScoreChangeLog[];
     updatedTrustSnapshots: TrustSnapshotRecord[];
     observedCorrectionIds: string[];
-  }): Promise<void> {
+  }, expectedVersion?: number): Promise<void> {
     await this.ensureReady();
     const pool = this.pool;
 
@@ -5299,6 +5311,7 @@ export class AlphaExchangeRepository {
       // Apply delta directly to the in-memory snapshot
       ensureMemorySeed();
       const current = cloneSnapshot(globalThis.__alphaExchangeMemorySnapshot as SnapshotWithVersion);
+      if (expectedVersion !== undefined && getVersion(current) !== expectedVersion) throw new StaleListingCreationError();
       const observed = new Set(delta.observedCorrectionIds);
       if (current.auditLogs.some(entry => isCompletedTradeCorrectionAudit(entry) && !observed.has(entry.id))) {
         throw new StaleListingCorrectionError();
@@ -5350,6 +5363,10 @@ export class AlphaExchangeRepository {
       } catch (error) {
         if (isProductionSecurityRuntime() || !(error instanceof Error)
           || !/function .*pg_advisory_xact_lock.*does not exist/i.test(error.message)) throw error;
+      }
+      if (expectedVersion !== undefined) {
+        const meta = await client.query<{ version: string }>("select version::text as version from alpha_exchange.runtime_meta where singleton = true");
+        if (Number(meta.rows[0].version) !== expectedVersion) throw new StaleListingCreationError();
       }
       // Listing creation recalculates trust for all sellers. The journal and
       // projected balances must describe the same corrections under the lock.
@@ -5419,12 +5436,15 @@ export class AlphaExchangeRepository {
             entry.listingId ?? null, entry.purchaseRequestId ?? null, entry.createdAt, json(entry)],
         );
       }
-      for (const notification of delta.newNotifications) {
+      if (delta.newNotifications.length) {
         await client.query(
           `insert into alpha_exchange.notifications (id, user_id, category, is_read, created_at, sort_index, payload)
-           values ($1,$2,$3,$4,$5,
-             (select coalesce(min(sort_index), 1) - 1 from alpha_exchange.notifications), $6::jsonb)`,
-          [notification.id, notification.userId, notification.category, notification.isRead, notification.createdAt, json(notification)],
+           select item->>'id', item->>'userId', item->>'category', (item->>'isRead')::boolean,
+                  (item->>'createdAt')::timestamptz,
+                  (select coalesce(min(sort_index), 1) from alpha_exchange.notifications) - $2::integer + ord::integer - 1,
+                  item
+           from jsonb_array_elements($1::jsonb) with ordinality as n(item, ord)`,
+          [json(delta.newNotifications), delta.newNotifications.length],
         );
       }
       for (const entry of delta.newActivityLogs) {

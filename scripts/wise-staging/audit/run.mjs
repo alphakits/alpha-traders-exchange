@@ -64,8 +64,11 @@ export async function run(args) {
     reviewedQueue(await call('review-queue'), s, p.actors);
     check('REVIEW_VERSION_CHANGED', s.reviewVersions.buyer !== s.staleVersion);
     for (const role of ['buyer', 'seller']) check('MANUAL_REVIEW_' + role.toUpperCase(), (await call('review-' + role)).account?.ownershipReviewStatus === 'manually_reviewed');
-    s.listingId = (await call('create-listing')).listing?.id; await call('approve-listing');
-    await call('public-listings');
+    const listing = (await call('create-listing')).listing;
+    check('SELLER_LISTING_PUBLISHED', listing?.status === 'active' && listing.approvalStatus === 'approved');
+    s.listingId = listing.id;
+    const marketplace = await call('public-listings');
+    check('SELLER_LISTING_VISIBLE', marketplace.listings?.some(row => row.id === s.listingId));
     s.demandId = (await call('publish')).id;
     check('PUBLICATION_REPLAY_IDEMPOTENT', (await call('publish-replay')).id === s.demandId);
     const details = await call('demand-read'), demand = details.requests?.find(d => d.id === s.demandId);

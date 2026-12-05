@@ -33,6 +33,7 @@ export async function GET(request: NextRequest) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
 
+  const includeMarketplaceChanges = request.nextUrl.searchParams.get("marketplace") === "1";
   const encoder = new TextEncoder();
   let cancelStream = () => {};
   const stream = new ReadableStream<Uint8Array>({
@@ -144,6 +145,11 @@ export async function GET(request: NextRequest) {
 
       void sendSnapshot();
       unsubscribe = subscribeRealtimeEvents((event) => {
+        if (includeMarketplaceChanges && event.type === "listing.status_changed" && event.payload.status === "active" && !event.recipientUserId) {
+          // Clients reload the public projection. No seller or listing data travels in this signal.
+          safeEnqueue("event: marketplace-changed\ndata: {}\n\n");
+          return;
+        }
         if (!isNotificationEventForUser(event, user.id)) return;
         void sendSnapshot();
       });

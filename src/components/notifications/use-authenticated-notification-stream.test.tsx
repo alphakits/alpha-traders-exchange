@@ -48,8 +48,8 @@ const seller: ClientSessionUser = {
   createdAt: "2026-01-01",
 };
 
-function StreamProbe({ onNotifications = () => undefined }: { onNotifications?: (event: Event, firstSnapshot?: boolean) => void }) {
-  useAuthenticatedNotificationStream({ onNotifications });
+function StreamProbe({ onNotifications = () => undefined, onMarketplaceChanged }: { onNotifications?: (event: Event, firstSnapshot?: boolean) => void; onMarketplaceChanged?: () => void }) {
+  useAuthenticatedNotificationStream({ onNotifications, onMarketplaceChanged });
   return null;
 }
 
@@ -167,6 +167,20 @@ describe("useAuthenticatedNotificationStream", () => {
     await act(async () => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
     expect(MockEventSource.instances).toHaveLength(2);
     expect(MockEventSource.instances[1].close).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the marketplace on the existing authenticated connection", async () => {
+    const refresh = vi.fn();
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource);
+    const { unmount } = render(<StreamProbe onMarketplaceChanged={refresh} />);
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const stream = MockEventSource.instances[0];
+    expect(stream.url).toBe("/api/alpha-exchange/notifications/stream?marketplace=1");
+    act(() => stream.emit("marketplace-changed"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    unmount();
+    act(() => stream.emit("marketplace-changed"));
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("opens immediately from a server-authenticated session while canonical verification runs", async () => {

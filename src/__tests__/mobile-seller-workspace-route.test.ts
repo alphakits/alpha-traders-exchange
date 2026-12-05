@@ -5,8 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
+  scheduleListingPublicationEmails: vi.fn(),
   getUsdtIlsReferenceRate: vi.fn(),
-  createMarketplaceListing: vi.fn(),
+  createMarketplaceListingWithOutcome: vi.fn(),
   canPublishListings: vi.fn(),
   checkSharedRateLimit: vi.fn(),
   getMarketplaceListingById: vi.fn(),
@@ -17,8 +18,12 @@ const mocks = vi.hoisted(() => ({
   updateSellerAvailabilityStatus: vi.fn(),
 }));
 
+vi.mock("@/lib/marketplace-email-events", () => ({
+  scheduleListingPublicationEmails: mocks.scheduleListingPublicationEmails,
+}));
+
 vi.mock("@/lib/alpha-exchange-store", () => ({
-  createMarketplaceListing: mocks.createMarketplaceListing,
+  createMarketplaceListingWithOutcome: mocks.createMarketplaceListingWithOutcome,
   canPublishListings: mocks.canPublishListings,
   getMarketplaceListingById: mocks.getMarketplaceListingById,
   getMyMarketplaceListings: mocks.getMyMarketplaceListings,
@@ -92,7 +97,7 @@ function listing(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getUsdtIlsReferenceRate.mockReset().mockResolvedValue(3.05437);
-  mocks.createMarketplaceListing.mockReset().mockResolvedValue(listing());
+  mocks.createMarketplaceListingWithOutcome.mockReset().mockResolvedValue({ listing: listing(), created: true });
   mocks.updateMarketplaceListingForSeller.mockReset().mockResolvedValue(listing());
   mocks.requireMobileApiUser.mockResolvedValue({
     user: {
@@ -140,7 +145,7 @@ describe("mobile seller workspace routes", () => {
     const fields = { bankName, paymentMethods: ["Bank Transfer"], bankAccountId: "bank-1" };
     const result = await submitListing(action, "3.20", fields);
     expect(result.status).toBe(action === "create" ? 201 : 200);
-    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
     expect(mutation).toHaveBeenLastCalledWith(expect.objectContaining({ bankName }));
     mutation.mockClear();
     expect((await submitListing(action, "3.20", { ...fields, bankName: bankName + ", Yahav" })).status).toBe(400);
@@ -148,9 +153,26 @@ describe("mobile seller workspace routes", () => {
     expect(mutation).not.toHaveBeenCalled();
   });
 
+  it("returns a live listing and schedules its publication emails on native publish", async () => {
+    const response = await submitListing("create", "3.20");
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({ listing: { id: "listing-own", status: "active" } });
+    expect(mocks.scheduleListingPublicationEmails).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "listing-own", approvalStatus: "approved" }));
+  });
+
+  it("returns an existing listing on a native publish retry without scheduling another email", async () => {
+    const clientOperationId = crypto.randomUUID();
+    mocks.createMarketplaceListingWithOutcome.mockResolvedValueOnce({ listing: listing(), created: false });
+    const response = await submitListing("create", "3.20", { clientOperationId });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ listing: { id: "listing-own" } });
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledWith(expect.objectContaining({ clientOperationId }));
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
+  });
+
   it.each(["create", "update"] as const)("validates native %s at the same rounded settlement ceiling as web", async (action) => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());
-    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
     for (const price of ["3.40", "3.404"]) {
       const response = await submitListing(action, price);
       expect(response.status).toBe(action === "create" ? 201 : 200);
@@ -166,7 +188,7 @@ describe("mobile seller workspace routes", () => {
 
   it.each(["create", "update"] as const)("returns account verification recovery when the seller cannot %s", async action => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());
-    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
     mutation.mockRejectedValueOnce(Object.assign(new Error("details for internal use"), {
       name: "TradeBlockedError", code: "WHATSAPP_VERIFICATION_REQUIRED",
     }));
