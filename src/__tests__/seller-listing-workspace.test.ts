@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestSellerApprovalVerification } from "@/test-utils/seller-verification";
+import { demandTestListing, demandTestUser } from "@/test-utils/usdt-demand-fixtures";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
 const mockLoadSnapshot = vi.fn();
@@ -49,7 +51,11 @@ beforeEach(() => {
 
 describe("seller listing workspace summary", () => {
   it("allows a seller to create another listing when existing listings are paused", async () => {
+    const seller = demandTestUser("seller-1", true);
+    seller.sellerApprovalVerification = createTestSellerApprovalVerification();
+    seller.whatsappPhoneVerification = { phone: seller.whatsappNumber, verifiedAt: seller.createdAt };
     const db = buildDb({
+      users: [seller],
       marketplaceListings: [
         {
           id: "listing-1",
@@ -88,7 +94,20 @@ describe("seller listing workspace summary", () => {
     mockLoadSnapshot.mockResolvedValue(db);
 
     const summary = await getSellerListingWorkspaceSummary("seller-1");
+    expect(summary.openListingCount).toBe(0);
     expect(summary.canCreateListing).toBe(true);
     expect(summary.blockedReason).toBeNull();
+  });
+
+  it.each([
+    { account: "missing", users: [], blockedReason: "This account is restricted." },
+    { account: "buyer", users: [demandTestUser("seller-1")], blockedReason: "Approved seller access is required." },
+  ])("keeps a $account account ineligible even with no occupied listing slots", async ({ users, blockedReason }) => {
+    const db = buildDb({
+      users,
+      marketplaceListings: [{ ...demandTestListing("seller-1"), status: "paused" }],
+    });
+    const summary = await getSellerListingWorkspaceSummary("seller-1", db);
+    expect(summary).toMatchObject({ openListingCount: 0, canCreateListing: false, blockedReason });
   });
 });
