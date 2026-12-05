@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Switch, TextInput, View } from "react-native";
 import { Redirect } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MAX_SELLER_BANK_ACCOUNTS } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
 import {
   createMobileSellerBankAccount,
@@ -126,7 +127,9 @@ export default function SellerBankAccountsScreen() {
           <View style={styles.empty}><Text style={[styles.body, isRTL && styles.rtlText]}>{query.isLoading ? (isAr ? "جارٍ التحميل..." : "Loading...") : (isAr ? "لا توجد حسابات بنكية محفوظة." : "No bank accounts saved yet.")}</Text></View>
         )}
       </View>
-      {!showForm ? (
+      {(query.data?.bankAccounts.length ?? 0) >= MAX_SELLER_BANK_ACCOUNTS ? (
+        <Text style={[styles.body, isRTL && styles.rtlText]}>{isAr ? `تم حفظ ${MAX_SELLER_BANK_ACCOUNTS} حسابات بنكية.` : `All ${MAX_SELLER_BANK_ACCOUNTS} bank accounts are saved.`}</Text>
+      ) : !showForm ? (
         <GoldButton onPress={() => setShowForm(true)}>{isAr ? "إضافة حساب بنكي" : "Add bank account"}</GoldButton>
       ) : (
         <View style={styles.form}>

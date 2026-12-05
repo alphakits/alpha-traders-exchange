@@ -20,7 +20,7 @@ import {
   resolveMobileLocale,
 } from "@/lib/mobile-api";
 import {
-  MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+  getListingBankSelectionLimit,
   parseIsraeliBankSelection,
   serializeIsraeliBankSelection,
 } from "@/lib/israeli-banks";
@@ -173,7 +173,7 @@ export async function POST(request: NextRequest) {
       return mobileError("INVALID_REQUEST", requestId, locale, 400);
     }
     if (requiresIsraeliBankSelection(paymentMethods)) {
-      if (!banks.length || banks.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
+      if (!banks.length || banks.length > getListingBankSelectionLimit(paymentMethods)) {
         return mobileError("INVALID_REQUEST", requestId, locale, 400);
       }
     }

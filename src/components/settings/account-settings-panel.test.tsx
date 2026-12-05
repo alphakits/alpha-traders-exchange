@@ -37,6 +37,33 @@ describe("Role appropriate account settings", () => {
     expect(screen.getByText("In-app notifications")).toBeTruthy();
     expect(screen.getByText("Email notifications")).toBeTruthy();
   });
+  it("lets a seller add a third receiving account and edit it at the limit", async () => {
+    sessionState.user = { role: "approved_seller", roles: ["approved_seller"], sellerStatus: "approved_seller" };
+    const accounts = ["Bank Leumi", "Bank Hapoalim", "Discount"].map((bankName, index) => ({
+      id: `test-account-${index}`, bankName, branchNumber: "123", accountHolderName: "Test Seller", accountLast4: "0001", isDefault: index === 0,
+    }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/seller-settings")) {
+        return Response.json(init?.method === "PATCH" ? { bankAccounts: accounts, bankAccount: accounts[2] } : { bankAccounts: accounts.slice(0, 2) });
+      }
+      return Response.json({ profile: { id: "seller-bank-limit" }, preferences: {}, accounts: [] });
+    });
+    render(<AccountSettingsPanel locale="en" phoneVerificationEnabled={false} initialTab="profile" initialSellerBankAccess />);
+    await screen.findAllByRole("button", { name: "Edit" });
+    fireEvent.change(screen.getByLabelText("Account holder name"), { target: { value: "Test Seller" } });
+    fireEvent.change(screen.getByLabelText("Select bank"), { target: { value: "Discount" } });
+    fireEvent.change(screen.getByLabelText("Branch number"), { target: { value: "123" } });
+    fireEvent.change(screen.getByLabelText("Account number"), { target: { value: "12340001" } });
+    const add = screen.getByRole("button", { name: "Add Bank Account" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
+    await screen.findByText(/All 3 bank accounts are saved/);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    expect(add.disabled).toBe(true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[2]);
+    expect((screen.getByRole("button", { name: "Update Account" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Select bank") as HTMLSelectElement).value).toBe("Discount");
+  });
   it("removes seller bank controls as soon as seller access is revoked", async () => {
     sessionState.user = { role: "approved_seller", roles: ["approved_seller"], sellerStatus: "approved_seller" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ profile: {}, preferences: {}, accounts: [] }), { status: 200 }));

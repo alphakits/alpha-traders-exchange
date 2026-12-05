@@ -308,7 +308,7 @@ describe("alpha-exchange listing route validation", () => {
     const payload = await response.json() as { error?: string };
 
     expect(response.status).toBe(400);
-    expect(payload.error).toBe("Please choose one or two supported banks before saving the listing.");
+    expect(payload.error).toBe("Please choose at least one supported bank before saving the listing.");
     expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
   });
 });

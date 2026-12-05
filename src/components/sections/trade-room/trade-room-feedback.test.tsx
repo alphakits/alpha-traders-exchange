@@ -436,7 +436,7 @@ describe("Smart Trade Room safety and language integration", () => {
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={{ id: "owner", role: "owner", fullName: "Owner" }} />);
     expect(await screen.findByRole("heading", { name: "Staff view" })).toBeTruthy();
     expect(screen.queryByTestId("trade-primary-action")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Upload Payment Receipt" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry Payment Receipt" })).toBeNull();
   });
 
   it("requires full-payment consent for legacy bank receipt confirmation and can cancel it", async () => {
@@ -457,7 +457,6 @@ describe("Smart Trade Room safety and language integration", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["proof"], "retained.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     expect(screen.getByRole("dialog").textContent).toContain("I have actually paid the full ILS 320");
     const changed = { ...current, request: { ...current.request, fiatAmount: "400", updatedAt: "2026-09-22T00:01:00Z" } };
     await act(async () => RoomStream.instances.at(-1)!.snapshot(changed));
@@ -524,7 +523,6 @@ describe("Smart Trade Room safety and language integration", () => {
     const digest = vi.spyOn(webcrypto.subtle, "digest").mockImplementationOnce(() => pendingHash);
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "keep-suspended.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     await answerActionDialog();
     await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
     if (interruption === "offline") {
@@ -558,8 +556,8 @@ describe("Smart Trade Room safety and language integration", () => {
     fireEvent(window, new Event("online"));
     fireEvent(document, new Event("visibilitychange"));
     allowSubmission = true;
-    await waitFor(() => expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Retry Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Retry Payment Receipt" }));
     expect(screen.getByRole("dialog").textContent).toContain("I have actually paid the full ILS 320");
     await answerActionDialog();
     expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
@@ -621,15 +619,17 @@ describe("Smart Trade Room safety and language integration", () => {
     expect(screen.getByTestId("trade-chat-messages").textContent).not.toContain("482913");
     expect(screen.queryByRole("button", { name: "Show protected withdrawal details" })).toBeNull();
   });
-  it("uses one receipt picker action, then a distinct submit action and Change File control", async () => {
+  it("opens payment confirmation from the file picker and preserves the file when consent is cancelled", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
-    expect(await screen.findAllByRole("button", { name: "Choose Payment Receipt" })).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Upload Payment Receipt" })).toBeNull();
+    expect(await screen.findAllByRole("button", { name: "Upload Payment Receipt & Mark Payment Sent" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Retry Payment Receipt" })).toBeNull();
     fireEvent.change(screen.getByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "receipt.png", { type: "image/png" })] } });
-    expect(screen.getAllByRole("button", { name: "Upload Payment Receipt" })).toHaveLength(1);
+    expect(screen.getByRole("dialog").textContent).toContain("I have actually paid the full ILS 320");
+    await answerActionDialog(false);
+    expect(screen.getAllByRole("button", { name: "Retry Payment Receipt" })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Change File" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Choose Payment Receipt" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upload Payment Receipt & Mark Payment Sent" })).toBeNull();
   });
   it.each(["partial", "unchanged", "wrong-side", "wrong-content"])("retains the selected receipt after a %s upload acknowledgement", async kind => {
     const current = room("Bank Transfer", "accepted");
@@ -640,7 +640,6 @@ describe("Smart Trade Room safety and language integration", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "keep.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     await answerActionDialog();
     expect((await screen.findByRole("alert")).textContent).toContain("Could not confirm the upload");
     expect(screen.getByText("keep.png")).toBeTruthy();
@@ -662,7 +661,6 @@ describe("Smart Trade Room safety and language integration", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "recover.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     await answerActionDialog();
     expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
     expect(screen.queryByText("recover.png")).toBeNull();
@@ -677,6 +675,30 @@ describe("Smart Trade Room safety and language integration", () => {
     expect(screen.getByRole("main").textContent).toContain("אישור המוכר: לא נרשם");
     expect(screen.getByRole("main").textContent).not.toContain("Confirmed");
   });
+});
+
+it.each([buyer, seller])("opens a photo file picker and preserves $role's attachment on cancel", async actor => {
+  const current = room("Bank Transfer", "accepted");
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+  render(<TradeRoomPage locale="en" requestId={current.request.id} actor={actor} />);
+  const input = await screen.findByLabelText<HTMLInputElement>("Choose chat image");
+  expect(input.type).toBe("file");
+  expect(input.hasAttribute("capture")).toBe(false);
+  expect(input.accept.split(",")).toEqual(["image/png", "image/jpeg", "image/webp"]);
+  const picker = vi.spyOn(input, "click").mockImplementation(() => {});
+  fireEvent.click(screen.getByRole("button", { name: "Attach Image" }));
+  expect(picker).toHaveBeenCalledOnce();
+  const draft = screen.getByPlaceholderText<HTMLTextAreaElement>("Type a message...");
+  fireEvent.change(draft, { target: { value: "Meeting details" } });
+  const image = new File(["photo"], "gallery-photo.jpg", { type: "image/jpeg" });
+  fireEvent.change(input, { target: { files: [image] } });
+  fireEvent.click(screen.getByRole("button", { name: "Change Image" }));
+  fireEvent.change(input, { target: { files: [] } });
+  expect(screen.getByText(image.name)).toBeTruthy();
+  expect(draft.value).toBe("Meeting details");
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  expect(screen.queryByText(image.name)).toBeNull();
+  expect(draft.value).toBe("Meeting details");
 });
 
 describe("participant chat position during stream updates", () => {
@@ -1116,11 +1138,10 @@ it.each(["fetch", "body"])("retains the payment receipt after a stalled upload %
   vi.stubGlobal("fetch", fetchMock);
   render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
   fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["proof"], "recover-receipt.png", { type: "image/png" })] } });
-  fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
   await answerActionDialog();
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/evidence"))).toBe(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-  expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "Retry Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.getByText("recover-receipt.png")).toBeTruthy();
   expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(1);
   const payload = { request: { ...current.request, status: "payment_sent" } };
@@ -1358,7 +1379,7 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
 });
 
 describe("bank evidence feedback", () => {
-  it("waits for the upload acknowledgement without blocking on a later room refresh", async () => {
+  it("submits a confirmed file once and advances on acknowledgement without a second action", async () => {
     const current = room("Bank Transfer", "accepted");
     const response = deferredResponse();
     let reads = 0;
@@ -1371,15 +1392,52 @@ describe("bank evidence feedback", () => {
     const input = await screen.findByLabelText("Choose payment receipt");
     expect(document.getElementById("action-required")!.contains(input)).toBe(true);
     fireEvent.change(input, { target: { files: [new File(["receipt"], "receipt.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     await answerActionDialog();
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/evidence"))).toBe(true));
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("20");
     expect(screen.queryByRole("link", { name: "receipt.png" })).toBeNull();
     await act(async () => response.resolve(Response.json({ request: { ...current.request, status: "payment_sent", updatedAt: "2026-09-22T00:00:01.000Z", buyerEvidence: savedEvidence() } })));
     expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/evidence"))).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Submit Payment" })).toBeNull();
     expect(screen.queryByText("Uploading...")).toBeNull();
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40");
+  });
+
+  it("keeps an unconfirmed receipt for retry and never submits a separate status action", async () => {
+    const current = room("Bank Transfer", "accepted");
+    const confirmed = { ...current, request: {
+      ...current.request, status: "payment_sent", updatedAt: "2026-09-22T00:00:01.000Z",
+      buyerEvidence: savedEvidence("proof"),
+    } };
+    let uploads = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || !url.endsWith("/evidence")) return Promise.resolve(Response.json(uploads >= 2 ? confirmed : current));
+      uploads++;
+      return Promise.resolve(Response.json({ request: uploads === 1 ? current.request : confirmed.request }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const initial = render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const action = await screen.findByRole("button", { name: "Upload Payment Receipt & Mark Payment Sent" });
+    fireEvent.click(action);
+    const input = screen.getByLabelText("Choose payment receipt");
+    fireEvent.change(input, { target: { files: [] } });
+    expect(uploads).toBe(0);
+    const selection = { target: { files: [new File(["proof"], "retry.png", { type: "image/png" })] } };
+    fireEvent.change(input, selection);
+    expect(uploads).toBe(0);
+    await answerActionDialog();
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not confirm the upload");
+    expect(uploads).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry Payment Receipt" }));
+    await answerActionDialog();
+    expect(await screen.findByText("Payment receipt uploaded and seller notified.")).toBeTruthy();
+    initial.unmount();
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    await waitFor(() => expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("40"));
+    expect(screen.queryByRole("button", { name: /Upload Payment Receipt|Submit Payment/ })).toBeNull();
+    expect(uploads).toBe(2);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
   });
 
   it("keeps the selected receipt available after an upload failure", async () => {
@@ -1387,11 +1445,10 @@ describe("bank evidence feedback", () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(url.endsWith("/evidence") ? Response.json({ error: "Upload failed" }, { status: 503 }) : Response.json(current))));
     render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     fireEvent.change(await screen.findByLabelText("Choose payment receipt"), { target: { files: [new File(["receipt"], "retry.png", { type: "image/png" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload Payment Receipt" }));
     await answerActionDialog();
     expect((await screen.findByRole("alert")).textContent).toContain("Upload failed");
     expect(screen.getByText("retry.png")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Upload Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Retry Payment Receipt" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("20");
   });
 });
@@ -1825,7 +1882,7 @@ it.each(["Saved Seller", ""])("guides bank disclosure without inventing a redact
   expect((screen.getByRole("button", { name: "Processing..." }) as HTMLButtonElement).disabled).toBe(true);
   Object.assign(current.request, { sensitivePaymentKind: "bank_details", sensitivePaymentSharedAt: "2026-09-22T00:00:01.000Z" });
   await act(async () => disclosure.resolve(Response.json({ bankDetails: details })));
-  expect(await screen.findByRole("button", { name: "Choose Payment Receipt" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Upload Payment Receipt & Mark Payment Sent" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Pay once, then upload your receipt" })).toBeTruthy();
   const record = document.getElementById("trade-bank-payment-details")!;
   if (accountHolderName) expect(record.textContent).toContain(accountHolderName);
@@ -2023,5 +2080,55 @@ describe("meeting location release: supported Trade Room URL aliases", () => {
     expect(screen.queryByTestId("trade-chat-messages")).toBeNull();
     expect(screen.queryByRole("button", { name: "Send Message" })).toBeNull();
     expect(posts).toHaveLength(0);
+  });
+});
+
+describe("Face-to-Face wallet sharing", () => {
+  it.each([buyer, seller])("shows the other participant’s shared address in Arabic to $role", async actor => {
+    const current = room("Face-to-Face", "accepted");
+    const sender = actor.id === buyer.id ? seller : buyer;
+    const address = "0x" + "e1".repeat(20);
+    current.messages.push({ id: "received-wallet", kind: "user", message: "ERC20: " + address,
+      senderUserId: sender.id, senderRole: sender.role, purchaseRequestId: current.request.id, createdAt: current.request.createdAt, readByUserIds: [sender.id] });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="ar" requestId={current.request.id} actor={actor} />);
+    const addressText = await screen.findByText(address);
+    expect(addressText.getAttribute("dir")).toBe("ltr");
+    expect(screen.getByRole("button", { name: "نسخ العنوان" })).toBeTruthy();
+    expect(screen.getByText(/شبكة الصفقة المسجّلة هي TRC20/)).toBeTruthy();
+  });
+
+  it.each([buyer, seller])("lets $role correct a wallet draft, share a replacement and copy just the address", async actor => {
+    const current = room("Face-to-Face", "accepted");
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/messages") && init?.method === "POST") {
+        const { message, clientMessageId } = JSON.parse(String(init.body));
+        posted.push(message);
+        return Response.json({ created: true, message: { id: "wallet-" + posted.length, kind: "user", message, clientMessageId,
+          senderUserId: actor.id, senderRole: actor.role, purchaseRequestId: current.request.id, createdAt: new Date().toISOString(), readByUserIds: [actor.id] } });
+      }
+      return Response.json(current);
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.create(navigator, { onLine: { value: true }, clipboard: { value: { writeText } } }));
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={actor} />);
+    const network = await screen.findByLabelText("Wallet network");
+    const draft = screen.getByPlaceholderText("Type a message...") as HTMLTextAreaElement;
+    const addresses = ["0x" + "12".repeat(20), "0x" + "a3".repeat(20)];
+    for (const [index, address] of addresses.entries()) {
+      fireEvent.click(screen.getByRole("button", { name: "Add wallet address" }));
+      fireEvent.change(draft, { target: { value: draft.value + address } });
+      if (index === 0) fireEvent.change(network, { target: { value: "BEP20" } });
+      expect(draft.value).toBe("BEP20: " + address);
+      fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+      await waitFor(() => expect(document.querySelector(`[data-trade-message-id="wallet-${index + 1}"]`)).not.toBeNull());
+    }
+    expect(posted).toEqual(addresses.map(address => "BEP20: " + address));
+    const replacement = document.querySelector<HTMLElement>('[data-trade-message-id="wallet-2"]')!;
+    expect(replacement.textContent).toContain("This trade uses TRC20");
+    fireEvent.click(within(replacement).getByRole("button", { name: "Copy address" }));
+    expect(await within(replacement).findByText("Copied")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(addresses[1]);
   });
 });

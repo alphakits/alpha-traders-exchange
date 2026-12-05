@@ -208,6 +208,26 @@ describe("seller bank accounts and trade guardrails", () => {
     expect(listing.bankAccountId).toBe(account.id);
   });
 
+  it("enforces the bank count on create and edit according to the listing payment methods", async () => {
+    const account = await addSellerBankAccount({
+      sellerId: SELLER_ID, actorUserId: SELLER_ID, accountHolderName: "Seller One",
+      bankName: "Bank Hapoalim", branchNumber: "123", accountNumber: "1234567890",
+    });
+    const three = "Bank Hapoalim, Bank Leumi, Discount";
+    const four = three + ", Yahav";
+    const transfer = { ...listingInput(["Bank Transfer"]), bankAccountId: account.id };
+    await expect(createMarketplaceListing({ ...transfer, bankName: four })).rejects.toThrow("no more than 3");
+    await expect(createMarketplaceListing({ ...listingInput(["Cardless ATM Withdrawal"]), bankName: three })).rejects.toThrow("no more than 2");
+    const listing = await createMarketplaceListing({ ...transfer, bankName: three });
+    expect(listing.bankName).toBe(three);
+    const edit = { listingId: listing.id, sellerId: SELLER_ID, actorUserId: SELLER_ID };
+    const newThree = "Bank Hapoalim, Bank Leumi, Yahav";
+    expect((await updateMarketplaceListingForSeller({ ...edit, bankName: newThree })).bankName).toBe(newThree);
+    await expect(updateMarketplaceListingForSeller({ ...edit, bankName: four })).rejects.toThrow("no more than 3");
+    await expect(updateMarketplaceListingForSeller({ ...edit, paymentMethods: ["Cardless ATM Withdrawal"] })).rejects.toThrow("no more than 2");
+    expect(currentSnapshot().marketplaceListings.find(item => item.id === listing.id)?.bankName).toBe(newThree);
+  });
+
   it("validates a newly enabled Bank Transfer and unlinks the account when it is removed", async () => {
     const methods = ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"];
     const listing = await createMarketplaceListing(listingInput(methods));
@@ -234,7 +254,7 @@ describe("seller bank accounts and trade guardrails", () => {
     expect(faceToFaceListing.bankName).toBeUndefined();
   });
 
-  it("enforces max 2 bank accounts and blocks deleting linked active listing account", async () => {
+  it("enforces max 3 bank accounts and blocks deleting linked active listing account", async () => {
     const first = await addSellerBankAccount({
       sellerId: SELLER_ID,
       actorUserId: SELLER_ID,
@@ -255,6 +275,12 @@ describe("seller bank accounts and trade guardrails", () => {
       isDefault: false,
     });
 
+    await addSellerBankAccount({
+      sellerId: SELLER_ID, actorUserId: SELLER_ID, accountHolderName: "Seller One",
+      bankName: "Yahav", branchNumber: "789", accountNumber: "5678901234",
+    });
+    expect(await getSellerBankAccountsForUser(SELLER_ID)).toHaveLength(3);
+
     await expect(
       addSellerBankAccount({
         sellerId: SELLER_ID,
@@ -264,7 +290,7 @@ describe("seller bank accounts and trade guardrails", () => {
         branchNumber: "888",
         accountNumber: "1111222233",
       }),
-    ).rejects.toThrow("You can save up to 2 bank accounts.");
+    ).rejects.toThrow("You can save up to 3 bank accounts.");
 
     await createMarketplaceListing({
       sellerId: SELLER_ID,

@@ -33,7 +33,7 @@ import { RoleBadge } from "@/components/ui/role-badge";
 import { Textarea } from "@/components/ui/textarea";
 import { CLIENT_COMMISSION_WALLETS, COMMISSION_NETWORKS, type CommissionNetworkId, type CommissionWalletConfiguration } from "@/lib/commission-config";
 import type { CommissionWorkspaceAction } from "@/lib/dashboard-workspace";
-import { getIsraeliBankDisplayName, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { getIsraeliBankDisplayName, getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { MARKETPLACE_PAYMENT_METHODS, MAX_LISTING_PAYMENT_METHODS, type MarketplacePaymentMethod } from "@/lib/marketplace-payment-methods";
 import { ensurePayoutBankIsSupported, syncListingBankSelection } from "@/lib/seller-listing-bank-selection";
 import { containsArabicText, localizeActivityCopy } from "@/lib/notification-localization";
@@ -446,6 +446,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
     : null;
   const [commissionAmountCopied, setCommissionAmountCopied] = useState(false);
 
+  const bankSelectionLimit = getListingBankSelectionLimit(listingCreateSelectedMethods);
   const amountStepReady = listingCreateAmount > 0 && listingCreatePrice > 0
     && !listingCreatePriceInvalid && !listingCreateTradeRangeInvalid;
   const paymentStepReady = listingCreateSelectedMethods.length > 0
@@ -1256,8 +1257,8 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                 <div className="min-w-0 border-t border-white/10 pt-4">
                   <FieldLabel className="text-sm normal-case tracking-normal" required>{listingCreateRequiresBankAccount ? (isAr ? "البنوك المدعومة" : "Supported banks") : (isAr ? "بنوك السحب بلا بطاقة" : "Cardless withdrawal banks")}</FieldLabel>
                   <p className="mt-1 text-sm text-[#D1D5DB]">{listingCreateRequiresBankAccount
-                    ? (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك للتحويل البنكي أو السحب بلا بطاقة.` : `Select up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks for bank transfer or cardless ATM listings.`)
-                    : (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
+                    ? (isAr ? `اختر حتى ${bankSelectionLimit} بنوك تقبل التحويل منها.` : `Choose up to ${bankSelectionLimit} banks you accept transfers from.`)
+                    : (isAr ? `اختر حتى ${bankSelectionLimit} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${bankSelectionLimit} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
                   <div className="mt-3 grid gap-2" data-testid="create-bank-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 7rem), 1fr))" }}>
                     {ISRAELI_BANKS.map((bank) => {
                       const selected = listingCreateSelectedBanks.includes(bank.name);
@@ -1266,11 +1267,12 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                           key={bank.id}
                           type="button"
                           aria-pressed={selected}
+                          disabled={!selected && listingCreateSelectedBanks.length >= bankSelectionLimit}
                           onClick={() => setListingCreateForm((prev) => {
-                            const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS);
+                            const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, bankSelectionLimit);
                             return { ...prev, bankName: serializeIsraeliBankSelection(nextBanks) };
                           })}
-                          className={`min-h-12 min-w-0 rounded-xl p-2.5 text-start ${
+                          className={`min-h-12 min-w-0 rounded-xl border p-2.5 disabled:opacity-50 text-start transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] ${
                             selected
                               ? "exchange-action-primary"
                               : "exchange-action-secondary"
@@ -1305,7 +1307,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     <>
                       <select
                         id="create-bank-account"
-                        className="mt-2 flex h-12 w-full min-w-0 rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-base text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] md:h-11 md:text-base"
+                        className="exchange-select mt-2 flex h-12 w-full min-w-0 rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-base text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] md:h-11 md:text-base"
                         value={listingCreateForm.bankAccountId}
                         onChange={(event) => setListingCreateForm((prev) => {
                           const bankAccountId = event.target.value;
@@ -1313,7 +1315,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                           const nextBanks = ensurePayoutBankIsSupported(
                             parseIsraeliBankSelection(prev.bankName),
                             selectedAccount?.bankName,
-                            MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+                            bankSelectionLimit,
                           );
                           return {
                             ...prev,
@@ -1408,7 +1410,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       </p>
                       {!listingCreateSelectedMethods.length ? <p className="text-amber-200">{isAr ? "اختر طريقة دفع واحدة على الأقل." : "Choose at least one payment method."}</p> : null}
                       {listingCreateTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب أن يكون الحد الأقصى للصفقة أكبر من الحد الأدنى وألا يتجاوز كمية USDT المتاحة." : "Maximum trade must be greater than minimum trade and less than or equal to available USDT.")}</p> : null}
-                      {listingCreateRequiresBank && !listingCreateSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً واحداً أو بنكين مدعومين قبل الإرسال." : "Select one or two supported banks before submitting."}</p> : null}
+                      {listingCreateRequiresBank && !listingCreateSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الإرسال." : "Select at least one supported bank before submitting."}</p> : null}
                       {listingCreateRequiresBankAccount && !listingCreateForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الإرسال." : "Select one payout bank account before submitting."}</p> : null}
                       {listingCreateBankAccountMismatch ? (
                         <p className="text-red-200">

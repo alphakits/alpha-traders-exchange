@@ -122,17 +122,31 @@ beforeEach(() => {
 });
 
 describe("mobile seller workspace routes", () => {
-  function submitListing(action: "create" | "update", price: string) {
+  function submitListing(action: "create" | "update", price: string, fields: Record<string, unknown> = {}) {
     const body = {
       action: "update", availableAmount: "1000", price, currency: "ILS", network: "TRC20",
       paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
       acceptedCommissionPolicy: true, expirationHours: 24, changeReason: "Price updated",
-      changeExplanation: "Update the listing price.",
+      changeExplanation: "Update the listing price.", ...fields,
     };
     return action === "create"
       ? POST(new NextRequest("https://www.alphatraders.co.il/api/mobile/v1/seller/listings", { method: "POST", headers, body: JSON.stringify(body) }))
       : PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", body), { params: Promise.resolve({ listingId: "listing-own" }) });
   }
+
+  it.each(["create", "update"] as const)("preserves three bank names on a native transfer listing %s and rejects a fourth", async action => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    const bankName = "Bank Leumi, Bank Hapoalim, Discount";
+    const fields = { bankName, paymentMethods: ["Bank Transfer"], bankAccountId: "bank-1" };
+    const result = await submitListing(action, "3.20", fields);
+    expect(result.status).toBe(action === "create" ? 201 : 200);
+    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    expect(mutation).toHaveBeenLastCalledWith(expect.objectContaining({ bankName }));
+    mutation.mockClear();
+    expect((await submitListing(action, "3.20", { ...fields, bankName: bankName + ", Yahav" })).status).toBe(400);
+    expect((await submitListing(action, "3.20", { ...fields, paymentMethods: ["Cardless ATM Withdrawal"] })).status).toBe(400);
+    expect(mutation).not.toHaveBeenCalled();
+  });
 
   it.each(["create", "update"] as const)("validates native %s at the same rounded settlement ceiling as web", async (action) => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());

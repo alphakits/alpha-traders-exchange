@@ -35,6 +35,11 @@ it("displays all six decimals of available stock at purchase", () => {
   expect(screen.getByText("1,234.123456").classList.contains("currency-money")).toBe(true);
 });
 
+it("shows the buyer all three banks accepted by the seller", () => {
+  render(<Harness selectedPaymentMethod="Bank Transfer" listing={{ bankName: "Bank Leumi, Bank Hapoalim, Discount" }} />);
+  expect(screen.getByText("Bank Leumi, Bank Hapoalim, Discount")).toBeTruthy();
+});
+
 describe("Wise USD purchase draft", () => {
   const reviewed = { id: "own-wise", provider: "wise" as const, currency: "USD" as const, accountHolderName: "Draft Buyer", accountLast4: "0042", routingLast4: "0000", accountType: "checking" as const, ownershipReviewStatus: "manually_reviewed" as const };
   it("requires a reviewed own sending account and displays the payment total in USD", () => {

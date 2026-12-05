@@ -7,6 +7,8 @@ import { PageSectionNavigation } from "@/components/layout/page-section-navigati
 import type { ClientSessionUser } from "@/lib/client-session-user";
 
 const push = vi.fn();
+const assignDocument = vi.fn();
+const originalLocation = window.location;
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(), usePathname: () => window.location.pathname }));
 vi.mock("@/i18n/navigation", () => ({
   Link: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => <a href={href} {...props}>{children}</a>,
@@ -41,6 +43,14 @@ beforeEach(() => {
   viewportWidth = 1440;
   mediaListeners.clear();
   push.mockReset();
+  assignDocument.mockReset();
+  Object.defineProperty(window, "location", { configurable: true, value: {
+    ...originalLocation, assign: assignDocument,
+    get href() { return originalLocation.href; },
+    get pathname() { return originalLocation.pathname; },
+    get search() { return originalLocation.search; },
+    get hash() { return originalLocation.hash; },
+  } });
   Object.defineProperty(window, "matchMedia", { configurable: true, value: vi.fn((query: string) => ({
     get matches() {
       const min = query.match(/min-width:\s*(\d+)px/);
@@ -79,6 +89,7 @@ afterEach(async () => {
   fireEvent.pointerDown(document.body);
   cleanup();
   vi.unstubAllGlobals();
+  Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
 });
 
 describe("compact Exchange home", () => {
@@ -123,7 +134,7 @@ describe("compact Exchange home", () => {
         await waitFor(() => expect(document.activeElement?.id).toBe("purchase-requests-section"));
       } else {
         fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }));
-        await waitFor(() => expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade"));
+        await waitFor(() => expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`));
       }
     }
   });
@@ -248,6 +259,7 @@ describe("compact Exchange home", () => {
     const payload = { purchase: { ...trade, id: "late-created-trade" }, destination: "/trade-room/late-created-trade" };
     await act(async () => { finish(phase === "fetch" ? Response.json(payload) : JSON.stringify(payload)); });
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     expect((document.getElementById("buyer-usdt-amount") as HTMLInputElement).value).toBe("200");
   });
 
@@ -361,7 +373,7 @@ describe("compact Exchange home", () => {
     expect(push).toHaveBeenLastCalledWith("/usdt-exchange#marketplace");
     await waitFor(() => expect(workspace.getByRole("button", { name: isAr ? /الصفقات النشطة/ : /Active Trades/ }).textContent).toContain("1"));
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /الصفقات النشطة/ : /Active Trades/ }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`);
     await screen.findByText(isAr ? "سجل صفقاتي" : "My Trade History");
     expect(screen.queryByText(isAr ? "جلسة المستخدم" : "Session")).toBeNull();
     expect(screen.queryByText(isAr ? "تفضيلات الإشعارات" : "Notification Preferences")).toBeNull();
@@ -437,6 +449,7 @@ describe("compact Exchange home", () => {
     expect(section.querySelector('[aria-controls="seller-trade-details-seller-current"]')).toBeTruthy();
     expect(section.querySelector('[aria-controls="seller-trade-details-seller-pending"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^طلبات الشراء:/ : /^Purchase Requests:/ }));
     expect((filter as HTMLSelectElement).value).toBe("all");
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^عروضي:/ : /^My Listings:/ }));
@@ -462,6 +475,7 @@ describe("compact Exchange home", () => {
     expect(await screen.findByText(isAr ? "لا توجد صفقات نشطة حالياً." : "There are no active trades currently.")).toBeTruthy();
     expect(document.activeElement?.id).toBe("purchase-requests-section");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: isAr ? "عرض عروضي" : "View My Listings" }));
     expect(document.activeElement?.id).toBe("my-listings-section");
     fireEvent.click(screen.getByRole("button", { name: isAr ? "عرض جميع الطلبات" : "View All Requests" }));
@@ -509,6 +523,7 @@ describe("compact Exchange home", () => {
       expect(document.activeElement?.id).toBe("create-listing");
     }
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -544,7 +559,7 @@ describe("compact Exchange home", () => {
       expect(within(welcome).queryByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" })).toBeNull();
     } else {
       fireEvent.click(within(welcome).getByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" }));
-      expect(push).toHaveBeenLastCalledWith("/trade-room/phone-existing-trade");
+      expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/phone-existing-trade`);
     }
   });
 
@@ -559,6 +574,7 @@ describe("compact Exchange home", () => {
     fireEvent.click(welcome.getByRole("button", { name: "Active Trades" }));
     await screen.findByText("You have no active trades right now.");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each(["en", "ar"] as const)("ignores completed, locked and other users' trades on phones (%s)", async locale => {
@@ -574,6 +590,7 @@ describe("compact Exchange home", () => {
     fireEvent.click(screen.getByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" }));
     await screen.findByText(isAr ? "ليس لديك أي صفقات نشطة الآن." : "You have no active trades right now.");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each(["buyer", "seller"] as const)("shares an in-flight read and opens the trade after an early phone click (%s)", async side => {
@@ -590,11 +607,12 @@ describe("compact Exchange home", () => {
     await screen.findByText("Loading your active trades…");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     const purchaseReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/purchase-requests"));
     expect(purchaseReads()).toHaveLength(1);
     await act(async () => finishLoading());
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
-    expect(push).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
+    expect(assignDocument).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a failed phone read separate from an empty account and retries on tap", async () => {
@@ -606,9 +624,10 @@ describe("compact Exchange home", () => {
     await screen.findByText("We couldn't load your trades. Tap Active Trades to try again.");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     requestsUnavailable = false;
     fireEvent.click(button);
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
   });
 
   it.each(["fetch", "body"])("releases a stalled Active Trades %s so a phone user can open the current trade", async (phase) => {
@@ -630,9 +649,10 @@ describe("compact Exchange home", () => {
     expect(screen.getByText("We couldn't load your trades. Tap Active Trades to try again.")).toBeTruthy();
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     stalled = false;
     fireEvent.click(button);
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
   });
 
   it("does not navigate after leaving the workspace during a pending read", async () => {
@@ -645,6 +665,7 @@ describe("compact Exchange home", () => {
     unmount();
     await act(async () => finishLoading());
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("does not interpret a malformed response as an empty account", async () => {
@@ -655,6 +676,7 @@ describe("compact Exchange home", () => {
     await screen.findByText("We couldn't load your trades. Tap Active Trades to try again.");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("does not reload profile totals when an unchanged trade poll completes", async () => {
@@ -686,7 +708,7 @@ describe("compact Exchange home", () => {
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
     fireEvent.click(within(welcome).getByRole("button", { name: "Active Trades" }));
     expect((screen.getByRole("combobox", { name: "Filter purchase requests" }) as HTMLSelectElement).value).toBe("active");
-    await waitFor(() => expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenLastCalledWith("/en/trade-room/home-active-trade"));
     act(() => { viewportWidth = 390; mediaListeners.forEach(listener => listener()); });
     expect(welcome.querySelector("#workspace-summary")).toBeNull();
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
@@ -770,9 +792,10 @@ describe("desktop buyer workspace", () => {
     expect(history.querySelector('[aria-controls="buyer-trade-details-buyer-current"]')).toBeTruthy();
     expect(history.querySelector('[aria-controls="buyer-trade-details-buyer-pending"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(history.querySelector('[aria-controls="buyer-trade-details-buyer-current"]')!);
     fireEvent.click(within(document.getElementById("buyer-trade-details-buyer-current")!).getByRole("button", { name: isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade" }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/buyer-current");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/buyer-current`);
     fireEvent.click(welcome.getByRole("button", { name: isAr ? "طلبات صفقاتي" : "My Trade Requests" }));
     expect(filter.value).toBe("all");
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الإشعارات:/ : /^Notifications:/ }));
@@ -807,6 +830,7 @@ describe("desktop buyer workspace", () => {
     fireEvent.change(history.getByRole("combobox"), { target: { value: "completed" } });
     expect(document.querySelector('[aria-controls="buyer-trade-details-completed-purchase"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("shows loading and retry states instead of incorrectly claiming there are no active trades", async () => {
@@ -843,7 +867,7 @@ describe("desktop buyer workspace", () => {
     expect(workspace.queryByRole("button", { name: isAr ? /^إعدادات الحساب:/ : /^Account Settings:/ })).toBeNull();
     await waitFor(() => expect(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }).textContent).toContain("1"));
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`);
     const history = await screen.findByText(isAr ? "سجل صفقاتي" : "My Trade History");
     expect(history).toBeTruthy();
     expect(document.querySelector('#my-trade-requests-section option[value="active"]')).toBeNull();

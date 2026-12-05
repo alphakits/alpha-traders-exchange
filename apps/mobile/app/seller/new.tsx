@@ -5,7 +5,7 @@ import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MobileSellerListingCreateRequest, MobileSellerListingUpdateRequest, MobileSupportedNetwork } from "@alpha-traders/contracts";
-import { sellerFeeResponsibilityNotice, isFxPairUsable, maximumIlsListingPrice, listingMaximumTracksAvailableAmount } from "@alpha-traders/contracts";
+import { getListingBankSelectionLimit, sellerFeeResponsibilityNotice, isFxPairUsable, maximumIlsListingPrice, listingMaximumTracksAvailableAmount } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
 import {
   createMobileSellerListing,
@@ -129,6 +129,7 @@ export default function NewSellerListingScreen() {
   }, [listingQuery.data?.listing, usdIlsRate, marketReferenceAvailable]);
   const requiresBankSelection = paymentMethods.includes("Bank Transfer")
     || paymentMethods.includes("Cardless ATM Withdrawal");
+  const bankLimit = getListingBankSelectionLimit(paymentMethods);
   const requiresPayoutAccount = paymentMethods.includes("Bank Transfer");
   const selectedPayoutAccount = bankAccountsQuery.data?.bankAccounts.find((account) => account.id === bankAccountId);
 
@@ -203,9 +204,11 @@ export default function NewSellerListingScreen() {
   }
 
   function toggleBank(bank: string) {
-    setBanks((current) => current.includes(bank)
-      ? current.filter((item) => item !== bank)
-      : current.length < 2 ? [...current, bank] : [...current.slice(-1), bank]);
+    if (!banks.includes(bank) && banks.length >= bankLimit) {
+      setError(isAr ? `اختر حتى ${bankLimit} بنوك. أزل أحد البنوك لتغييره.` : `Choose up to ${bankLimit} banks. Remove one to change your selection.`);
+      return;
+    }
+    setBanks(current => current.includes(bank) ? current.filter(item => item !== bank) : [...current, bank]);
     setError("");
   }
 
@@ -232,8 +235,8 @@ export default function NewSellerListingScreen() {
       setError(isAr ? "اختر طريقة دفع واحدة على الأقل." : "Choose at least one payment method.");
       return;
     }
-    if (requiresBankSelection && !banks.length) {
-      setError(isAr ? "اختر بنكًا أو بنكين مدعومين." : "Choose one or two supported banks.");
+    if (requiresBankSelection && (!banks.length || banks.length > bankLimit)) {
+      setError(isAr ? `اختر من بنك واحد إلى ${bankLimit} بنوك مدعومة.` : `Choose between one and ${bankLimit} supported banks.`);
       return;
     }
     if (requiresPayoutAccount && (!bankAccountId || !payoutIncluded)) {
@@ -328,7 +331,7 @@ export default function NewSellerListingScreen() {
         </View>
         {requiresBankSelection ? (
           <View style={styles.subsection}>
-            <Text style={[styles.label, isRTL && styles.rtlText]}>{isAr ? "البنوك المدعومة (حتى 2) *" : "Supported banks (up to 2) *"}</Text>
+            <Text style={[styles.label, isRTL && styles.rtlText]}>{isAr ? `البنوك المدعومة (حتى ${bankLimit}) *` : `Supported banks (up to ${bankLimit}) *`}</Text>
             <View style={styles.optionColumn}>
               {BANKS.map(([english, arabic]) => <Option key={english} label={isAr ? arabic : english} selected={banks.includes(english)} onPress={() => toggleBank(english)} />)}
             </View>
@@ -345,8 +348,13 @@ export default function NewSellerListingScreen() {
                     label={`${account.bankName} · ${account.maskedAccountNumber}${account.isDefault ? (isAr ? " · افتراضي" : " · Default") : ""}`}
                     selected={bankAccountId === account.id}
                     onPress={() => {
+                      if (!banks.includes(account.bankName) && banks.length >= bankLimit) {
+                        setError(isAr ? "أزل أحد البنوك لإضافة بنك حساب الاستلام." : "Remove one supported bank to add this payout bank.");
+                        return;
+                      }
                       setBankAccountId(account.id);
-                      if (!banks.includes(account.bankName)) setBanks((current) => [account.bankName, ...current.filter((item) => item !== account.bankName)].slice(0, 2));
+                      if (!banks.includes(account.bankName)) setBanks(current => [...current, account.bankName]);
+                      setError("");
                     }}
                   />
                 ))}

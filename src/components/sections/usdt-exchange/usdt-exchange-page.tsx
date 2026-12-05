@@ -64,6 +64,7 @@ import { useOptionalCanonicalSession } from "@/components/auth/canonical-session
 import { useAuthenticatedNotificationStream } from "@/components/notifications/use-authenticated-notification-stream";
 import type { ClientSessionUser } from "@/lib/client-session-user";
 import { parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { tradeRoomLocationDocument } from "@/lib/trade-location-policy";
 import { getDefaultListingPaymentMethods, isCardlessAtmPaymentMethod, isCashTradePaymentMethod, MAX_LISTING_PAYMENT_METHODS, normalizeMarketplacePaymentMethod, requiresIsraeliBankSelection, requiresSellerPayoutBankAccount, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
 import { CLIENT_COMMISSION_WALLETS, type CommissionNetworkId, type CommissionWalletConfiguration } from "@/lib/commission-config";
 import { appendLoginJourneyServerTimeline, appendLoginJourneyStep, finalizeLoginJourneyRedirectEnd, incrementLoginJourneyApiCall, isLoginJourneyTraceEnabled } from "@/lib/login-journey-trace";
@@ -3650,10 +3651,16 @@ export function UsdtExchangePage({
   const handlePrefetchTradeRoom = useCallback((requestId: string) => {
     prefetchTradeRoom(router, requestId, sessionUser?.id);
   }, [router, sessionUser?.id]);
-  const handleOpenTradeRoom = useCallback((requestId: string) => {
+  const handleOpenTradeRoom = useCallback((requestId: string, selectedTrade?: PurchaseRequest) => {
+    const trade = selectedTrade ?? myRequests.find(request => request.id === requestId);
+    const documentHref = tradeRoomLocationDocument(locale, trade);
+    if (documentHref) {
+      window.location.assign(documentHref);
+      return;
+    }
     prefetchTradeRoom(router, requestId, sessionUser?.id);
     router.push(`/trade-room/${requestId}`);
-  }, [router, sessionUser?.id]);
+  }, [locale, myRequests, router, sessionUser?.id]);
   const pendingSellerRequests = useMemo(() => sellerRequests.filter((request) => request.status === "pending"), [sellerRequests]);
   const myListingsById = useMemo(() => new Map(myListings.map((listing) => [listing.id, listing])), [myListings]);
   const listingsById = useMemo(() => new Map(listings.map((listing) => [listing.id, listing])), [listings]);
@@ -4033,7 +4040,7 @@ export function UsdtExchangePage({
       if (active.length > 1 && desktopWorkspaceNavigation) {
         return;
       }
-      handleOpenTradeRoom(active[0].id);
+      handleOpenTradeRoom(active[0].id, active[0]);
     } finally {
       if (epoch === purchaseRequestsEpochRef.current) activeTradeNavigationRef.current = false;
     }
