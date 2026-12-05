@@ -1494,7 +1494,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             </ActionFeedback>
           ) : null}
 
-          <Card id="purchase-requests-section" tabIndex={-1} className="order-5 scroll-mt-24 border-white/10 bg-[#0B0B0B]/90">
+          <Card id="purchase-requests-section" tabIndex={-1} className="order-5 scroll-mt-2 border-white/10 lg:scroll-mt-24 bg-[#0B0B0B]/90">
             <CardHeader>
               <CardTitle>{isAr ? "طلبات الشراء" : "Purchase Requests"}</CardTitle>
               <CardDescription>{isAr ? "إدارة طلبات المشترين الواردة لك." : "Manage incoming buyer purchase requests."}</CardDescription>
