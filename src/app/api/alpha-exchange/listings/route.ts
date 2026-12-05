@@ -1,6 +1,7 @@
+import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
-import { canPublishListings, createMarketplaceListing, getMarketplaceListings } from "@/lib/alpha-exchange-store";
+import { canPublishListings, createMarketplaceListingWithOutcome, getMarketplaceListings } from "@/lib/alpha-exchange-store";
 import { requireApiUser, requireMarketplaceVerificationForTrading, requirePhoneVerificationForTrading } from "@/lib/api-auth";
 import { getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
@@ -30,9 +31,7 @@ export async function GET() {
     { listings },
     {
       status: 200,
-      headers: viewer
-        ? { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" }
-        : { "Cache-Control": "public, max-age=5, stale-while-revalidate=20", Vary: "Cookie" },
+      headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
     },
   );
 }
@@ -71,6 +70,10 @@ export async function POST(request: NextRequest) {
     const validationStartedAt = Date.now();
     const body = await request.json();
     logProfile("request.json");
+    const clientOperationId = body.clientOperationId;
+    if (clientOperationId !== undefined && typeof clientOperationId !== "string") {
+      return NextResponse.json({ error: "Invalid publish request ID." }, { status: 400 });
+    }
     const rawAvailableAmount = String(body.availableAmount ?? "").trim();
     const availableAmount = canonicalizeTradeAmount(rawAvailableAmount) ?? "";
     const rawPrice = String(body.price ?? "").trim();
@@ -102,11 +105,12 @@ export async function POST(request: NextRequest) {
     if (!rawPrice || !price) {
       return NextResponse.json({ error: "Price must be greater than zero." }, { status: 400 });
     }
-    const marketRate = currency.trim().toUpperCase() === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
-    logProfile("fetchUsdIlsMarketRate");
-    const priceValidationError = getListingPriceValidationError({ price, currency, marketRate });
-    if (priceValidationError) {
-      return NextResponse.json({ error: priceValidationError }, { status: 400 });
+    // A replay of a committed publication must not depend on a new FX quote.
+    // Keyed requests validate prices inside the store, after checking for a replay.
+    if (clientOperationId === undefined) {
+      const marketRate = currency.trim().toUpperCase() === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
+      const priceValidationError = getListingPriceValidationError({ price, currency, marketRate });
+      if (priceValidationError) return NextResponse.json({ error: priceValidationError }, { status: 400 });
     }
     if (!isValidNetwork(network)) {
       return NextResponse.json({ error: "Invalid network." }, { status: 400 });
@@ -147,7 +151,8 @@ export async function POST(request: NextRequest) {
     const validationMs = Date.now() - validationStartedAt;
 
     const businessStartedAt = Date.now();
-    const listing = await createMarketplaceListing({
+    const { listing, created } = await createMarketplaceListingWithOutcome({
+      clientOperationId,
       sellerId: user.id,
       sellerDisplayName: user.fullName,
       photos,
@@ -170,13 +175,14 @@ export async function POST(request: NextRequest) {
       acceptedCommissionPolicy,
       actorUserId: user.id,
     });
+    if (created) scheduleListingPublicationEmails(listing);
     const businessMs = Date.now() - businessStartedAt;
     logProfile("createMarketplaceListing");
     const routeMs = Date.now() - routeStartedAt;
     return NextResponse.json(
-      { listing, destination: sellerListingWorkspaceDestination(listing) },
+      { listing, clientOperationId, destination: sellerListingWorkspaceDestination(listing) },
       {
-        status: 201,
+        status: created ? 201 : 200,
         headers: {
           "X-Trade-Route-Ms": String(routeMs),
           "X-Trade-Validation-Ms": String(validationMs),
@@ -186,6 +192,7 @@ export async function POST(request: NextRequest) {
       },
     );
   } catch (error) {
+    if (error instanceof Error && error.name === "ListingPublicationConflictError") return NextResponse.json({ error: error.message, code: "IDEMPOTENCY_CONFLICT" }, { status: 409 });
     if (error instanceof FxReferenceUnavailableError) return NextResponse.json({ error: error.message, code: "MARKET_REFERENCE_UNAVAILABLE" }, { status: 503, headers: { "Retry-After": "5" } });
     return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to create listing." }, { status: 400 });
   }

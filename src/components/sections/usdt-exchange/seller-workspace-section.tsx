@@ -1339,7 +1339,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                 {isWiseListing ? <WiseAccountSelect id="create-wise-account" locale={locale} purpose="receiving" accounts={props.wiseAccounts ?? []} loading={props.wiseAccountsLoading} value={listingCreateForm.wiseAccountId ?? ""} onChange={wiseAccountId => setListingCreateForm(previous => ({ ...previous, wiseAccountId }))} /> : null}
                   </ListingCreateSection>
                 </div>
-                <ListingCreateSection hidden={listingStep !== 3} id="create-review-heading" number={3} icon={<CheckCircle2 className="h-4 w-4" />} title={isAr ? "المراجعة والإرسال" : "Review & submit"}>
+                <ListingCreateSection hidden={listingStep !== 3} id="create-review-heading" number={3} icon={<CheckCircle2 className="h-4 w-4" />} title={isAr ? "المراجعة والنشر" : "Review & publish"}>
                 {listingCreateResult?.tone !== "success" ? <>
                 <HelpDetails title={isAr ? "إضافة ملاحظة للمشترين (اختياري)" : "Add a note for buyers (optional)"}>
                 <div className="min-w-0 space-y-2">
@@ -1445,7 +1445,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                       ) : (
                         <span aria-hidden="true" className="alpha-success-badge inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-emerald-300/25 bg-emerald-300/10 text-[#F4D87A]"><PartyPopper className="h-6 w-6" /></span>
                       )}
-                      <span>{currencyText(isAr && !containsArabicText(listingCreateResult.message) ? (listingCreateResult.tone === "error" ? "تعذّر نشر العرض. راجع الحقول وحاول مرة أخرى." : "تم إرسال العرض للمراجعة بنجاح.") : listingCreateResult.message)}</span>
+                      <span>{currencyText(isAr && !containsArabicText(listingCreateResult.message) ? (listingCreateResult.tone === "error" ? "تعذّر نشر العرض. راجع الحقول وحاول مرة أخرى." : "تم نشر عرضك في السوق.") : listingCreateResult.message)}</span>
                     </span>
                     <button
                       type="button"
@@ -1467,9 +1467,9 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   </div>
                 ) : <div className="space-y-2">
                   <Button variant="exchange" type="submit" className="min-h-12 w-full whitespace-normal px-4 py-3 seller-cta" disabled={isListingCreateSubmitDisabled || listingActionKey === "create:new"}>
-                    {listingActionKey === "create:new" ? (isAr ? "جارٍ الإرسال..." : "Submitting...") : <CreateListingLabel>{isAr ? "إرسال العرض" : "Submit Listing"}</CreateListingLabel>}
+                    {listingActionKey === "create:new" ? (isAr ? "جارٍ النشر..." : "Publishing...") : <CreateListingLabel>{isAr ? "نشر العرض" : "Publish listing"}</CreateListingLabel>}
                   </Button>
-                  <p className="text-center text-sm leading-5 text-[#9CA3AF]">{isAr ? "يظهر للمشترين بعد الموافقة." : "Visible to buyers after approval."}</p>
+                  <p className="text-center text-sm leading-5 text-[#9CA3AF]">{isAr ? "سيظهر عرضك للمشترين فور نشره." : "Buyers can see your listing as soon as you publish."}</p>
                 </div>}
                 </ListingCreateSection>
                 <div className="flex flex-wrap items-center gap-3">

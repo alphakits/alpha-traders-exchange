@@ -33,7 +33,7 @@ export function realtimeEventForUser(event: RealtimeEvent, user: RealtimeViewer)
     return notificationEventForRecipient(event, user.id);
   }
 
-  // Newly submitted listings are drafts, including payout account identifiers.
+  // The full creation event can include private payout account identifiers.
   if (event.type === "listing.created") {
     return isAdmin || event.payload.listing.sellerId === user.id ? event : null;
   }

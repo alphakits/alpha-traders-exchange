@@ -72,6 +72,19 @@ export function confirmedSellerListing(
   return true;
 }
 
+export function confirmedListingPublication(
+  value: unknown,
+  identity: { sellerId: string; differentFromId?: string },
+  submitted: { availableAmount: string; price: string; currency: string; network: string; maximumTrade: string },
+  replay: boolean,
+): value is MarketplaceListing {
+  // A verified replay returns the current listing, which may have changed since publication.
+  if (replay) return confirmedSellerListing(value, identity);
+  const { availableAmount, price, currency, network, maximumTrade } = submitted;
+  return confirmedSellerListing(value, { ...identity, status: "active", changes: { availableAmount, price, currency, network, maximumTrade } })
+    && value.approvalStatus === "approved";
+}
+
 /** Keep the card and handlers aligned with the server's active-trade lock. */
 export function sellerListingHasTradeLock(listing: Pick<MarketplaceListing, "status" | "activeTradeRequestId">) {
   return Boolean(listing.activeTradeRequestId) || listing.status === "matched" || listing.status === "in_trade";

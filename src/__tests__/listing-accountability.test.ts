@@ -20,6 +20,7 @@ import {
   getHallOfFameEntries,
   getListingReliabilityForAdmin,
   getMarketplaceListings,
+  getOwnerBusinessDashboardForAdmin,
   getNotificationsForUser,
   getPremiumSellerProfile,
   getSellerReviews,
@@ -135,7 +136,7 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
 }
 
 async function createApprovedListing(amount: string, price: string, sellerId: string = SELLER_ID) {
-  const listing = await createMarketplaceListing({
+  return createMarketplaceListing({
     sellerId,
     sellerDisplayName: sellerId,
     availableAmount: amount,
@@ -150,8 +151,6 @@ async function createApprovedListing(amount: string, price: string, sellerId: st
     acceptedCommissionPolicy: true,
     actorUserId: sellerId,
   });
-  await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
-  return listing;
 }
 
 function auditLogs(): AuditLogEntry[] {
@@ -168,20 +167,40 @@ describe("listing accountability: reason + audit + reliability", () => {
     invalidateAlphaExchangeStoreCache();
   });
 
-  it("persists an owner approval when a cached listing is created and reviewed in the same millisecond", async () => {
+  it("publishes both cached listings in the same millisecond and records the seller as publisher", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-17T02:00:00.000Z"));
     try {
       await createApprovedListing("1000", "3.30");
       const replacement = await createApprovedListing("500", "3.30");
       const canonical = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
-      expect(canonical.marketplaceListings.find(listing => listing.id === replacement.id))
-        .toMatchObject({ status: "active", approvalStatus: "approved", ownerReviewedBy: OWNER_ID });
+      const published = canonical.marketplaceListings.find(listing => listing.id === replacement.id);
+      expect(published).toMatchObject({ status: "active", approvalStatus: "approved" });
+      expect(published?.ownerReviewedBy).toBeUndefined();
+      expect(published?.ownerReviewedAt).toBeUndefined();
+      expect(canonical.auditLogs.filter(entry => entry.listingId === replacement.id)).toEqual([
+        expect.objectContaining({ action: "listing_created", actorUserId: SELLER_ID }),
+      ]);
       await expect(renewMarketplaceListing({ listingId: replacement.id, sellerId: SELLER_ID, actorUserId: SELLER_ID }))
         .resolves.toMatchObject({ status: "active" });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("distinguishes seller publication from historical owner review in the owner activity feed", async () => {
+    const published = await createApprovedListing("1000", "3.30");
+    const db = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    const historical = { ...published, publishedBySellerAt: undefined };
+    db.marketplaceListings.push(
+      { ...historical, id: "legacy-review", ownerReviewedBy: OWNER_ID, ownerReviewedAt: published.createdAt },
+      { ...historical, id: "legacy-unknown" },
+    );
+    const metrics = await getOwnerBusinessDashboardForAdmin(db);
+    const events = metrics.liveActivity.filter(item => item.type === "listing_published" || item.type === "listing_approved");
+    expect(events).toHaveLength(2);
+    expect(events).toContainEqual(expect.objectContaining({ type: "listing_published", createdAt: published.createdAt, id: `listing-published-${published.id}` }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "listing_approved", id: "listing-legacy-review" }));
   });
 
   it("checks creation at the same cent ceiling shown to sellers, with no writes on rejection", async () => {
@@ -884,7 +903,7 @@ describe("listing accountability: reason + audit + reliability", () => {
     expect(notification?.actionHref).toBeUndefined();
   });
 
-  it("scrubs embedded legacy contact data even when a historical listing has no seller record", async () => {
+  it("excludes orphaned historical listings and their embedded contact data from public results", async () => {
     const listing = await createApprovedListing("1000", "3.60");
     const snapshot = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
     const storedListing = snapshot.marketplaceListings.find((item) => item.id === listing.id);
@@ -903,9 +922,10 @@ describe("listing accountability: reason + audit + reliability", () => {
     };
     snapshot.users = snapshot.users.filter((user) => user.id !== SELLER_ID);
 
-    const [result] = await getMarketplaceListings("active");
-    const serialized = JSON.stringify(result);
-    expect(result?.sellerProfile).not.toHaveProperty("contact");
+    invalidateAlphaExchangeStoreCache();
+    const publicListings = await getMarketplaceListings("active");
+    expect(publicListings.map(item => item.id)).not.toContain(listing.id);
+    const serialized = JSON.stringify(publicListings);
     expect(serialized).not.toContain("legacy-private@example.test");
     expect(serialized).not.toContain("+972509999999");
   });

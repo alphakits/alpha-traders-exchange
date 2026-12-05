@@ -34,7 +34,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         decision: action,
         reason: body.reason ? String(body.reason) : undefined,
       });
-      if (action === "approve" || action === "reject") {
+      if ((action === "approve" && listing.ownerReviewedAt) || action === "reject") {
         // The review is committed; notification preparation cannot undo it.
         try {
           const deliverListingEmails = await prepareListingReviewEmails({

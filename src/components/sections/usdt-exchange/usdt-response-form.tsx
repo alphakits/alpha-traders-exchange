@@ -86,7 +86,7 @@ export function SellerResponseForm({ ar, current, listings, reference, listingId
         <Link href={createListingHref} className={`${requestPrimary} seller-cta`}><CreateListingLabel>{text("Create a listing for this request", "إنشاء عرض لهذا الطلب")}</CreateListingLabel></Link>
         <Link href="/usdt-exchange#my-listings-section" className={requestSecondary}>{text("Manage listings", "إدارة العروض")}</Link>
       </div>
-      <p className="text-xs leading-5 text-gray-400">{text("New listings require owner approval. Return here after approval to send your response.", "تحتاج العروض الجديدة إلى موافقة المالك. عد إلى هنا بعد الموافقة لإرسال ردك.")}</p>
+      <p className="text-xs leading-5 text-gray-400">{text("Publish a matching listing, then return here to send your response.", "انشر عرضًا يطابق الطلب، ثم عد إلى هنا لإرسال ردك.")}</p>
     </div> : <form aria-label={text("Seller response", "رد البائع")} aria-busy={busy} onSubmit={submit} className="mt-5 space-y-5">
       <fieldset disabled={busy} className="min-w-0 space-y-5">
         <div>

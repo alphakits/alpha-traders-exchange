@@ -35,7 +35,6 @@ import {
   openTradeDispute,
   postTradeRoomMessage,
   reportSeller,
-  reviewMarketplaceListingByOwner,
   setUserBlockStatus,
   submitBuyerTradeReview,
   submitSellerReviewResponse,
@@ -165,11 +164,6 @@ async function createApprovedReviewListing(paymentMethods = ["Bank Transfer"]) {
     responseTime: "5 min",
     acceptedCommissionPolicy: true,
     actorUserId: SELLER_ID,
-  });
-  await reviewMarketplaceListingByOwner({
-    listingId: listing.id,
-    ownerUserId: OWNER_ID,
-    decision: "approve",
   });
   return { bankAccount, listing };
 }

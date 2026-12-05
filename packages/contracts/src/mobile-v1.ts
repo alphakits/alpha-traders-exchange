@@ -649,6 +649,7 @@ export interface MobileSellerListingDetail extends MobileSellerListing {
 }
 
 export interface MobileSellerListingCreateRequest {
+  clientOperationId?: string;
   availableAmount: string;
   price: string;
   currency: string;
@@ -665,7 +666,7 @@ export interface MobileSellerListingCreateRequest {
   acceptedCommissionPolicy: boolean;
 }
 
-export interface MobileSellerListingUpdateRequest extends Omit<MobileSellerListingCreateRequest, "acceptedCommissionPolicy"> {
+export interface MobileSellerListingUpdateRequest extends Omit<MobileSellerListingCreateRequest, "acceptedCommissionPolicy" | "clientOperationId"> {
   changeReason: "Changed available balance" | "Price updated" | "Network issue" | "Personal reason" | "Other";
   changeExplanation: string;
 }

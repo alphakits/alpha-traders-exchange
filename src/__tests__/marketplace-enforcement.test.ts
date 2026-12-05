@@ -14,7 +14,6 @@ import {
   issueMarketplaceEnforcementFeeByAdmin,
   markMarketplaceEnforcementFeePaidByAdmin,
   renewMarketplaceListing,
-  reviewMarketplaceListingByOwner,
   revokeSellerMarketplacePrivilegesByAdmin,
   updateMarketplaceListingForSeller,
 } from "@/lib/alpha-exchange-store";
@@ -137,7 +136,7 @@ function seedHistoricalCase(feeAmount: number) {
 }
 
 async function createApprovedListing() {
-  const listing = await createMarketplaceListing({
+  return createMarketplaceListing({
     sellerId: SELLER_ID,
     sellerDisplayName: "Seller One",
     availableAmount: "500",
@@ -152,12 +151,6 @@ async function createApprovedListing() {
     acceptedCommissionPolicy: true,
     actorUserId: SELLER_ID,
   });
-  await reviewMarketplaceListingByOwner({
-    listingId: listing.id,
-    ownerUserId: OWNER_ID,
-    decision: "approve",
-  });
-  return listing;
 }
 
 describe("marketplace enforcement workflow", () => {

@@ -23,7 +23,6 @@ import {
   getMyPurchaseRequests,
   invalidateAlphaExchangeStoreCache,
   renewMarketplaceListing,
-  reviewMarketplaceListingByOwner,
   submitBuyerTradeReview,
   TradeBlockedError,
   updateCommissionPaymentStatus,
@@ -150,14 +149,6 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
     sellerReviews: [],
     __runtimeVersion: 0,
   };
-}
-
-async function approveListing(listingId: string) {
-  await reviewMarketplaceListingByOwner({
-    listingId,
-    ownerUserId: OWNER_ID,
-    decision: "approve",
-  });
 }
 
 async function completeTrade(input: {
@@ -307,7 +298,6 @@ describe("partial listing preservation", () => {
       minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     for (const buyerId of [BUYER_ONE_ID, BUYER_TWO_ID]) {
       const created = await createPurchaseRequest({
         buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
@@ -353,7 +343,6 @@ describe("partial listing preservation", () => {
       minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const createRequest = (buyerId: string) => createPurchaseRequest({
       buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
@@ -390,7 +379,6 @@ describe("partial listing preservation", () => {
       minimumTrade: "200", maximumTrade: previousMaximum, responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const edited = await updateMarketplaceListingForSeller({
       listingId: listing.id, sellerId: SELLER_ID, actorUserId: SELLER_ID,
       availableAmount: "2000", maximumTrade: explicitMaximum,
@@ -424,7 +412,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -546,7 +533,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(original.id);
 
     const updated = await updateMarketplaceListingForSeller({
       listingId: original.id,
@@ -616,7 +602,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -652,7 +637,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const beforeSeller = await getAccountProfileData(SELLER_ID);
     const beforeBuyer = await getAccountProfileData(BUYER_ONE_ID);
@@ -697,7 +681,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     await completeTrade({
       listingId: listing.id,
@@ -769,7 +752,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const firstRequestId = await completeTrade({
       listingId: listing.id,
@@ -850,7 +832,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const completedRequestId = await completeTrade({
       listingId: listing.id,
@@ -944,8 +925,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_TWO_ID,
     });
-    await approveListing(sellerOneListing.id);
-    await approveListing(sellerTwoListing.id);
 
     const completedSaleId = await completeTrade({
       listingId: sellerOneListing.id,
@@ -1035,7 +1014,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const requestIds: string[] = [];
     for (let index = 0; index < 100; index += 1) {
@@ -1112,7 +1090,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1206,8 +1183,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(lockedListing.id);
-    await approveListing(freshListing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1283,7 +1258,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const sellerDeclined = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
@@ -1368,7 +1342,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1429,7 +1402,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
       listingId: listing.id,
@@ -1479,7 +1451,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_THREE_ID,
       listingId: listing.id,
@@ -1534,7 +1505,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1585,10 +1555,9 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const listingOwnerNotifications = await getNotificationsForUser({ userId: SELLER_ID });
     const unrelatedSellerNotifications = await getNotificationsForUser({ userId: SELLER_TWO_ID });
-    expect(listingOwnerNotifications.notifications.some((notification) => notification.title === "Listing submitted" && notification.relatedListingId === listing.id)).toBe(true);
+    expect(listingOwnerNotifications.notifications.some((notification) => notification.title === "Listing published" && notification.relatedListingId === listing.id)).toBe(true);
     expect(unrelatedSellerNotifications.notifications.some((notification) => notification.title === "🟢 New USDT Listing Available" && notification.relatedListingId === listing.id)).toBe(false);
 
     const request = await createPurchaseRequest({
@@ -1707,8 +1676,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(primaryListing.id);
-    await approveListing(secondaryListing.id);
 
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1763,7 +1730,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(firstListing.id);
 
     const submit = (listingId: string) => createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1809,7 +1775,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1878,8 +1843,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_TWO_ID,
     });
-    await approveListing(firstListing.id);
-    await approveListing(secondListing.id);
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: firstListing.id,
@@ -1924,7 +1887,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -2038,8 +2000,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(firstListing.id);
-    await approveListing(secondListing.id);
 
     await Promise.all([
       renewMarketplaceListing({
@@ -2081,7 +2041,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -2133,7 +2092,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -2172,7 +2130,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -2215,7 +2172,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,

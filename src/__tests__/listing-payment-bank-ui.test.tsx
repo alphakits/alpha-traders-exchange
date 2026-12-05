@@ -66,7 +66,7 @@ beforeEach(() => {
     });
     if (url.includes("/api/alpha-exchange/listings") && init?.method === "POST") {
       submittedListing = JSON.parse(String(init.body));
-      return json({ listing: { id: "listing-submitted", sellerId: seller.id, ...submittedListing, status: "draft", approvalStatus: "pending", updatedAt: new Date().toISOString() } }, 201);
+      return json({ listing: { id: "listing-submitted", sellerId: seller.id, ...submittedListing, status: "active", approvalStatus: "approved", updatedAt: new Date().toISOString() } }, 201);
     }
     if (url.includes("/api/alpha-exchange/listings")) return json({ listings: [] });
     if (url.includes("/purchase-requests")) return json({ requests: [] });
@@ -112,7 +112,7 @@ describe("listing payment-method bank requirements", () => {
     const receivingAccount = form.getByText((_, element) => element?.textContent === "USD receiving account", { selector: "dt" });
     expect(receivingAccount.nextElementSibling?.textContent).toBe("Seller · ****0042");
     fireEvent.click(form.getByRole("checkbox"));
-    const submit = form.getByRole("button", { name: "Submit Listing" }) as HTMLButtonElement;
+    const submit = form.getByRole("button", { name: "Publish listing" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
     await waitFor(() => expect(submittedListing).toBeDefined());
@@ -149,7 +149,7 @@ describe("listing payment-method bank requirements", () => {
     expect(submit().disabled).toBe(false);
     fireEvent.click(submit());
     fireEvent.click(form.getByRole("checkbox"));
-    fireEvent.click(form.getByRole("button", { name: "Submit Listing" }));
+    fireEvent.click(form.getByRole("button", { name: "Publish listing" }));
     await waitFor(() => expect(submittedListing).toBeDefined());
     expect(submittedListing).toMatchObject({
       paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"], bankName: "Bank Hapoalim",
@@ -164,7 +164,7 @@ describe("listing payment-method bank requirements", () => {
     fireEvent.click(form.getByRole("button", { name: /Bank Hapoalim/ }));
     expect(form.queryByText("Payout bank account")).toBeNull();
     fireEvent.click(form.getByRole("button", { name: "Review listing" }));
-    const submit = form.getByRole("button", { name: "Submit Listing" }) as HTMLButtonElement;
+    const submit = form.getByRole("button", { name: "Publish listing" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(form.getByRole("checkbox"));
     await waitFor(() => expect(submit.disabled).toBe(false));
@@ -182,9 +182,9 @@ describe("create-listing review summary", () => {
     fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "متابعة إلى الدفع" : "Continue to payment" }));
     fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "مراجعة العرض" : "Review listing" }));
     fireEvent.click(form.getByRole("checkbox"));
-    const review = within(form.getByRole("region", { name: locale === "ar" ? "المراجعة والإرسال" : "Review & submit" }));
+    const review = within(form.getByRole("region", { name: locale === "ar" ? "المراجعة والنشر" : "Review & publish" }));
     expect(review.getByText(locale === "ar" ? /بانتظار سعر USD/ : /Waiting for a fresh USD/)).toBeTruthy();
-    const submit = review.getByRole("button", { name: locale === "ar" ? "إرسال العرض" : "Submit Listing" }) as HTMLButtonElement;
+    const submit = review.getByRole("button", { name: locale === "ar" ? "نشر العرض" : "Publish listing" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(submit);
     expect(submittedListing).toBeUndefined();
@@ -204,14 +204,14 @@ describe("create-listing review summary", () => {
 
     fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "متابعة إلى الدفع" : "Continue to payment" }));
     fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "مراجعة العرض" : "Review listing" }));
-    const review = within(form.getByRole("region", { name: locale === "ar" ? "المراجعة والإرسال" : "Review & submit" }));
+    const review = within(form.getByRole("region", { name: locale === "ar" ? "المراجعة والنشر" : "Review & publish" }));
     expect(review.getByTestId("create-summary-amount").textContent).toBe("1,000.123456 USDT");
     expect(review.getByTestId("create-summary-range").textContent).toBe("100.125001 – 500.500001 USDT");
     expect(review.getByTestId("create-summary-total").textContent).toBe("₪3,100.38");
     expect(review.getByText("BEP20")).toBeTruthy();
     expect(form.queryByText(locale === "ar" ? "حساب البنك لاستلام الدفع" : "Payout bank account")).toBeNull();
 
-    const submit = form.getByRole("button", { name: locale === "ar" ? "إرسال العرض" : "Submit Listing" }) as HTMLButtonElement;
+    const submit = form.getByRole("button", { name: locale === "ar" ? "نشر العرض" : "Publish listing" }) as HTMLButtonElement;
     const agreement = review.getByRole("checkbox");
     expect(submit.disabled).toBe(true);
     expect(submittedListing).toBeUndefined();
@@ -253,7 +253,7 @@ it.each(["en", "ar"] as const)("groups the seller's 50,000 / 5,000 inputs and su
   fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "متابعة إلى الدفع" : "Continue to payment" }));
   fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "مراجعة العرض" : "Review listing" }));
   fireEvent.click(form.getByRole("checkbox"));
-  fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "إرسال العرض" : "Submit Listing" }));
+  fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "نشر العرض" : "Publish listing" }));
   await waitFor(() => expect(submittedListing).toBeDefined());
   expect(submittedListing).toMatchObject({ availableAmount: "50000.120000", minimumTrade: "5000.000001", maximumTrade: "10000.100000", price: "3.10" });
 }, 15000);

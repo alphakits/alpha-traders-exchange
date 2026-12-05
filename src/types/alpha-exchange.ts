@@ -516,6 +516,7 @@ export interface MarketplaceListing {
   newRequestBlockReason?: "commission_due" | "trade_limit" | "inventory_reserved";
   lockedAt?: string;
   ownerReviewReason?: string;
+  publishedBySellerAt?: string;
   ownerReviewedAt?: string;
   ownerReviewedBy?: string;
   completedAt?: string;
@@ -1452,7 +1453,7 @@ export interface OwnerBusinessDashboardMetrics {
   };
   liveActivity: Array<{
     id: string;
-    type: "new_seller_joined" | "trade_completed" | "listing_approved" | "review_submitted" | "trust_score_updated" | "dispute_opened";
+    type: "new_seller_joined" | "trade_completed" | "listing_approved" | "listing_published" | "review_submitted" | "trust_score_updated" | "dispute_opened";
     message: string;
     createdAt: string;
   }>;

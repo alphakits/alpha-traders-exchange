@@ -126,13 +126,13 @@ Before creating them, run `npm run mobile:review-rehearsal` and
 verification only; they do not create or modify production accounts or trades.
 Create the live reviewer identities through ordinary
 registration and verification, then use the normal seller application,
-owner-approval, listing, and listing-approval controls. Do not expose or use
+owner approval of the seller, and the seller’s Publish listing action. Do not expose or use
 `/api/admin/setup-test-accounts` or `/api/testing` endpoints in production.
 
 | Account | Required state | Reviewer evidence |
 | --- | --- | --- |
 | Buyer | Email verified, onboarding complete, no real contact/payment data | Can open Exchange, notifications, profile, safety controls, and a fictional Trade Room |
-| Approved seller | Email verified, approved seller, one approved fictional listing | Can open seller workspace and the seller side of the fictional Trade Room |
+| Approved seller | Email verified, approved seller, one published fictional listing | Can open seller workspace and the seller side of the fictional Trade Room |
 
 Seed one non-financial review scenario. The reviewer must not need to make a
 bank transfer, blockchain transfer, commission payment, or phone verification

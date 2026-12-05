@@ -3,14 +3,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
 const mocks = vi.hoisted(() => ({
+  scheduleListingPublicationEmails: vi.fn(),
   requireApiUser: vi.fn(),
   requireMarketplaceVerificationForTrading: vi.fn(),
   canPublishListings: vi.fn(),
-  createMarketplaceListing: vi.fn(),
+  createMarketplaceListingWithOutcome: vi.fn(),
   getMarketplaceListings: vi.fn(),
   checkSharedRateLimit: vi.fn(),
   fetchUsdIlsMarketRate: vi.fn(),
   getListingPriceValidationError: vi.fn(),
+}));
+
+vi.mock("@/lib/marketplace-email-events", () => ({
+  scheduleListingPublicationEmails: mocks.scheduleListingPublicationEmails,
 }));
 
 vi.mock("@/lib/api-auth", () => ({
@@ -20,7 +25,7 @@ vi.mock("@/lib/api-auth", () => ({
 
 vi.mock("@/lib/alpha-exchange-store", () => ({
   canPublishListings: mocks.canPublishListings,
-  createMarketplaceListing: mocks.createMarketplaceListing,
+  createMarketplaceListingWithOutcome: mocks.createMarketplaceListingWithOutcome,
   getMarketplaceListings: mocks.getMarketplaceListings,
 }));
 
@@ -32,12 +37,12 @@ vi.mock("@/lib/listing-price-validation", () => ({
 
 import { POST } from "@/app/api/alpha-exchange/listings/route";
 
-function createRequest() {
+function createRequest(clientOperationId?: string) {
   return new NextRequest("http://localhost/api/alpha-exchange/listings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      availableAmount: "100",
+      clientOperationId, availableAmount: "100",
       price: "3.20",
       currency: "ILS",
       network: "TRC20",
@@ -59,11 +64,9 @@ describe("listing create session boundary", () => {
     mocks.checkSharedRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.fetchUsdIlsMarketRate.mockResolvedValue("3.05");
     mocks.getListingPriceValidationError.mockReturnValue(null);
-    mocks.createMarketplaceListing.mockResolvedValue({
-      id: "listing-1",
-      sellerId: "seller-1",
-      status: "draft",
-      approvalStatus: "pending",
+    mocks.createMarketplaceListingWithOutcome.mockResolvedValue({
+      created: true,
+      listing: { id: "listing-1", sellerId: "seller-1", status: "active", approvalStatus: "approved" },
     });
   });
 
@@ -73,7 +76,8 @@ describe("listing create session boundary", () => {
     const response = await POST(createRequest());
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: "MARKET_REFERENCE_UNAVAILABLE" });
-    expect(mocks.createMarketplaceListing).not.toHaveBeenCalled();
+    expect(mocks.createMarketplaceListingWithOutcome).not.toHaveBeenCalled();
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
   });
 
   it("keeps the create endpoint protected when no server session exists", async () => {
@@ -83,10 +87,11 @@ describe("listing create session boundary", () => {
 
     expect(response.status).toBe(401);
     expect(mocks.canPublishListings).not.toHaveBeenCalled();
-    expect(mocks.createMarketplaceListing).not.toHaveBeenCalled();
+    expect(mocks.createMarketplaceListingWithOutcome).not.toHaveBeenCalled();
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
   });
 
-  it("allows an authenticated approved seller without a verified phone to submit a pending listing", async () => {
+  it("allows an authenticated approved seller without a verified phone to publish immediately when phone verification is optional", async () => {
     mocks.requireApiUser.mockResolvedValue({
       user: { id: "seller-1", fullName: "Seller", role: "approved_seller", sellerStatus: "approved_seller", emailVerified: true, verifiedPhone: "", phoneVerifiedAt: "" },
       unauthorized: null,
@@ -96,9 +101,23 @@ describe("listing create session boundary", () => {
     const payload = await response.json() as { listing?: { status?: string; approvalStatus?: string }; destination?: string };
 
     expect(response.status).toBe(201);
-    expect(payload.listing).toMatchObject({ status: "draft", approvalStatus: "pending" });
+    expect(payload.listing).toMatchObject({ status: "active", approvalStatus: "approved" });
+    expect(mocks.scheduleListingPublicationEmails).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "listing-1", status: "active" }));
     expect(payload.destination).toBe("/usdt-exchange#seller-listing-listing-1");
-    expect(mocks.createMarketplaceListing).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "seller-1", actorUserId: "seller-1" }));
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "seller-1", actorUserId: "seller-1" }));
+  });
+
+  it("returns the original listing without a second publication email when a seller retries", async () => {
+    const clientOperationId = crypto.randomUUID();
+    mocks.requireApiUser.mockResolvedValue({ user: { id: "seller-1", fullName: "Seller", role: "approved_seller" }, unauthorized: null });
+    mocks.createMarketplaceListingWithOutcome.mockResolvedValueOnce({
+      listing: { id: "listing-1", sellerId: "seller-1", status: "active", approvalStatus: "approved" }, created: false,
+    });
+    const response = await POST(createRequest(clientOperationId));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ listing: { id: "listing-1" }, clientOperationId });
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledWith(expect.objectContaining({ clientOperationId }));
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
   });
 
   it("lets fifteen approved sellers sharing a network create listings independently", async () => {
@@ -114,7 +133,7 @@ describe("listing create session boundary", () => {
       return POST(request);
     }));
     expect(responses.map((response) => response.status)).toEqual(Array(15).fill(201));
-    expect(mocks.createMarketplaceListing).toHaveBeenCalledTimes(15);
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledTimes(15);
   });
 
   it("keeps one seller's limit when their network address changes", async () => {
@@ -133,6 +152,6 @@ describe("listing create session boundary", () => {
     const blocked = responses.find((response) => response.status === 429);
     expect(blocked).toBeDefined();
     expect(Number(blocked?.headers.get("Retry-After"))).toBeGreaterThan(0);
-    expect(mocks.createMarketplaceListing).toHaveBeenCalledTimes(10);
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledTimes(10);
   });
 });

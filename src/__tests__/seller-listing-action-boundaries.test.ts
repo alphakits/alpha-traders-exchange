@@ -52,14 +52,13 @@ function identity(listingId: string, actorUserId = SELLER_ID) {
   return { listingId, sellerId: SELLER_ID, actorUserId };
 }
 
-async function approvedListing() {
-  const listing = await createMarketplaceListing({
+function approvedListing(overrides: Partial<Parameters<typeof createMarketplaceListing>[0]> = {}) {
+  return createMarketplaceListing({
     sellerId: SELLER_ID, sellerDisplayName: "Fixture seller", actorUserId: SELLER_ID,
     availableAmount: "1000", price: "3.30", currency: "ILS", network: "TRC20",
     paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
-    responseTime: "5 min", acceptedCommissionPolicy: true,
+    responseTime: "5 min", acceptedCommissionPolicy: true, ...overrides,
   });
-  return reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
 }
 
 type Action = "edit" | "pause" | "resume" | "renew" | "close";
@@ -86,6 +85,51 @@ beforeEach(() => {
 });
 
 describe("seller listing action boundaries", () => {
+  it.each([
+    { role: "buyer", roles: ["buyer"], sellerStatus: "buyer", sellerApprovalVerification: undefined },
+    { disabled: true },
+    { sellerStatus: "suspended" },
+    { isProfileHidden: true },
+    { availabilityStatus: "vacation" },
+  ] as const)("rejects an ineligible publisher before a listing or broadcast is written: %j", async restriction => {
+    Object.assign(snapshot().users.find(item => item.id === SELLER_ID)!, restriction);
+    await expect(approvedListing()).rejects.toThrow();
+    expect(snapshot().marketplaceListings).toEqual([]);
+    expect(snapshot().notifications.filter(item => item.relatedListingId)).toEqual([]);
+  });
+
+  it("keeps a repeated owner approval from claiming credit or notifying buyers again", async () => {
+    const listing = await approvedListing();
+    const before = structuredClone(snapshot());
+    const reviewed = await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
+    expect(reviewed.ownerReviewedAt).toBeUndefined();
+    expect(reviewed.ownerReviewedBy).toBeUndefined();
+    expect(snapshot().notifications).toEqual(before.notifications);
+    expect(snapshot().auditLogs).toEqual(before.auditLogs);
+  });
+
+  it("only lets the authenticated seller publish their own listing", async () => {
+    await expect(approvedListing({ actorUserId: OTHER_ID })).rejects.toThrow();
+    expect(snapshot().marketplaceListings).toEqual([]);
+  });
+
+  it("returns the same publication for matching retries and rejects changes under its operation ID", async () => {
+    const operation = { clientOperationId: crypto.randomUUID() };
+    const published = await approvedListing(operation);
+    // Fill the last slot. A retry of the original request still deserves its original success.
+    await approvedListing();
+    const before = structuredClone(snapshot());
+    fxReference.rate.mockRejectedValue(new Error("Quote temporarily unavailable"));
+    await expect(approvedListing(operation)).resolves.toMatchObject({ id: published.id });
+    await expect(approvedListing({ ...operation, availableAmount: "1100" })).rejects.toThrow(/different listing details/i);
+    expect(snapshot().marketplaceListings).toEqual(before.marketplaceListings);
+    expect(snapshot().notifications).toEqual(before.notifications);
+    expect(snapshot().auditLogs).toEqual(before.auditLogs);
+    fxReference.rate.mockResolvedValue(4);
+    const other = await approvedListing({ ...operation, sellerId: OTHER_ID, actorUserId: OTHER_ID });
+    expect(other.id).not.toBe(published.id);
+  });
+
   it.each(["resume", "renew"] as const)("does not bypass the open listing limit through %s", async action => {
     const paused = await approvedListing();
     await act("pause", paused.id);
@@ -169,17 +213,23 @@ describe("seller listing action boundaries", () => {
   });
 
   it.each([OWNER_ID, ADMIN_ID])("preserves the canonical %s renewal exception at the seller listing limit", async actorUserId => {
-    const paused = await approvedListing();
-    await act("pause", paused.id);
-    await approvedListing();
-    await approvedListing();
-    await expect(renewMarketplaceListing({ listingId: paused.id, actorUserId }))
-      .resolves.toMatchObject({ status: "active" });
-    expect(await getSellerListingWorkspaceSummary(SELLER_ID)).toMatchObject({ openListingCount: 3 });
-    await act("pause", paused.id);
-    await expect(adminOverrideMarketplaceListing({ listingId: paused.id, adminUserId: actorUserId, action: "renew" }))
-      .resolves.toMatchObject({ status: "active" });
-    expect(await getSellerListingWorkspaceSummary(SELLER_ID)).toMatchObject({ openListingCount: 3 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    try {
+      const paused = await approvedListing();
+      await act("pause", paused.id);
+      await approvedListing();
+      await approvedListing();
+      await expect(renewMarketplaceListing({ listingId: paused.id, actorUserId }))
+        .resolves.toMatchObject({ status: "active" });
+      expect(await getSellerListingWorkspaceSummary(SELLER_ID)).toMatchObject({ openListingCount: 3 });
+      await act("pause", paused.id);
+      await expect(adminOverrideMarketplaceListing({ listingId: paused.id, adminUserId: actorUserId, action: "renew" }))
+        .resolves.toMatchObject({ status: "active" });
+      expect(await getSellerListingWorkspaceSummary(SELLER_ID)).toMatchObject({ openListingCount: 3 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["edit", "pause", "resume", "renew", "close"] as const)("rechecks disabled seller authority before %s", async action => {
@@ -239,7 +289,15 @@ describe("seller listing action boundaries", () => {
       else if (action === "renew") expect(saved.lastRenewedAt).toBeTruthy();
       else expect(saved.status).toBe(action === "close" ? "closed" : action === "pause" ? "paused" : "active");
       expect(failure).toBeUndefined();
-      expect(delivered).toHaveLength(1);
+      if (action === "create") {
+        const newListing = snapshot().marketplaceListings.find(item => item.id !== listing.id)!;
+        expect(delivered.map(event => event.type)).toEqual(["listing.created", "listing.status_changed"]);
+        expect(delivered[0].recipientUserId).toBe(SELLER_ID);
+        expect(delivered[1].recipientUserId).toBeUndefined();
+        expect(delivered[1].payload).toEqual({ listingId: newListing.id, status: "active" });
+      } else {
+        expect(delivered).toHaveLength(1);
+      }
     } finally {
       stopBroken();
       stopHealthy();

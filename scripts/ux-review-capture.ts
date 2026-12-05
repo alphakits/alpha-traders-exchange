@@ -70,7 +70,7 @@ async function main() {
     await continueButton.click();
     await reviewButton.click();
     await expect(form.locator('#create-review-heading')).toBeFocused();
-    const submit = form.getByRole('button', { name: locale === 'en' ? 'Submit Listing' : 'إرسال العرض', exact: true });
+    const submit = form.getByRole('button', { name: locale === 'en' ? 'Publish listing' : 'نشر العرض', exact: true });
     await expect(submit).toBeDisabled();
     const agreement = form.getByRole('checkbox');
     await agreement.check();
@@ -85,12 +85,15 @@ async function main() {
       const response = await pending;
       expect([200, 201]).toContain(response.status());
       const payload = await response.json();
-      expect(payload.listing).toMatchObject({ status: 'draft', approvalStatus: 'pending', availableAmount: '1000' });
+      expect(payload.listing).toMatchObject({ status: 'active', approvalStatus: 'approved', availableAmount: '1000' });
+      const marketplace = await api.get('/api/alpha-exchange/listings');
+      expect(marketplace.ok()).toBe(true);
+      expect((await marketplace.json()).listings).toEqual(expect.arrayContaining([expect.objectContaining({ id: payload.listing.id })]));
       const saved = await (await context.request.get('/api/alpha-exchange/my-listings')).json();
       expect(saved.listings.some((listing: { id: string }) => listing.id === payload.listing.id)).toBe(true);
       await expect(page.locator(`#seller-listing-${payload.listing.id}`)).toBeVisible({ timeout: 30000 });
-      evidence.push({ story: 'Listing wizard → POST → saved pending listing → management row', locale, status: response.status(), passed: true });
-      await shot('after-listing-submitted-ar', form);
+      evidence.push({ story: 'Listing wizard → POST → live listing in public marketplace and seller management', locale, status: response.status(), passed: true });
+      await shot('after-listing-published-ar', form);
     }
     evidence.push({ story: 'Required fields, back preserves values, focus moves, fee consent, no overflow at 320/390/1440', locale, passed: true });
   }

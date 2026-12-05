@@ -2,11 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
 const mocks = vi.hoisted(() => ({
-  requireApiUser: vi.fn(), canPublishListings: vi.fn(), createMarketplaceListing: vi.fn(),
+  scheduleListingPublicationEmails: vi.fn(),
+  requireApiUser: vi.fn(), canPublishListings: vi.fn(), createMarketplaceListingWithOutcome: vi.fn(),
   getMarketplaceListingById: vi.fn(), updateMarketplaceListingForSeller: vi.fn(),
   renewMarketplaceListing: vi.fn(), deleteMarketplaceListingForSeller: vi.fn(),
   checkSharedRateLimit: vi.fn(),
 }));
+vi.mock("@/lib/marketplace-email-events", () => ({
+  scheduleListingPublicationEmails: mocks.scheduleListingPublicationEmails,
+}));
+
 vi.mock("@/lib/api-auth", () => ({
   requireApiUser: mocks.requireApiUser,
   requireMarketplaceVerificationForTrading: () => null,
@@ -15,7 +20,7 @@ vi.mock("@/lib/api-auth", () => ({
 vi.mock("@/lib/auth", () => ({ getCurrentSessionUser: vi.fn(async () => null) }));
 vi.mock("@/lib/alpha-exchange-store", () => ({
   canPublishListings: mocks.canPublishListings,
-  createMarketplaceListing: mocks.createMarketplaceListing,
+  createMarketplaceListingWithOutcome: mocks.createMarketplaceListingWithOutcome,
   getMarketplaceListings: vi.fn(),
   getMarketplaceListingById: mocks.getMarketplaceListingById,
   updateMarketplaceListingForSeller: mocks.updateMarketplaceListingForSeller,
@@ -52,7 +57,7 @@ function call(method: Method, expectedUserId?: string) {
   return method === "POST" ? POST(incoming) : method === "PATCH" ? PATCH(incoming, context()) : DELETE(incoming, context());
 }
 function mutation(method: Method) {
-  return method === "POST" ? mocks.createMarketplaceListing : method === "PATCH" ? mocks.updateMarketplaceListingForSeller : mocks.deleteMarketplaceListingForSeller;
+  return method === "POST" ? mocks.createMarketplaceListingWithOutcome : method === "PATCH" ? mocks.updateMarketplaceListingForSeller : mocks.deleteMarketplaceListingForSeller;
 }
 
 beforeEach(() => {
@@ -60,7 +65,7 @@ beforeEach(() => {
   mocks.requireApiUser.mockResolvedValue({ user: { id: "seller-current", fullName: "Fixture seller", role: "approved_seller" }, unauthorized: null });
   mocks.canPublishListings.mockReturnValue(true);
   mocks.checkSharedRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
-  mocks.createMarketplaceListing.mockResolvedValue({ id: "listing-new", sellerId: "seller-current", status: "draft" });
+  mocks.createMarketplaceListingWithOutcome.mockResolvedValue({ listing: { id: "listing-new", sellerId: "seller-current", status: "active", approvalStatus: "approved" }, created: true });
   mocks.updateMarketplaceListingForSeller.mockResolvedValue({ id: "listing-own", sellerId: "seller-current", status: "paused" });
   mocks.deleteMarketplaceListingForSeller.mockResolvedValue(undefined);
 });

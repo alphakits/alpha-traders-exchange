@@ -37,6 +37,7 @@ export type MarketplaceEmailEvent =
   | "listing_approved"
   | "listing_rejected"
   | "listing_submitted"
+  | "listing_published"
   | "listing_expired"
   | "listing_renewed"
   | "new_listing_published"

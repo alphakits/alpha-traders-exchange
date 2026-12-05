@@ -1,3 +1,5 @@
+import { after } from "next/server";
+import { listingDestination, sellerListingWorkspaceDestination } from "@/lib/action-destinations";
 import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
 import { accountNameForViewer } from "@/lib/public-account-identity";
 import { tradeProposalNotice } from "@/lib/trade-proposal-notice";
@@ -405,6 +407,76 @@ export async function prepareTradeRoomConversationEmail(input: {
   };
 }
 
+async function deliverListingEmail(input: Parameters<typeof deliver>[0]) {
+  try {
+    await deliver(input);
+  } catch {
+    // A single recipient must not prevent the remaining jobs from reaching the outbox.
+    logEvent("error", {
+      event: "marketplace_email_delivery", targetUserId: input.recipient.id, resourceId: input.referenceLabel,
+      outcome: "failed", reason: "listing_email_enqueue_failed", metadata: { emailEvent: input.event },
+    });
+  }
+}
+
+async function deliverListingBroadcast(listing: MarketplaceListing, seller: EmailRecipient, recipients: EmailRecipient[]) {
+  // Serialize enqueue/send calls to respect the provider rate limit.
+  for (const recipient of recipients) {
+    const sellerName = accountNameForViewer(seller, recipient);
+    await deliverListingEmail({
+      event: "new_listing_published",
+      recipient,
+      title: { ar: "نُشر إعلان USDT جديد", en: "New USDT Listing Published" },
+      message: {
+        ar: `نشر ${sellerName} كمية ${listing.availableAmount} USDT على شبكة ${listing.network} بسعر ${listing.price} ${listing.currency}/USDT.`,
+        en: `${sellerName} published ${listing.availableAmount} USDT on ${listing.network} at ${listing.price} ${listing.currency}/USDT.`,
+      },
+      actionLabel: { ar: "عرض الإعلان", en: "View listing" },
+      actionPath: listingDestination(listing),
+      referenceLabel: listing.id,
+      idempotencyKey: `listing-published:${listing.id}:${recipient.id}`,
+    });
+  }
+}
+
+export async function prepareListingPublicationEmails(listing: MarketplaceListing) {
+  const seller = await findUserById(listing.sellerId);
+  if (!seller || seller.disabled) return async () => {};
+  const recipients = await getListingBroadcastEmailRecipients(seller.id, listing.id);
+  return async () => {
+    await deliverListingEmail({
+      event: "listing_published",
+      recipient: seller,
+      title: { ar: "تم نشر إعلانك", en: "Listing published" },
+      message: {
+        ar: "تم نشر إعلان USDT الخاص بك. يمكنك إدارة الكمية والسعر وحالة الإعلان من لوحة البائع.",
+        en: "Your USDT listing has been published. You can manage its amount, price and status in your seller workspace.",
+      },
+      actionLabel: { ar: "إدارة الإعلان", en: "Manage listing" },
+      actionPath: sellerListingWorkspaceDestination(listing),
+      referenceLabel: listing.id,
+      idempotencyKey: `listing-published:${listing.id}:${seller.id}`,
+    });
+    await deliverListingBroadcast(listing, seller, recipients);
+  };
+}
+
+/** Called only after the listing transaction has committed. */
+export function scheduleListingPublicationEmails(listing: MarketplaceListing) {
+  try {
+    after(async () => {
+      try {
+        const send = await prepareListingPublicationEmails(listing);
+        await send();
+      } catch {
+        logEvent("error", { event: "listing_publication_email", outcome: "failed", reason: "preparation_failed", resourceId: listing.id });
+      }
+    });
+  } catch {
+    logEvent("error", { event: "listing_publication_email", outcome: "failed", reason: "scheduling_failed", resourceId: listing.id });
+  }
+}
+
 export async function prepareListingReviewEmails(input: {
   decision: "approve" | "reject";
   listing: MarketplaceListing;
@@ -438,26 +510,10 @@ export async function prepareListingReviewEmails(input: {
   } as const;
 
   const recipients = approved
-    ? await getListingBroadcastEmailRecipients(input.listing.sellerId)
+    ? await getListingBroadcastEmailRecipients(input.listing.sellerId, input.listing.id)
     : [];
   return async () => {
-    // Deliver the seller's decision first, then avoid a burst of concurrent
-    // broadcast requests competing for the same provider rate-limit window.
-    await deliver(sellerDelivery);
-    for (const recipient of recipients) {
-      await deliver({
-        event: "new_listing_published" as const,
-        recipient,
-        title: { ar: "نُشر إعلان USDT جديد", en: "New USDT Listing Published" },
-        message: {
-          ar: `نشر ${accountNameForViewer(seller, recipient)} كمية ${input.listing.availableAmount} USDT على شبكة ${input.listing.network} بسعر ${input.listing.price} ${input.listing.currency}/USDT.`,
-          en: `${accountNameForViewer(seller, recipient)} published ${input.listing.availableAmount} USDT on ${input.listing.network} at ${input.listing.price} ${input.listing.currency}/USDT.`,
-        },
-        actionLabel: { ar: "تصفّح السوق", en: "Browse Marketplace" },
-        actionPath: marketplacePath(),
-        referenceLabel: input.listing.id,
-        idempotencyKey: `listing-published:${input.listing.id}:${recipient.id}`,
-      });
-    }
+    await deliverListingEmail(sellerDelivery);
+    await deliverListingBroadcast(input.listing, seller, recipients);
   };
 }

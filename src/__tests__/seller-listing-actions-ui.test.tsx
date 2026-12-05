@@ -126,6 +126,23 @@ describe("seller listing action outcomes", () => {
     expect(mutations).toHaveLength(1);
   });
 
+  it("recovers a duplicate publication with the same ID and shows its current status after a lost response", async () => {
+    const scope = await openListing();
+    mutationResponse = async () => { throw new Error("Connection interrupted"); };
+    fireEvent.click(scope.getByRole("button", { name: "Duplicate Listing" }));
+    fireEvent.click(await scope.findByRole("button", { name: "Reload listings" }));
+    const duplicate = scope.getByRole("button", { name: "Duplicate Listing" }) as HTMLButtonElement;
+    await waitFor(() => expect(duplicate.disabled).toBe(false));
+    const operationId = mutations[0].body.clientOperationId;
+    expect(operationId).toMatch(/^[a-f0-9-]{36}$/i);
+    mutationResponse = async () => json({ clientOperationId: operationId, listing: { ...listing, id: "copied", price: "3.25", status: "paused" } });
+    fireEvent.click(duplicate);
+    await screen.findAllByText(/Your listing was already published. Current status: Paused/);
+    expect(mutations).toHaveLength(2);
+    expect(mutations[1].body.clientOperationId).toBe(operationId);
+    expect(screen.queryByText(/copied listing is live/)).toBeNull();
+  });
+
   it("sends only changed description instead of resubmitting financial terms", async () => {
     mutationResponse = async () => json({ listing: { ...listing, sellerDescription: "Updated description" } });
     const scope = await openListing();

@@ -143,7 +143,7 @@ export async function POST(request: NextRequest) {
         decision,
         reason: reason || undefined,
       });
-      if (decision === "approve" || decision === "reject") {
+      if ((decision === "approve" && listing.ownerReviewedAt) || decision === "reject") {
         // The review is committed; notification preparation cannot undo it.
         try {
           const deliverEmails = await prepareListingReviewEmails({ decision, listing, reason: reason || undefined });
