@@ -219,7 +219,7 @@ for (const method of methods) {
       if (method === methods[0]) {
         await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Show payment details", exact: true }));
         await buyerPage.getByLabel("Choose payment receipt", { exact: true }).setInputFiles({ name: "payment.png", mimeType: "image/png", buffer: png });
-        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Upload Payment Receipt", exact: true }));
+        await buyerPage.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
       } else if (method === methods[2]) {
         await buyerPage.locator("#cardless-withdrawal-code").fill("923814");
         await buyerPage.locator("#cardless-verification-value").fill("123456789");

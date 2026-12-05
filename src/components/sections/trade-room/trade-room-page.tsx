@@ -17,11 +17,12 @@ import { useTradeRoomClock } from "./use-trade-room-clock";
 import { useTradeWalletQr } from "./use-trade-wallet-qr";
 
 import { TradeLocationComposer } from "./trade-location-composer";
+import { readChatWallet, TradeChatWalletCard } from "./trade-chat-wallet-card";
 import { TradeLocationCard } from "./trade-location-card";
 import { canShareTradeLocation, TRADE_LOCATION_UNAVAILABLE } from "@/lib/trade-location-policy";
 import { TRADE_LOCATION_MESSAGE, type TradeChatLocation } from "@alpha-traders/contracts";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { hasOwnerCorrectedReceipt, receiptEventLabel, sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, isTradeChatOpen, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
+import { hasOwnerCorrectedReceipt, receiptEventLabel, sellerFeeResponsibilityNotice, tradePaymentReceiptConfirmation, isTradeChatOpen, chatWalletNetwork, CHAT_WALLET_NETWORKS, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 
 import { AttentionSiren } from "@/components/ui/attention-siren";
 import { publicAccountName } from "@/lib/public-account-identity";
@@ -932,12 +933,12 @@ function getTurnPanel(request: PurchaseRequest, isSeller: boolean, isAr: boolean
       ? {
           isYourTurn: false,
           title: roomText(roomLocale, isAr ? "بانتظار المشتري" : "WAITING FOR BUYER", "WAITING FOR BUYER"),
-          detail: roomText(roomLocale, isAr ? "المشتري سيرفع إيصال الدفع ثم يرسل تأكيد الدفع." : "Buyer will upload the payment receipt, then submit payment.", "Buyer will upload the payment receipt, then submit payment."),
+          detail: roomLocale === "he" ? "תתקבל התראה לאחר שהקונה יעלה את אסמכתת התשלום." : isAr ? "سيصلك إشعار عندما يرفع المشتري إيصال الدفع." : "You’ll be notified when the buyer uploads the payment receipt.",
         }
       : {
           isYourTurn: true,
           title: roomText(roomLocale, isAr ? "دورك الآن" : "YOUR TURN", "YOUR TURN"),
-          detail: roomText(roomLocale, isAr ? "ارفع إيصال الدفع ثم أرسل تأكيد الدفع." : "Upload the payment receipt, then submit payment.", "Upload the payment receipt, then submit payment."),
+          detail: roomLocale === "he" ? "העלאת אסמכתת ההעברה תעדכן את המוכר שהתשלום נשלח." : isAr ? "ارفع إيصال التحويل لإبلاغ البائع بإرسال الدفعة." : "Upload the transfer receipt to notify the seller that payment was sent.",
         };
   }
 
@@ -1493,6 +1494,7 @@ function TradeRoomPageSession({
   const [pokeBusy, setPokeBusy] = useState(false);
   const [pokeResult, setPokeResult] = useState<{ message: string; error: boolean } | null>(null);
   const [chatNotice, setChatNotice] = useState<string | null>(null);
+  const [walletChoice, setWalletChoice] = useState<{ room: string; network: typeof CHAT_WALLET_NETWORKS[number] } | null>(null);
   const [chatDraft, setChatDraft] = useState("");
   const [chatImage, setChatImage] = useState<File | null>(null);
   const [hasUnreadChatMessages, setHasUnreadChatMessages] = useState(false);
@@ -2118,6 +2120,9 @@ function TradeRoomPageSession({
   const requestPaymentMethod = request ? (normalizeMarketplacePaymentMethod(request.paymentMethod) ?? request.paymentMethod) : "";
   const requestPaymentMethodLabel = `${paymentMethodDisplayLabel(requestPaymentMethod, isAr, roomLocale)}${request?.bankTransferProvider === "wise" ? " · Wise · USD" : ""}`;
   const isFaceToFaceTrade = isFaceToFacePaymentMethod(requestPaymentMethod);
+  const selectedChatNetwork = isFaceToFaceTrade && walletChoice && walletChoice.room === request?.id ? walletChoice.network : request?.network;
+  const walletDraftPrefix = isFaceToFaceTrade ? CHAT_WALLET_NETWORKS.find(network => chatDraft.toUpperCase().startsWith(network + ":")) : undefined;
+  const chatNetwork = walletDraftPrefix ?? selectedChatNetwork;
   const isCashTrade = isCashTradePaymentMethod(requestPaymentMethod);
   const requestBankNamesLabel = request?.bankName ? bankSelectionDisplayLabel(request.bankName, isAr ? "ar" : "en") : "";
   const sellerEvidenceRequired = request ? isSellerEvidenceRequiredForPaymentMethod(requestPaymentMethod) : false;
@@ -2323,9 +2328,14 @@ function TradeRoomPageSession({
     }
     return actionBusy;
   }, [actionBusy, evidenceBusy, primaryAction, primaryRevealsBankDetails, bankDetailsBusy]);
+  const bankReceiptUpload = primaryAction?.mode === "upload" && primaryAction.uploadSide === "buyer" && isBankTransferPaymentMethod(requestPaymentMethod);
   const primaryActionButtonLabel = useMemo(() => {
     if (!primaryAction) return "";
     if (primaryRevealsBankDetails) return roomText(roomLocale, isAr ? "إظهار تفاصيل الدفع" : "Show payment details", "Show payment details");
+    if (bankReceiptUpload) {
+      if (buyerEvidenceFile) return roomLocale === "he" ? "שליחה חוזרת של האסמכתה" : isAr ? "إعادة إرسال إيصال الدفع" : "Retry Payment Receipt";
+      return roomLocale === "he" ? "העלאת אסמכתה וסימון התשלום כנשלח" : isAr ? "رفع إيصال الدفع وتأكيد الإرسال" : "Upload Payment Receipt & Mark Payment Sent";
+    }
     if (primaryAction.mode === "upload") {
       if (!(primaryAction.uploadSide === "buyer" ? buyerEvidenceFile : sellerEvidenceFile)) {
         return primaryAction.uploadSide === "buyer"
@@ -2335,7 +2345,7 @@ function TradeRoomPageSession({
       return primaryAction.uploadSide === "buyer" ? (roomText(roomLocale, isAr ? "رفع إيصال الدفع" : "Upload Payment Receipt", "Upload Payment Receipt")) : (roomText(roomLocale, isAr ? "رفع إثبات البائع" : "Upload Seller Evidence", "Upload Seller Evidence"));
     }
     return primaryAction.label;
-  }, [buyerEvidenceFile, sellerEvidenceFile, isAr, primaryAction, roomLocale, primaryRevealsBankDetails]);
+  }, [bankReceiptUpload, buyerEvidenceFile, sellerEvidenceFile, isAr, primaryAction, roomLocale, primaryRevealsBankDetails]);
 
   const handleStatusUpdate = useCallback(async (action: StatusPrimaryAction) => {
     const nextStatus = action.nextStatus;
@@ -2539,7 +2549,7 @@ function TradeRoomPageSession({
       || (actor.id !== currentRoom.request.buyerId && actor.id !== currentRoom.request.sellerId))) return false;
     const attachment = location ? null : chatImage;
     const message = location ? "" : chatDraft.trim();
-    const walletError = tradeWalletShareError(message, currentRoom.request.network, roomLocale);
+    const walletError = tradeWalletShareError(message, chatWalletNetwork(message, currentRoom.request.network, isFaceToFacePaymentMethod(currentRoom.request.paymentMethod)), roomLocale);
     if (walletError && !currentRoom.canViewPrivateIdentity) { setChatErrorMessage(walletError); return false; }
     if (!message && !attachment && !location) return false;
     if (attachment && isCashTradePaymentMethod(currentRoom.request.paymentMethod)) {
@@ -2746,9 +2756,9 @@ function TradeRoomPageSession({
     }
   }, [fetchRoom, isAr, pokeBusy, pokeCounterpartLabel, request, room?.poke?.available, roomLocale]);
 
-  const handleUploadEvidence = useCallback(async (side: "buyer" | "seller") => {
+  const handleUploadEvidence = useCallback(async (side: "buyer" | "seller", selectedFile?: File) => {
     if (!request || !room || !isConfirmedTradeCurrent(request)) return;
-    const file = side === "buyer" ? buyerEvidenceFile : sellerEvidenceFile;
+    const file = selectedFile ?? (side === "buyer" ? buyerEvidenceFile : sellerEvidenceFile);
     if (!file) return;
     if (!ALLOWED_EVIDENCE_TYPES.has(file.type)) {
       setActionError(roomText(roomLocale, isAr ? "صيغة الملف غير مدعومة." : "Unsupported evidence file type.", "Unsupported evidence file type."));
@@ -3793,7 +3803,7 @@ function TradeRoomPageSession({
                           <LoaderCircle className="h-4 w-4 animate-spin" />
                           <span>{roomText(roomLocale, isAr ? "جاري التنفيذ..." : "Processing...", "Processing...")}</span>
                         </span>
-                      ) : <><span aria-hidden="true">{primaryAction.mode === "status" && primaryAction.nextStatus === "completed" ? "✅" : "⚡"}</span>{guidedStep?.actionLabel ?? primaryActionButtonLabel}</>}
+                      ) : <><span aria-hidden="true">{primaryAction.mode === "status" && primaryAction.nextStatus === "completed" ? "✅" : "⚡"}</span>{bankReceiptUpload ? primaryActionButtonLabel : guidedStep?.actionLabel ?? primaryActionButtonLabel}</>}
                     </Button>
                     {primaryActionDisabledReason ? <p id="trade-primary-disabled" className="commission-notice text-sm text-amber-300">{currencyText(primaryActionDisabledReason)}</p> : null}
                     {isSeller && request.status === "pending" && room.sellerCommissionDueCount > 0 ? (
@@ -3810,7 +3820,14 @@ function TradeRoomPageSession({
                   <div className="space-y-2" data-testid="trade-evidence-picker">
                     <Input ref={primaryAction.uploadSide === "buyer" ? buyerEvidenceInputRef : sellerEvidenceInputRef} type="file" tabIndex={-1} accept=".png,.jpg,.jpeg,.webp,.pdf" className="sr-only"
                       aria-label={primaryAction.uploadSide === "buyer" ? (roomText(roomLocale, isAr ? "اختيار إيصال الدفع" : "Choose payment receipt", "Choose payment receipt")) : (roomText(roomLocale, isAr ? "اختيار إثبات إرسال USDT" : "Choose USDT release proof", "Choose USDT release proof"))}
-                      disabled={actionBusy || Boolean(evidenceBusy)} onChange={(event) => (primaryAction.uploadSide === "buyer" ? setBuyerEvidenceFile : setSellerEvidenceFile)(event.target.files?.[0] ?? null)} />
+                      disabled={actionBusy || Boolean(evidenceBusy)} onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (!file) return;
+                        if (primaryAction.uploadSide === "buyer") {
+                          setBuyerEvidenceFile(file);
+                          if (bankReceiptUpload) void handleUploadEvidence("buyer", file);
+                        } else setSellerEvidenceFile(file);
+                      }} />
                     {(primaryAction.uploadSide === "buyer" ? buyerEvidenceFile : sellerEvidenceFile) ? <p className="break-all text-xs text-[#C9A227]">{roomText(roomLocale, isAr ? "الملف المحدد" : "Selected file", "Selected file")}: <bdi dir="ltr">{currencyText((primaryAction.uploadSide === "buyer" ? buyerEvidenceFile : sellerEvidenceFile)?.name)}</bdi></p> : null}
                     {(primaryAction.uploadSide === "buyer" ? buyerEvidenceFile : sellerEvidenceFile) ? <Button type="button" variant="exchange-secondary" size="sm" className="min-h-11 w-full" disabled={actionBusy || Boolean(evidenceBusy)} onClick={() => (primaryAction.uploadSide === "buyer" ? buyerEvidenceInputRef : sellerEvidenceInputRef).current?.click()}>
                       <Upload className="h-4 w-4" aria-hidden="true" />{roomText(roomLocale, isAr ? "تغيير الملف" : "Change File", "Change File")}
@@ -4047,6 +4064,8 @@ function TradeRoomPageSession({
                       const messageBody = message.credentialKind === "cardless_code"
                         ? localizeCardlessWithdrawalMessage(message.message, roomLocale)
                         : message.location ? (isAr ? "تمت مشاركة نقطة اللقاء." : TRADE_LOCATION_MESSAGE) : message.message || (roomText(roomLocale, isAr ? "صورة مرفقة" : "Image attachment", "Image attachment"));
+                      const sharedWallet = isFaceToFaceTrade && message.kind === "user" && !message.deletedAt && !message.credentialKind && !message.location
+                        ? readChatWallet(messageBody, request.network) : null;
                       const localizedSystemMessage = message.kind === "system"
                         ? localizeTradeRoomSystemMessage(messageBody, roomLocale)
                         : null;
@@ -4072,7 +4091,7 @@ function TradeRoomPageSession({
                             <div className="min-w-0 flex-1">
                               <TradeChatMessageLabel message={message} context={room} actorId={actor.id} locale={locale} canViewPrivateIdentity={room.canViewPrivateIdentity === true} />
                               {localizedSystemMessage && !localizedSystemMessage.matched ? <p className="mb-1 text-xs text-[#9CA3AF]">{roomText(roomLocale, isAr ? "نص السجل الأصلي" : "Original recorded message", "Original recorded message")}</p> : null}
-                              <div
+                              {sharedWallet ? <TradeChatWalletCard wallet={sharedWallet} settlement={request.network} isAr={isAr} messageId={message.id} /> : <div
                                 data-trade-message-id={message.id}
                                 lang={localizedSystemMessage?.matched ? roomLocale : undefined}
                                 dir={localizedSystemMessage?.dir ?? "auto"}
@@ -4091,7 +4110,7 @@ function TradeRoomPageSession({
                                         : <span key={`${message.id}-segment-${index}`}>{currencyText(segment.value)}</span>
                                     ))
                                   : currencyText(messageBody)}
-                              </div>
+                              </div>}
                               {message.location && !message.deletedAt ? <TradeLocationCard location={message.location} isAr={isAr} /> : null}
                               {message.imageUrl ? (
                                 <a href={message.imageUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block overflow-hidden rounded-xl border border-white/10">
@@ -4155,16 +4174,32 @@ function TradeRoomPageSession({
                       onSend={location => handleSendMessage(undefined, location)} />
                   ) : null}
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 px-2" disabled={chatBusy || Boolean(chatDraft.trim())} onClick={() => setChatDraft(request.network)}>{roomText(roomLocale, isAr ? "إضافة الشبكة" : "Add network", "Add network")} · {request.network}</Button>
+                    {isFaceToFaceTrade ? <label className="flex items-center gap-2 text-sm">
+                      {roomLocale === "he" ? "רשת הארנק" : isAr ? "شبكة المحفظة" : "Wallet network"}
+                      <select className="exchange-select min-h-11 rounded-lg bg-neutral-900 px-2" value={chatNetwork} disabled={chatBusy}
+                        onChange={event => {
+                          const network = CHAT_WALLET_NETWORKS.find(item => item === event.target.value);
+                          if (!network) return;
+                          setWalletChoice({ room: request.id, network });
+                          if (walletDraftPrefix) setChatDraft(network + chatDraft.slice(walletDraftPrefix.length));
+                          setChatErrorMessage(null);
+                        }}>
+                        {CHAT_WALLET_NETWORKS.map(network => <option key={network}>{network}</option>)}
+                      </select>
+                    </label> : null}
+                    <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 px-2" disabled={chatBusy || Boolean(chatDraft.trim())} onClick={() => setChatDraft(chatNetwork ?? request.network)}>{roomText(roomLocale, isAr ? "إضافة الشبكة" : "Add network", "Add network")} · {chatNetwork}</Button>
                     <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 px-2" disabled={chatBusy || Boolean(chatDraft.trim())} onClick={event => {
-                      setChatDraft(request.network + ": ");
+                      setChatDraft(chatNetwork + ": ");
                       event.currentTarget.form?.querySelector("textarea")?.focus();
-                    }}>{roomText(roomLocale, isAr ? "إضافة عنوان محفظة" : "Add wallet address", "Add wallet address")}</Button>
+                    }}>{isFaceToFaceTrade && <span aria-hidden="true" className="me-1">👛</span>}{roomText(roomLocale, isAr ? "إضافة عنوان محفظة" : "Add wallet address", "Add wallet address")}</Button>
                     <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2" disabled={!chatDraft} onClick={() => void handleCopyChatDraft()}>
                       {roomText(roomLocale, isAr ? "نسخ" : "Copy", "Copy")}
                     </Button>
                   </div>
-                  {chatDraft.startsWith(request.network + ":") ? <p className="text-xs text-gray-300">{roomText(roomLocale, isAr ? "ألصق عنوان المحفظة بعد اسم الشبكة، ثم أرسل الرسالة." : "Paste the wallet address after the network, then send your message.", "Paste the wallet address after the network, then send your message.")}</p> : null}
+                  {isFaceToFaceTrade && chatNetwork !== request.network ? <p className="text-xs text-amber-200">
+                    {roomLocale === "he" ? `רשת העסקה היא ${request.network}. שיתוף כתובת בצ׳אט אינו משנה את רשת ההעברה.` : isAr ? `شبكة الصفقة هي ${request.network}. مشاركة عنوان في الشات لا تغيّر شبكة التحويل.` : `This trade settles on ${request.network}. Sharing an address in chat does not change the transfer network.`}
+                  </p> : null}
+                  {chatDraft.startsWith(chatNetwork + ":") ? <p className="text-xs text-gray-300">{roomText(roomLocale, isAr ? "ألصق عنوان المحفظة بعد اسم الشبكة، ثم أرسل الرسالة." : "Paste the wallet address after the network, then send your message.", "Paste the wallet address after the network, then send your message.")}</p> : null}
 
                   <p id="trade-chat-safety" className="flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-100">
                     <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -4187,18 +4222,21 @@ function TradeRoomPageSession({
                         type="file"
                         tabIndex={-1}
                         accept="image/png,image/jpeg,image/webp"
-                        capture="environment"
+                        disabled={chatBusy}
                         className="sr-only"
                         aria-label={roomText(roomLocale, isAr ? "اختيار صورة للمحادثة" : "Choose chat image", "Choose chat image")}
-                        onChange={(event) => setChatImage(event.target.files?.[0] ?? null)}
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) setChatImage(file);
+                        }}
                       />
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button type="button" size="sm" variant="exchange-secondary" onClick={() => chatImageInputRef.current?.click()}>
+                        <Button type="button" size="sm" variant="exchange-secondary" disabled={chatBusy} onClick={() => chatImageInputRef.current?.click()}>
                           <Paperclip className="h-4 w-4" aria-hidden="true" />
                           {chatImage ? (roomText(roomLocale, isAr ? "تغيير الصورة" : "Change Image", "Change Image")) : (roomText(roomLocale, isAr ? "إرفاق صورة" : "Attach Image", "Attach Image"))}
                         </Button>
                         {chatImage ? (
-                          <Button type="button" size="sm" variant="ghost" onClick={() => {
+                          <Button type="button" size="sm" variant="ghost" disabled={chatBusy} onClick={() => {
                             setChatImage(null);
                             if (chatImageInputRef.current) chatImageInputRef.current.value = "";
                           }}>

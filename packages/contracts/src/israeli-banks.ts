@@ -1,3 +1,9 @@
+export const MAX_SELLER_BANK_ACCOUNTS = 3;
+
+export function getListingBankSelectionLimit(paymentMethods: readonly string[]) {
+  return paymentMethods.includes("Bank Transfer") ? 3 : 2;
+}
+
 export type IsraeliBankOption = {
   name: string;
   nameAr: string;

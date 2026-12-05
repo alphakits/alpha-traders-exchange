@@ -170,6 +170,62 @@ describe("Trade Room participant communication", () => {
     expect(JSON.stringify(snapshot().notifications)).not.toContain("32.123456");
     expect(JSON.stringify(snapshot().notifications)).not.toContain("35.654321");
   });
+  it.each([BUYER_ID, SELLER_ID])("delivers a labelled alternate wallet from %s without changing settlement", async actorUserId => {
+    const trade = snapshot().purchaseRequests[0]!;
+    Object.assign(trade, { paymentMethod: "Face-to-Face", network: "TRC20" });
+    const message = "BEP20: 0x1234567890abcdef1234567890abcdef12345678";
+    await postTradeRoomMessage({ purchaseRequestId: trade.id, actorUserId, message });
+    const buyerReceives = actorUserId === SELLER_ID;
+    const room = await getTradeRoomData({ purchaseRequestId: trade.id, actorUserId: buyerReceives ? BUYER_ID : SELLER_ID,
+      actorRole: buyerReceives ? "buyer" : "approved_seller", markMessagesRead: false });
+    expect(room.messages.map(item => item.message)).toContain(message);
+    expect(snapshot().purchaseRequests[0]?.network).toBe("TRC20");
+    for (const invalid of ["BEP20: 050-123-4567", message + " https://wa.me/1234567"]) {
+      await expect(postTradeRoomMessage({ purchaseRequestId: trade.id, actorUserId, message: invalid })).rejects.toThrow();
+    }
+  });
+
+  it.each([BUYER_ID, SELLER_ID])("shows a replacement wallet from %s after the original across reloads and retries", async actorUserId => {
+    const trade = snapshot().purchaseRequests[0]!;
+    Object.assign(trade, { paymentMethod: "Face-to-Face", network: "TRC20" });
+    const first = "BEP20: 0x1234567890abcdef1234567890abcdef12345678";
+    const replacement = "BEP20: 0xaaaa567890abcdef1234567890abcdef12345678";
+    const input = { purchaseRequestId: trade.id, actorUserId };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await postTradeRoomMessage({ ...input, message: first });
+      const correction = { ...input, message: replacement, clientMessageId: "00000000000000000000000000000001" };
+      expect((await postTradeRoomMessage(correction)).created).toBe(true);
+      const notificationCount = snapshot().notifications.length;
+      expect((await postTradeRoomMessage(correction)).created).toBe(false);
+      expect(snapshot().notifications).toHaveLength(notificationCount);
+      invalidateAlphaExchangeStoreCache();
+      const buyerReceives = actorUserId === SELLER_ID;
+      const room = await getTradeRoomData({ purchaseRequestId: trade.id, actorUserId: buyerReceives ? BUYER_ID : SELLER_ID,
+        actorRole: buyerReceives ? "buyer" : "approved_seller", markMessagesRead: false });
+      expect(room.messages.map(item => item.message)).toEqual([first, replacement]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves the order of historical corrections written with an identical timestamp", async () => {
+    const trade = snapshot().purchaseRequests[0]!;
+    trade.paymentMethod = "Face-to-Face";
+    const original = "BEP20: 0x1234567890abcdef1234567890abcdef12345678";
+    const correction = "BEP20: 0xaaaa567890abcdef1234567890abcdef12345678";
+    for (const message of [original, correction]) {
+      await postTradeRoomMessage({ purchaseRequestId: trade.id, actorUserId: BUYER_ID, message });
+    }
+    const saved = snapshot().purchaseRequests[0]!.messages!;
+    saved[1].createdAt = saved[0].createdAt;
+    invalidateAlphaExchangeStoreCache();
+    for (const markMessagesRead of [false, true]) {
+      const room = await getTradeRoomData({ purchaseRequestId: trade.id, actorUserId: SELLER_ID, actorRole: "approved_seller", markMessagesRead });
+      expect(room.messages.map(item => item.message)).toEqual([original, correction]);
+    }
+  });
+
   it.each(["Bank Transfer", "Cardless ATM Withdrawal"])("rejects direct API location sharing on %s", async paymentMethod => {
     snapshot().purchaseRequests[0]!.paymentMethod = paymentMethod;
     for (const actorUserId of [BUYER_ID, SELLER_ID, "owner-1"]) {

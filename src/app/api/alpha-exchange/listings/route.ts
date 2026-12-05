@@ -2,7 +2,7 @@ import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { canPublishListings, createMarketplaceListing, getMarketplaceListings } from "@/lib/alpha-exchange-store";
 import { requireApiUser, requireMarketplaceVerificationForTrading, requirePhoneVerificationForTrading } from "@/lib/api-auth";
-import { MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { fetchUsdIlsMarketRate, getListingPriceValidationError } from "@/lib/listing-price-validation";
 import { MAX_LISTING_PAYMENT_METHODS, requiresIsraeliBankSelection, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
@@ -118,11 +118,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Select no more than ${MAX_LISTING_PAYMENT_METHODS} payment methods per listing.` }, { status: 400 });
     }
     if (bankTransferProvider !== "wise" && requiresIsraeliBankSelection(paymentMethods)) {
+      const bankLimit = getListingBankSelectionLimit(paymentMethods);
       if (!bankSelection.length) {
-        return NextResponse.json({ error: "Please choose one or two supported banks before publishing the listing." }, { status: 400 });
+        return NextResponse.json({ error: "Please choose at least one supported bank before publishing the listing." }, { status: 400 });
       }
-      if (bankSelection.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
-        return NextResponse.json({ error: `Select no more than ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} supported banks per listing.` }, { status: 400 });
+      if (bankSelection.length > bankLimit) {
+        return NextResponse.json({ error: `Select no more than ${bankLimit} supported banks per listing.` }, { status: 400 });
       }
     }
     if (!acceptedCommissionPolicy) {

@@ -510,7 +510,7 @@ describe("partial listing preservation", () => {
     });
   });
 
-  it("persists all three seller payment methods and up to two supported banks on a listing", async () => {
+  it("persists all three seller payment methods and three supported banks on a listing", async () => {
     const listing = await createMarketplaceListing({
       sellerId: SELLER_ID,
       sellerDisplayName: "Seller One",
@@ -519,7 +519,7 @@ describe("partial listing preservation", () => {
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"],
-      bankName: "Bank Hapoalim, Bank Leumi",
+      bankName: "Bank Hapoalim, Bank Leumi, Discount",
       minimumTrade: "50",
       maximumTrade: "1000",
       responseTime: "5 min",
@@ -528,7 +528,7 @@ describe("partial listing preservation", () => {
     });
 
     expect(listing.paymentMethods).toEqual(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"]);
-    expect(listing.bankName).toBe("Bank Hapoalim, Bank Leumi");
+    expect(listing.bankName).toBe("Bank Hapoalim, Bank Leumi, Discount");
   });
 
   it("persists a full seller edit for buyers while adding Cardless ATM without a payout account", async () => {

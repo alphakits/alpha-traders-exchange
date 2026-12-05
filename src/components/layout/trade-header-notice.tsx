@@ -2,7 +2,9 @@
 
 import { currencyText } from "@/components/ui/currency-text";
 import { useCallback, useSyncExternalStore } from "react";
-import { Link, usePathname } from "@/i18n/navigation";
+import { tradeRoomLocationDocument } from "@/lib/trade-location-policy";
+import { TradeRoomEntryLink } from "./trade-room-entry-link";
+import { usePathname } from "@/i18n/navigation";
 import type { AppLocale } from "@/i18n/routing";
 import { getLocalizedTradeReminderDisplay } from "@/lib/trade-reminder-localization";
 import { getTradeHeaderReminderKind, isTradeHeaderActivityResolved, readTradeHeaderActivity, subscribeTradeHeaderActivity, type TradeHeaderActivity } from "@/lib/trade-header-activity";
@@ -40,9 +42,9 @@ export function TradeHeaderNotice({ locale, actorId, initialTrade, counterpartyN
         🟢 {locale === "ar" ? "صفقة نشطة" : "Active Trade"} — {locale === "ar" ? "تابع الصفقة مع" : "Continue trade with"}{" "}
         <span className="font-semibold text-white">{counterpart}</span>
       </>}</p>
-      <Link href={destination} locale={locale} className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-current/40 bg-white/10 px-4 py-2 text-center text-xs font-semibold transition hover:bg-white/15 sm:min-h-0 sm:py-1">
+      <TradeRoomEntryLink documentHref={tradeRoomLocationDocument(locale, trade)} href={destination} locale={locale} className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-current/40 bg-white/10 px-4 py-2 text-center text-xs font-semibold transition hover:bg-white/15 sm:min-h-0 sm:py-1">
         {reminder?.actionLabel ?? (locale === "ar" ? "استئناف الصفقة" : "Resume Trade")}
-      </Link>
+      </TradeRoomEntryLink>
     </div>
   </div>;
 }

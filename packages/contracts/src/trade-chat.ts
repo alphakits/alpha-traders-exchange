@@ -10,6 +10,16 @@ export function isTradeChatOpen(trade: { status: MobileTradeStatus; closedAt?: s
     "usdt_sent", "completed", "review_open", "locked"].includes(trade.status);
 }
 
+export const CHAT_WALLET_NETWORKS = ["TRC20", "BEP20", "ERC20", "SOL"] as const;
+
+export function chatWalletNetwork(message: string, settlement: MobileSupportedNetwork, allowChoice: boolean) {
+  if (allowChoice) {
+    const prefix = message.trim().split(":", 1)[0]?.toUpperCase();
+    return CHAT_WALLET_NETWORKS.find(network => network === prefix) ?? settlement;
+  }
+  return settlement;
+}
+
 /** Only a whole, network-validated address may bypass the ATM's generic digit filter. */
 export function isTradeWalletMessage(message: string, network: MobileSupportedNetwork) {
   const text = message.trim();

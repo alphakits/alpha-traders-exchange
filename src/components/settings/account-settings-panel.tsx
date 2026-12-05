@@ -15,7 +15,7 @@ import { PhoneVerificationChannelPicker } from "@/components/auth/phone-verifica
 import type { PhoneVerificationChannel, PhoneVerificationChannels } from "@/lib/phone-verification-channel";
 import { normalizePhoneVerificationCodeInput } from "@/lib/phone-verification-code";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
-import { getInterfaceAccess } from "@alpha-traders/contracts";
+import { getInterfaceAccess, MAX_SELLER_BANK_ACCOUNTS } from "@alpha-traders/contracts";
 import { ClientRequestTimeoutError, fetchClientJson, runClientRequest } from "@/lib/client-request-deadline";
 
 type Tab = "profile" | "security" | "notifications" | "privacy" | "account";
@@ -381,7 +381,7 @@ function AccountSettingsContent({
     discordActionRef.current = null;
   }, []);
 
-  const hasMaxBankAccounts = bankAccounts.length >= 2;
+  const hasMaxBankAccounts = bankAccounts.length >= MAX_SELLER_BANK_ACCOUNTS;
   const bankOptions = getIsraeliBankOptions();
   const selectedBankIsKnown = bankOptions.some((option) => option.name === bankForm.bankName);
 
@@ -491,7 +491,7 @@ function AccountSettingsContent({
       return;
     }
     if (!editingBankAccountId && hasMaxBankAccounts) {
-      setBankAccountsMessage(isAr ? "يمكنك حفظ حسابين بنكيين كحد أقصى." : "You can save up to 2 bank accounts.");
+      setBankAccountsMessage(isAr ? `يمكنك حفظ حتى ${MAX_SELLER_BANK_ACCOUNTS} حسابات بنكية.` : `You can save up to ${MAX_SELLER_BANK_ACCOUNTS} bank accounts.`);
       return;
     }
     const payload = {
@@ -1063,8 +1063,8 @@ function AccountSettingsContent({
                       <p className="text-xs uppercase tracking-[0.14em] text-[#C9A227]">{isAr ? "الحسابات البنكية" : "Bank Accounts"}</p>
                       <p className="mt-1 text-sm text-[#D1D5DB]">
                         {isAr
-                          ? "يمكنك حفظ حتى حسابين بنكيين لاستخدامهما في عروض التحويل البنكي."
-                          : "Save up to two bank accounts for Bank Transfer listings."}
+                          ? `يمكنك حفظ حتى ${MAX_SELLER_BANK_ACCOUNTS} حسابات بنكية لاستخدامها في عروض التحويل البنكي.`
+                          : `Save up to ${MAX_SELLER_BANK_ACCOUNTS} bank accounts for Bank Transfer listings.`}
                       </p>
                     </div>
                     {bankStatus === "loading" ? <span className="text-xs text-[#9CA3AF]">{isAr ? "جارٍ التحميل..." : "Loading..."}</span> : null}
@@ -1170,7 +1170,7 @@ function AccountSettingsContent({
                     ) : null}
                   </div>
                   {hasMaxBankAccounts && !editingBankAccountId ? (
-                    <p className="text-xs text-amber-300">{isAr ? "وصلت إلى الحد الأقصى (حسابان بنكيان). احذف حسابًا قبل إضافة آخر." : "You reached the maximum (2 bank accounts). Delete one before adding another."}</p>
+                    <p className="text-xs text-amber-300">{isAr ? `حفظت ${MAX_SELLER_BANK_ACCOUNTS} حسابات بنكية. احذف حسابًا قبل إضافة آخر.` : `All ${MAX_SELLER_BANK_ACCOUNTS} bank accounts are saved. Remove one to add another.`}</p>
                   ) : null}
                   {bankAccountsMessage ? <ActionFeedback revealKey={bankAccountsMessageFeedbackKey} as="p" role={bankStatus === "unavailable" ? "alert" : "status"} className="text-xs text-[#FDE68A]">{bankAccountsMessage}</ActionFeedback> : null}
                   {bankStatus === "unavailable" ? <Button type="button" variant="secondary" onClick={() => setBankReadRevision(value => value + 1)}>{isAr ? "إعادة تحميل الحسابات البنكية" : "Reload bank accounts"}</Button> : null}

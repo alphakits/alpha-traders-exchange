@@ -41,7 +41,7 @@ async function submitSyntheticBankReceipt(page: Page) {
   await page.getByLabel("Choose payment receipt", { exact: true }).setInputFiles({
     name: "synthetic-live-receipt.png", mimeType: "image/png", buffer: png,
   });
-  await clickConfirmedTradeAction(page, primary);
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
   await expect.poll(() => currentStatus(page)).toBe("payment_sent");
 }
 

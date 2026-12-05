@@ -21,7 +21,7 @@ import { GroupedDecimalInput } from "@/components/ui/grouped-decimal-input";
 import { Textarea } from "@/components/ui/textarea";
 import { DiscordShareAction, type DiscordListingSharingStatus } from "@/components/sections/usdt-exchange/discord-share-action";
 import { sellerListingWorkspaceAnchor } from "@/lib/action-destinations";
-import { getIsraeliBankDisplayName, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { getIsraeliBankDisplayName, getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { MARKETPLACE_PAYMENT_METHODS, MAX_LISTING_PAYMENT_METHODS, type MarketplacePaymentMethod } from "@/lib/marketplace-payment-methods";
 import { LISTING_CHANGE_REASONS } from "@/lib/listing-change-reasons";
 import { ensurePayoutBankIsSupported, syncListingBankSelection } from "@/lib/seller-listing-bank-selection";
@@ -184,6 +184,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
     toggleSelection,
   } = props;
 
+  const bankSelectionLimit = getListingBankSelectionLimit(listingEditSelectedMethods);
   return (() => {
           const sellerListingsWorkspace = (
           <Card
@@ -493,8 +494,8 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                         <div className="md:col-span-4 rounded-2xl border border-white/10 bg-black/20 p-3">
                           <p className="text-xs uppercase tracking-[0.12em] text-[#9CA3AF]">{listingEditRequiresBankAccount ? (isAr ? "البنوك المدعومة" : "Supported banks") : (isAr ? "بنوك السحب بلا بطاقة" : "Cardless withdrawal banks")} *</p>
                           <p className="mt-1 text-xs text-[#D1D5DB]">{listingEditRequiresBankAccount
-                            ? (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك للتحويل البنكي أو السحب بلا بطاقة.` : `Select up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks for bank transfer or cardless ATM listings.`)
-                            : (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
+                            ? (isAr ? `اختر حتى ${bankSelectionLimit} بنوك تقبل التحويل منها.` : `Choose up to ${bankSelectionLimit} banks you accept transfers from.`)
+                            : (isAr ? `اختر حتى ${bankSelectionLimit} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${bankSelectionLimit} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
                           <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
                             {ISRAELI_BANKS.map((bank) => {
                               const selected = listingEditSelectedBanks.includes(bank.name);
@@ -502,11 +503,13 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                                 <button
                                   key={`${listing.id}-${bank.id}`}
                                   type="button"
+                                  aria-pressed={selected}
+                                  disabled={!selected && listingEditSelectedBanks.length >= bankSelectionLimit}
                                   onClick={() => setListingEditForm((prev) => {
-                                    const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS);
+                                    const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, bankSelectionLimit);
                                     return { ...prev, bankName: serializeIsraeliBankSelection(nextBanks) };
                                   })}
-                                  className={`rounded-xl p-2 text-start ${
+                                  className={`rounded-xl border p-2 text-start disabled:opacity-50 transition-all duration-200 ${
                                     selected
                                       ? "exchange-action-primary"
                                       : "exchange-action-secondary"
@@ -541,7 +544,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           ) : (
                             <>
                               <select
-                                className="mt-2 flex h-11 w-full rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-sm text-white"
+                                className="exchange-select mt-2 flex h-11 w-full rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-sm text-white"
                                 value={listingEditForm.bankAccountId}
                                 onChange={(event) => setListingEditForm((prev) => {
                                   const bankAccountId = event.target.value;
@@ -549,7 +552,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                                   const nextBanks = ensurePayoutBankIsSupported(
                                     parseIsraeliBankSelection(prev.bankName),
                                     selectedAccount?.bankName,
-                                    MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+                                    bankSelectionLimit,
                                   );
                                   return {
                                     ...prev,
@@ -612,7 +615,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                               <p>{currencyText(isAr ? "سعر السوق الحالي" : "Current market")}: {currencyText(marketPricePerUsdt > 0 ? `₪${marketPricePerUsdt.toFixed(5)}` : "—")} {currencyText(isAr ? "لكل 1 USDT" : "per 1 USDT")}</p>
                               <p>{isAr ? "الحد الأقصى المسموح" : "Maximum allowed"}: {moneyText(marketReferenceAvailable ? formatIls(maxAllowedListingPrice) : "—")}</p>
                               {listingEditTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب أن يكون الحد الأقصى للصفقة أكبر من الحد الأدنى وألا يتجاوز كمية USDT المتاحة." : "Maximum trade must be greater than minimum trade and less than or equal to available USDT.")}</p> : null}
-                              {listingEditRequiresBank && !listingEditSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً واحداً أو بنكين مدعومين قبل الحفظ." : "Select one or two supported banks before saving."}</p> : null}
+                              {listingEditRequiresBank && !listingEditSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الحفظ." : "Select at least one supported bank before saving."}</p> : null}
                               {listingEditRequiresBankAccount && !listingEditForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الحفظ." : "Select one payout bank account before saving."}</p> : null}
                               {listingEditBankAccountMismatch ? <p className="text-amber-200">{isAr ? "يجب أن تشمل البنوك المدعومة بنك استلام الدفعات المحدد." : "Supported banks must include the selected payout bank."}</p> : null}
                               {listingEditAmount > 0 ? <p>{currencyText(`${listingEditAmount.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`)} ≈ {moneyText(formatIls(listingEditAmount * marketPricePerUsdt))}</p> : null}

@@ -19,7 +19,7 @@ import { materializeCommissionShortfalls } from "./commission-shortfall-ledger";
 import type { BankTransferProvider, WiseUsdAccount, WiseUsdAccountSnapshot } from "@/types/wise";
 import { parseWiseUsdAccountDetails, maskWiseUsdAccount, createWiseUsdAccountSnapshot, getWiseUsdAccountFingerprint } from "@/lib/wise-bank-transfer";
 import { assertWisePaymentsRuntime, assertWiseListingShape, getReviewedWiseAccount, wiseAccountHasActiveUsage, assertWiseTradeSnapshotCurrent } from "@/lib/wise-store-policy";
-import { calculateTradeTermsQuote, tradeTermsQuoteValidationIssue, CARDLESS_COUNTER_CALCULATION_POLICY, FIXED_USDT_COUNTER_CALCULATION_POLICY, CARDLESS_SELECTED_CASH_COUNTER_CALCULATION_POLICY, isSellerCounterPrice, submittedCounterPrices, isNegotiatingQuantityFixed, isTradeChatOpen, isTradeWalletMessage, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
+import { calculateTradeTermsQuote, tradeTermsQuoteValidationIssue, CARDLESS_COUNTER_CALCULATION_POLICY, FIXED_USDT_COUNTER_CALCULATION_POLICY, CARDLESS_SELECTED_CASH_COUNTER_CALCULATION_POLICY, isSellerCounterPrice, submittedCounterPrices, isNegotiatingQuantityFixed, isTradeChatOpen, chatWalletNetwork, isTradeWalletMessage, tradeWalletShareError, TRADE_CHAT_MESSAGE_MAX_LENGTH, OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 import { requireManualCommissionOperationId } from "@/lib/manual-commission-operation";
 import { priceAlertSchema, priceAlertMatchesListing, readMarketplacePriceAlert, type MarketplacePriceAlert } from "@/lib/marketplace-price-alert";
 import { accountSessionId, presentAccountSession } from "@/lib/account-session-presentation";
@@ -147,7 +147,8 @@ import { tradeProposalNotice } from "@/lib/trade-proposal-notice";
 import { tradeActionReminderEmailKey, tradeActionReminderPlan } from "@/lib/trade-action-reminder-plan";
 import {
   getIsraeliBankOptions,
-  MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+  MAX_SELLER_BANK_ACCOUNTS,
+  getListingBankSelectionLimit,
   parseIsraeliBankSelection,
   serializeIsraeliBankSelection,
 } from "@/lib/israeli-banks";
@@ -382,7 +383,6 @@ const DB_CACHE_TTL_MS = 15_000;
 const EMAIL_VERIFICATION_TOKEN_BYTES = 32;
 const EMAIL_VERIFICATION_EXPIRY_HOURS = 24;
 const SYSTEM_ACTOR_USER_ID = "system:marketplace";
-const MAX_SELLER_BANK_ACCOUNTS = 2;
 export const TRADE_ROOM_POKE_COOLDOWN_MS = 5 * 60_000;
 let dbCache: { value: AlphaExchangeDb; updatedAt: number } | null = null;
 let dbReadInFlight: Promise<AlphaExchangeDb> | null = null;
@@ -3229,7 +3229,7 @@ function normalizeDb(db: AlphaExchangeDb): AlphaExchangeDb {
                 } satisfies SellerBankAccount;
               })
               .filter((entry) => Boolean(entry.bankName) && Boolean(entry.accountNumber) && Boolean(entry.branchNumber))
-              .slice(0, 2)
+              .slice(0, MAX_SELLER_BANK_ACCOUNTS)
           : [],
       };
     }),
@@ -6170,7 +6170,7 @@ function enrichRequestWithEvidence(db: AlphaExchangeDb, request: PurchaseRequest
     buyerEvidence: db.tradeEvidenceFiles.find(item => item.purchaseRequestId === request.id && item.side === "buyer"),
     sellerEvidence: db.tradeEvidenceFiles.find(item => item.purchaseRequestId === request.id && item.side === "seller"),
     timeline: (request.timeline ?? []).map(entry => ({ ...entry, message: visibleText(entry.message) })),
-    messages: (request.messages ?? []).map(message => ({ ...message, message: message.credentialKind || isTradeWalletMessage(message.message, request.network) || (message.senderRole === "owner" && isPublicOwnerIdentity(db.users.find(user => user.id === message.senderUserId))) ? message.message : authoredText(message.message) })),
+    messages: (request.messages ?? []).map(message => ({ ...message, message: message.credentialKind || isTradeWalletMessage(message.message, chatWalletNetwork(message.message, request.network, isFaceToFacePaymentMethod(request.paymentMethod))) || (message.senderRole === "owner" && isPublicOwnerIdentity(db.users.find(user => user.id === message.senderUserId))) ? message.message : authoredText(message.message) })),
     closeReason: visibleText(request.closeReason),
     closeExplanation: authoredText(request.closeExplanation),
     buyerReview: request.buyerReview ? { ...request.buyerReview, comment: authoredText(request.buyerReview.comment), hiddenReason: authoredText(request.buyerReview.hiddenReason) } : undefined,
@@ -9878,11 +9878,12 @@ export async function createMarketplaceListing(input: {
   const selectedSellerBankAccount = wiseAccount ? null : resolveSellerListingBankAccount(db, input.sellerId, input.bankAccountId, listingPaymentMethods);
   const listingBanks = parseIsraeliBankSelection(input.bankName);
   if (!wiseAccount && requiresIsraeliBankSelection(listingPaymentMethods)) {
+    const bankLimit = getListingBankSelectionLimit(listingPaymentMethods);
     if (!listingBanks.length) {
-      throw new Error("Please choose one or two supported banks before publishing the listing.");
+      throw new Error("Please choose at least one supported bank before publishing the listing.");
     }
-    if (listingBanks.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
-      throw new Error(`Select no more than ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} supported banks per listing.`);
+    if (listingBanks.length > bankLimit) {
+      throw new Error(`Select no more than ${bankLimit} supported banks per listing.`);
     }
     if (selectedSellerBankAccount && !listingBanks.includes(selectedSellerBankAccount.bankName)) {
       throw new Error("Supported banks must include the selected seller bank account.");
@@ -10221,11 +10222,12 @@ export async function updateMarketplaceListingForSeller(input: {
       ? parseIsraeliBankSelection(input.bankName)
       : parseIsraeliBankSelection(current.bankName);
     if (nextRequiresBankSelection) {
+      const bankLimit = getListingBankSelectionLimit(nextPaymentMethods);
       if (!nextBankSelection.length) {
-        throw new Error("Please choose one or two supported banks before saving the listing.");
+        throw new Error("Please choose at least one supported bank before saving the listing.");
       }
-      if (nextBankSelection.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
-        throw new Error(`Select no more than ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} supported banks per listing.`);
+      if (nextBankSelection.length > bankLimit) {
+        throw new Error(`Select no more than ${bankLimit} supported banks per listing.`);
       }
       if (selectedSellerBankAccount && !nextBankSelection.includes(selectedSellerBankAccount.bankName)) {
         throw new Error("Supported banks must include the selected seller bank account.");
@@ -12043,7 +12045,7 @@ export function sanitizePurchaseRequestForActor(request: PurchaseRequest, actorU
     buyerWiseAccountSnapshot: undefined,
     buyerName: canViewPrivateContent || request.buyerIsOwner ? request.buyerName : publicAccountName({ id: request.buyerId }),
     timeline: (request.timeline ?? []).map((entry) => sanitizeTradeTimelineForCounterparty(entry, canViewPrivateContent)),
-    messages: (request.messages ?? []).map((message) => sanitizeTradeRoomMessageForCounterparty(message, canViewPrivateContent, canViewConfidentialCredential, request.network)),
+    messages: (request.messages ?? []).map((message) => sanitizeTradeRoomMessageForCounterparty(message, canViewPrivateContent, canViewConfidentialCredential, chatWalletNetwork(message.message, request.network, isFaceToFacePaymentMethod(request.paymentMethod)))),
     buyerEvidence: canViewPrivateContent ? request.buyerEvidence : sanitizeTradeEvidenceForCounterparty(request.buyerEvidence),
     sellerEvidence: canViewPrivateContent ? request.sellerEvidence : sanitizeTradeEvidenceForCounterparty(request.sellerEvidence),
     closeReason: canViewPrivateContent ? request.closeReason : redactExchangeUserContent(request.closeReason),
@@ -12452,6 +12454,11 @@ export interface TradeRoomData {
   };
 }
 
+function chronologicalTradeMessages(newestFirst: TradeChatMessage[]) {
+  // Historical records may share a millisecond. Restore insertion order before a stable timestamp sort.
+  return [...newestFirst].reverse().sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+}
+
 export async function getTradeRoomData(input: {
   purchaseRequestId: string;
   actorUserId: string;
@@ -12513,7 +12520,7 @@ export async function getTradeRoomData(input: {
   const allMessages = request.messages?.length
     ? request.messages
     : (db.tradeMessages ?? []).filter((message) => message.purchaseRequestId === request.id);
-  let messages = [...allMessages].sort((left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
+  let messages = chronologicalTradeMessages(allMessages);
 
   const actorIsTradeParticipant = request.buyerId === input.actorUserId || request.sellerId === input.actorUserId;
   if (!input.ownerHistory && input.markMessagesRead !== false && actorIsTradeParticipant) {
@@ -12562,8 +12569,7 @@ export async function getTradeRoomData(input: {
         rebaseOnLatest: applyReadReceiptsToCanonicalSnapshot,
       });
       request = db.purchaseRequests.find((candidate) => candidate.id === request.id) ?? request;
-      messages = [...(request.messages ?? [])]
-        .sort((left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
+      messages = chronologicalTradeMessages(request.messages ?? []);
       if (committedMessageIds.length) {
         publishCommittedMutationEvent({
           type: "trade.message_updated",
@@ -12623,10 +12629,10 @@ export async function getTradeRoomData(input: {
     ...(identityActors ? { ownerIdentityLabels: Object.fromEntries(db.users.filter(user => identityActors.has(user.id))
       .map(user => [user.id, accountNameForViewer(user, viewer)])) } : {}),
     messages: messages.map((message) => sanitizeTradeRoomMessageForCounterparty(
-      { ...message, message: message.credentialKind || isTradeWalletMessage(message.message, request.network) || (message.senderRole === "owner" && isPublicOwnerIdentity(db.users.find(user => user.id === message.senderUserId))) ? message.message : visibleMessageText(message.message) },
+      { ...message, message: message.credentialKind || isTradeWalletMessage(message.message, chatWalletNetwork(message.message, request.network, isFaceToFacePaymentMethod(request.paymentMethod))) || (message.senderRole === "owner" && isPublicOwnerIdentity(db.users.find(user => user.id === message.senderUserId))) ? message.message : visibleMessageText(message.message) },
       canViewPrivateContent,
       request.status === "payment_sent" && (request.buyerId === input.actorUserId || request.sellerId === input.actorUserId),
-      request.network,
+      chatWalletNetwork(message.message, request.network, isFaceToFacePaymentMethod(request.paymentMethod)),
     )),
     poke: getTradeRoomPokeAvailability(request, input.actorUserId),
     deadlineAt,
@@ -13077,9 +13083,10 @@ export async function postTradeRoomMessage(input: {
     }
     const owner = isPublicOwnerIdentity(snapshot.users.find(user => user.id === input.actorUserId));
     if (message.length > (owner ? OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH : TRADE_CHAT_MESSAGE_MAX_LENGTH)) throw new Error("Message is too long.");
-    const walletError = tradeWalletShareError(message, trade.network);
+    const walletNetwork = chatWalletNetwork(message, trade.network, isFaceToFacePaymentMethod(trade.paymentMethod));
+    const walletError = tradeWalletShareError(message, walletNetwork);
     if (walletError && !owner) throw new Error(walletError);
-    if (!owner) assertNoExchangeDirectContact(isTradeWalletMessage(message, trade.network) ? undefined : message, input.imageUrl);
+    if (!owner) assertNoExchangeDirectContact(isTradeWalletMessage(message, walletNetwork) ? undefined : message, input.imageUrl);
     return owner;
   };
   validateMessagePolicy(db, request);
@@ -13100,7 +13107,6 @@ export async function postTradeRoomMessage(input: {
   const validationMs = Date.now() - validationStartedAt;
 
   const businessStartedAt = Date.now();
-  const createdAt = nowIso();
   type CommittedTradeRoomMessage = {
     message: TradeChatMessage;
     recipientUserId: string;
@@ -13168,6 +13174,8 @@ export async function postTradeRoomMessage(input: {
       });
     }
 
+    // Give each committed message a distinct sort position, including rebased concurrent sends.
+    const createdAt = nowIsoAfter(canonicalRequest.messages?.[0]?.createdAt);
     const nextMessage: TradeChatMessage = {
       id: messageId,
       clientMessageId,

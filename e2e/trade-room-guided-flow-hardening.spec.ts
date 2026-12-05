@@ -1234,21 +1234,9 @@ for (const locale of ["en", "ar"] as const) {
         await page.goto(`/${locale}/trade-room/${requestId}?action=${action}#evidence`);
         const currentAction = page.locator("#action-required");
         const label = actor === "buyer"
-          ? locale === "ar" ? "رفع إيصال الدفع" : "Upload Payment Receipt"
+          ? locale === "ar" ? "رفع إيصال الدفع وتأكيد الإرسال" : "Upload Payment Receipt & Mark Payment Sent"
           : locale === "ar" ? "تأكيد إرسال USDT" : "Mark USDT Sent";
         const primaryAction = currentAction.getByTestId("trade-primary-action").getByRole("button", { name: label, exact: true });
-        if (actor === "buyer") {
-          const chooseReceipt = currentAction.getByTestId("trade-primary-action").getByRole("button", {
-            name: locale === "ar" ? "اختيار إيصال الدفع" : "Choose Payment Receipt", exact: true,
-          });
-          await expect(chooseReceipt).toBeEnabled();
-          const [chooser] = await Promise.all([page.waitForEvent("filechooser"), chooseReceipt.click()]);
-          await chooser.setFiles({
-            name: "receipt.png",
-            mimeType: "image/png",
-            buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC", "base64"),
-          });
-        }
         await expect(primaryAction).toBeEnabled();
         // Exercise the actual history event after the room has mounted. Older
         // notification links still use #evidence for the current participant action.
@@ -1624,7 +1612,7 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
         await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Show payment details", exact: true }));
         await expect(buyerPage.getByText("9000000000", { exact: true })).toBeVisible();
         await buyerPage.getByLabel("Choose payment receipt", { exact: true }).setInputFiles({ name: "receipt.png", mimeType: "image/png", buffer: png });
-        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Upload Payment Receipt", exact: true }));
+        await buyerPage.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
       } else if (paymentMethod === "Cardless ATM Withdrawal") {
         await expect(buyerPage.getByText(/Your saved withdrawal details are still private/)).toBeVisible();
         await expect(buyerPage.locator("#cardless-withdrawal-code")).toHaveCount(0);

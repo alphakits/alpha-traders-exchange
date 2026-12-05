@@ -77,3 +77,33 @@ describe("native seller quantity limits", () => {
     expect(maximum.value).toBe("5,000");
   });
 });
+
+describe("native seller bank selection", () => {
+  it.each([true, false])("retains three supported banks for a transfer listing (editing: %s)", editing => {
+    fixture.editing = editing;
+    render(<NewSellerListingScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "Bank Transfer" }));
+    expect(screen.getByText("Supported banks (up to 3) *")).toBeTruthy();
+    for (const bank of ["Bank Leumi", "Bank Hapoalim", "Discount", "Yahav"]) {
+      fireEvent.click(screen.getByRole("button", { name: bank }));
+    }
+    for (const bank of ["Bank Leumi", "Bank Hapoalim", "Discount"]) {
+      expect(screen.getByRole("button", { name: "✓ " + bank })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "✓ Discount" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yahav" }));
+    expect(screen.getByRole("button", { name: "✓ Yahav" })).toBeTruthy();
+  });
+
+  it("preserves the two-bank limit on an ATM-only listing", () => {
+    fixture.editing = false;
+    render(<NewSellerListingScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "Cardless ATM Withdrawal" }));
+    expect(screen.getByText("Supported banks (up to 2) *")).toBeTruthy();
+    for (const bank of ["Bank Leumi", "Bank Hapoalim", "Discount"]) {
+      fireEvent.click(screen.getByRole("button", { name: bank }));
+    }
+    expect(screen.getByRole("button", { name: "✓ Bank Leumi" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discount" })).toBeTruthy();
+  });
+});

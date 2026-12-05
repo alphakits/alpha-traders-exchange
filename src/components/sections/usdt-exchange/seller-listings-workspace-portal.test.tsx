@@ -4,6 +4,8 @@ import { SellerListingsWorkspacePortal, type SellerListingsWorkspacePortalProps 
 import type { MarketplaceListing } from "@/types/alpha-exchange";
 import { sellerListingEditChanges } from "@/lib/seller-listing-client";
 import type { ListingEditForm } from "./seller-listings-workspace-portal";
+import { ISRAELI_BANKS, toggleSelection } from "./usdt-exchange-page";
+import { parseIsraeliBankSelection } from "@/lib/israeli-banks";
 import { useState } from "react";
 
 vi.mock("./discord-share-action", () => ({ DiscordShareAction: () => null }));
@@ -22,6 +24,7 @@ function createProps(isMobileViewport: boolean): SellerListingsWorkspacePortalPr
   document.body.append(target);
   return {
     isAr: false, locale: "en", isMobileViewport, isWorkspaceWidgetsLoading: false,
+    listingEditSelectedMethods: [], listingEditSelectedBanks: [],
     editingListingId: null, listingActionKey: null, sellerDashboardListingsTarget: target,
     myListings: [listing], sortedDashboardListings: [listing], sellerRequests: [], sellerBankAccounts: [],
     sellerListingsExpanded: true, sellerExpandedListingId: listing.id, sellerWorkspaceMessage: null,
@@ -37,6 +40,29 @@ function createProps(isMobileViewport: boolean): SellerListingsWorkspacePortalPr
 }
 
 describe("seller listing controls", () => {
+  it("adds a third accepted bank and lets the seller replace that choice", () => {
+    const props = createProps(true);
+    function Editor() {
+      const [form, setForm] = useState({ availableAmount: "500", maximumTrade: "500", minimumTrade: "200",
+        price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"],
+        bankAccountId: "account", bankName: "Bank Leumi, Bank Hapoalim", sellerDescription: "", changeReason: "", changeExplanation: "" });
+      return <SellerListingsWorkspacePortal {...props} editingListingId={listing.id} listingEditForm={form}
+        setListingEditForm={setForm as SellerListingsWorkspacePortalProps["setListingEditForm"]}
+        listingEditRequiresBank listingEditRequiresBankAccount listingEditSelectedMethods={["Bank Transfer"]}
+        listingEditSelectedBanks={parseIsraeliBankSelection(form.bankName)} ISRAELI_BANKS={ISRAELI_BANKS}
+        toggleSelection={toggleSelection} renderBankLogo={() => <span />} normalizeDecimalInput={String} paymentMethodEmoji={() => ""} />;
+    }
+    render(<Editor />);
+    const discount = screen.getByRole("button", { name: /Discount/ });
+    const yahav = screen.getByRole("button", { name: /Yahav/ }) as HTMLButtonElement;
+    fireEvent.click(discount);
+    expect(discount.getAttribute("aria-pressed")).toBe("true");
+    expect(yahav.disabled).toBe(true);
+    fireEvent.click(discount);
+    fireEvent.click(yahav);
+    expect(yahav.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Bank Leumi, Bank Hapoalim, Yahav", { exact: false })).toBeTruthy();
+  });
   it.each([true, false])("updates the full-balance maximum through cleared and typed quantity edits (mobile=%s)", (mobile) => {
     const props = createProps(mobile);
     function Editor() {
