@@ -10,7 +10,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/about-founder",
     "/start",
     "/learn-trading-free",
-    "/prop-firm-offers",
     "/buy-usdt-israel",
     "/founder",
     "/community",
@@ -31,7 +30,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     for (const route of staticRoutes) {
       entries.push({
         url: `${base}/${locale}${route}`,
-        changeFrequency: route === "/prop-firm-offers" ? "daily" : "weekly",
+        changeFrequency: "weekly",
         priority:
           route === ""
             ? 1

@@ -82,7 +82,7 @@ export async function SiteHeader({
     { href: "/", label: t("home") },
     { href: "/academy", label: t("academy") },
     ...(sessionUser && journalEnabled() ? [{ href: "/journal", label: locale === "ar" ? "سجل التداول" : "Trading Journal" }] : []),
-    { href: "/prop-firm-offers", label: locale === "ar" ? "الشركات المموّلة" : "Prop Firms" },
+    { href: "/prop-firms", label: locale === "ar" ? "الشركات المموّلة" : "Prop Firms" },
     { href: "/community", label: t("community") },
     { href: "/news", label: locale === "ar" ? "الأخبار" : "News" },
     { href: "/contact", label: t("contact") },

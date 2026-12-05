@@ -16,11 +16,12 @@ const programs: FirmProgram[] = [false, true].map(intraday => ({
   evaluationDays: t("Can pass in 1 day; 30 calendar days of access", "ممكن النجاح بيوم واحد؛ صلاحية الامتحان 30 يوماً تقويمياً"),
   evaluationConsistency: t("No evaluation consistency requirement", "لا يوجد شرط اتساق بالامتحان"),
   drawdown: intraday ? t("Trailing intraday, including unrealized profits. Giving back an open profit can still hit the raised floor.", "متحرك أثناء الجلسة ويشمل الأرباح المفتوحة. تراجع ربح صفقة مفتوحة ممكن يلمس حد الخسارة الذي ارتفع.") : t("Calculated at the daily close, then enforced throughout the next session. EOD does not mean losses are checked only at closing.", "يُحسب عند الإغلاق اليومي ثم يُطبّق خلال الجلسة التالية. EOD لا يعني أن الخسائر تُفحص عند الإغلاق فقط."),
-  pricing: t("One-time evaluation purchase with 30-day access. Exact price depends on size, vendor, billing option and current offer; use the official configured checkout.", "شراء امتحان مرة واحدة بصلاحية 30 يوماً. السعر يتغير حسب الحجم والمنصة وخيار الرسوم والعرض؛ افحص السعر الرسمي بعد اختيار الإعدادات."),
-  activation: t("Activate the matching PA within 7 calendar days of passing. Check whether your purchased option includes activation or has a separate fee.", "فعّل PA المطابق خلال 7 أيام تقويمية من النجاح. تأكد إذا خيار الشراء يشمل التفعيل أو عليه رسوم منفصلة."),
+  pricing: t("EOD and Intraday evaluations are one-time 30-calendar-day purchases. They do not rebill or offer resets. If one expires or fails, a new attempt requires another purchase. Select your account size, platform and fee option in Apex’s configurator for the actual price.", "تُشترى امتحانات EOD وIntraday مرة واحدة لمدة 30 يوماً تقويمياً. لا تتجدد تلقائياً ولا تتوفر إعادة ضبط. إذا انتهت المدة أو فشل الحساب، يلزم شراء امتحان جديد. اختر حجم الحساب ومنصة التداول وخيار الرسوم في موقع Apex لمعرفة السعر الفعلي."),
+  activation: t("Activate the same size and type of PA within seven calendar days of the dashboard marking the evaluation Passed. This window also applies to a pass on day 30. Standard and no-activation-fee purchase options have different upfront costs.", "فعّل PA من نفس الحجم والنوع خلال سبعة أيام تقويمية من ظهور Passed في اللوحة، حتى عند النجاح في اليوم الثلاثين. تختلف تكلفة الشراء الأولية بين خيار Standard وخيار الإعفاء من رسم التفعيل."),
   funded: [
-    t("PA is a simulated Performance Account. Contract limits scale with performance and are lower than evaluation limits; follow the PA scaling table.", "PA حساب أداء بالمحاكاة. حد العقود يتدرّج حسب الأداء وهو أقل من حد الامتحان؛ اتبع جدول تدرّج PA."),
-    t("The drawdown remains account-specific. PA rules include daily loss/scaling controls; the evaluation DLL shown above is not a fixed PA allowance.", "الخسارة المسموحة مرتبطة بنوع الحساب. PA فيها حدود يومية وتدرّج؛ DLL المعروض للامتحان ليس بالضرورة حد PA الثابت."),
+    t("A Performance Account (PA) is simulated. Its maximum position scales with the previous day’s closing balance. The highest PA limits are 2 / 4 / 6 / 10 mini contracts for 25K / 50K / 100K / 150K respectively. Your starting limit can be lower.", "حساب الأداء PA يعمل بالمحاكاة. يتدرج حد العقود حسب رصيد إغلاق اليوم السابق. أعلى حد هو 2 / 4 / 6 / 10 عقود ميني لأحجام 25K / 50K / 100K / 150K على الترتيب. قد تبدأ بحد أقل."),
+    t("A PA’s daily loss limit follows its scaling level. Hitting the DLL stops trading for the session. Touching the drawdown floor, including open P&L, closes the PA.", "يتغير حد الخسارة اليومية في PA حسب مستوى التدرّج. بلوغ حد DLL يوقف التداول لبقية الجلسة. أما لمس حد التراجع، بما يشمل ربح وخسارة الصفقات المفتوحة، فيغلق الحساب."),
+    t("To keep a current PA active, record at least two separate days with $50 or more in net profit in every rolling 30-calendar-day period. Each household may have up to 20 active PAs across EOD, Intraday and Legacy combined.", "للحفاظ على PA الحالي نشطاً، حقق ربحاً صافياً لا يقل عن $50 في يومين منفصلين خلال كل فترة متحركة من 30 يوماً تقويمياً. الحد لكل أسرة هو 20 حساب PA نشطاً إجمالاً عبر EOD وIntraday وLegacy."),
   ],
   payoutDetails: [
     t("Every payout needs 5 qualifying trading days. Only days reaching your size-specific daily net profit count; days need not be consecutive.", "كل سحب يحتاج 5 أيام تداول مؤهلة. يُحسب فقط اليوم الذي يحقق حد الربح اليومي الصافي لحجمك؛ مش شرط تكون متتالية."),
@@ -46,8 +47,39 @@ export const apex: PropFirm = {
     t("The payment-method article estimates review within 2 business days and 5–11 business days overall. Check Payout History and your provider; these are estimates, not the qualifying trading-day count.", "صفحة طرق الدفع تقدّر المراجعة خلال يومي عمل ووصول الدفعة خلال 5–11 يوم عمل إجمالاً. تابع Payout History ومزوّد الدفع؛ هذه تقديرات وليست عدد أيام التداول المؤهلة."),
   ],
   important: [
-    t("Have a Legacy account? Do not use the new-account calculator. Legacy needs 8 trading days, including 5 days of $50+, and a 30% consistency rule until the sixth payout. Safety-net and cap exceptions differ.", "عندك Legacy؟ لا تستخدم حاسبة الحسابات الجديدة. Legacy يحتاج 8 أيام تداول منها 5 أيام بربح $50+، واتساق 30% حتى السحب السادس. استثناءات هامش الأمان والسقف مختلفة."),
+    t("Legacy evaluations sold before March 1, 2026 keep their original terms and lead to a Legacy PA. Confirm the account label, including for later promotional Legacy accounts. Legacy payouts require eight trading days, including five with $50 or more net profit. The 30% best-day limit ends at payout six or a transfer to Live. The Legacy safety-net rule applies to the first three payouts.", "تحتفظ امتحانات Legacy المبيعة قبل 1 مارس 2026 بشروطها الأصلية وتؤدي إلى PA من نوع Legacy. تحقّق من نوع حسابك، بما في ذلك حسابات Legacy الترويجية اللاحقة. يتطلب السحب ثمانية أيام تداول منها خمسة أيام بربح صافٍ $50 أو أكثر. ينتهي حد اتساق أفضل يوم البالغ 30% عند السحب السادس أو الانتقال إلى Live. يسري هامش أمان Legacy على أول ثلاثة سحوبات."),
     t("Legacy: first-five caps are $1,500 / $2,000 / $2,500 / $2,750 for 25K / 50K / 100K / 150K. First $25,000 paid per account uses a 100% split, then 90%. Read Legacy rules for its $500 safety-net exception and other sizes.", "Legacy: سقف أول خمسة سحوبات هو $1,500 / $2,000 / $2,500 / $2,750 لأحجام 25K / 50K / 100K / 150K. أول $25,000 مدفوعة لكل حساب حصتها 100% وبعدها 90%. راجع Legacy لاستثناء $500 من هامش الأمان والأحجام الأخرى."),
   ],
-  sources: [eodSource,eodPay,intraSource,intraPay,legacyPay,{title:"Payout request steps",url:base+"additional-helpful-items/how-to-request-a-payout/"},{title:"Payment methods & delivery estimates",url:base+"additional-helpful-items/payout-method-information/"},{title:"Current configured prices",url:"https://apextraderfunding.com/"}],
+  faqs: [
+    {
+      question: t("Does passing my evaluation put me in the live market?", "هل أنتقل للسوق الحقيقي عند اجتياز الامتحان؟"),
+      answer: t("Passing earns a simulated PA. Apex decides when to invite traders into Live. On selection, evaluations close and PAs are deactivated. Apex may track eligible simulated gains for future Bonus Vault rewards. These amounts do not become a cash balance.", "بعد النجاح تتأهل لـPA بالمحاكاة. تختار Apex المتداولين الذين تنتقل بهم إلى Live. عند اختيارك تُغلق الامتحانات وتتوقف حسابات PA. قد تُسجّل الأرباح المؤهلة من المحاكاة لمكافآت Bonus Vault اللاحقة، ولا تصبح رصيداً نقدياً."),
+    },
+    {
+      question: t("How do losses and payouts work after a Live invitation?", "ما حدود الخسارة والسحب بعد الدعوة إلى Live؟"),
+      answer: t("The first live account starts at $0, with three mini contracts (or 30 micros) and a $3,000 end-of-day drawdown. At $3,100 profit the loss floor locks at +$100. You may request at least $500 from profits above the $3,100 cushion daily, with 90% of live profits going to the trader.", "يبدأ أول حساب Live برصيد $0 وحد ثلاثة عقود ميني أو 30 مايكرو، وحد تراجع $3,000 بنهاية اليوم. عند ربح $3,100 يثبت حد الخسارة عند موجب $100. يمكن طلب سحب يومي بحد أدنى $500 من الأرباح فوق هامش $3,100، وحصة المتداول من أرباح Live هي 90%."),
+    },
+    {
+      question: t("Why can my $50K account have five winning days but still show no payout?", "لماذا لا يظهر السحب في حساب $50,000 رغم تحقيق خمسة أيام رابحة؟"),
+      answer: t("Check the type. Each qualifying day needs $250 net on EOD or $200 on Intraday. For a $500 request, the balance must reach $52,600, and your largest profitable day must be strictly under half the cycle’s total profit. The account must also remain in good standing.", "تحقق من النوع. يحتاج اليوم المؤهل إلى صافي $250 في EOD أو $200 في Intraday. لطلب $500 يجب أن يصل الرصيد إلى $52,600، وأن يكون ربح أفضل يوم أقل من نصف إجمالي ربح الدورة، مع بقاء الحساب مستوفياً قواعد الشركة."),
+    },
+    {
+      question: t("What happens after my sixth EOD or Intraday payout?", "ماذا يحدث بعد السحب السادس من EOD أو Intraday؟"),
+      answer: t("Apex closes that PA after six approved payouts. A new PA requires another passed evaluation. A Live invitation is a separate decision.", "تغلق Apex حساب PA بعد ستة سحوبات معتمدة. يتطلب الحصول على PA جديد اجتياز امتحان آخر. الدعوة إلى Live قرار منفصل."),
+    },
+  ],
+  sources: [
+    eodSource, eodPay, intraSource, intraPay, legacyPay,
+    { title: "Performance Account scaling levels", url: base + "additional-helpful-items/scaling-levels-pa-explained/" },
+    { title: "EOD Performance Accounts", url: base + "eod-trailing-drawdown-accounts/eod-performance-accounts-pa/" },
+    { title: "Intraday Performance Accounts", url: base + "intraday-trailing-drawdown-accounts/intraday-trailing-drawdown-performance-accounts-pa/" },
+    { title: "Evaluation fees and access", url: base + "billing/evaluation-plan-fees-and-access-explained/" },
+    { title: "Activation deadline", url: base + "billing/pa-activation-process-deadline-explained/" },
+    { title: "Inactivity rules", url: base + "billing/inactivity-policy-on-performance-accounts-pa/" },
+    { title: "Legacy account rules and transition", url: base + "legacy-products/legacy-products-overview/" },
+    { title: "Live trading, withdrawals and Bonus Vault", url: base + "getting-started/apex-live-prop-trading-program-faq/" },
+    { title: "Payout request steps", url: base + "additional-helpful-items/how-to-request-a-payout/" },
+    { title: "Payment methods and delivery estimates", url: base + "additional-helpful-items/payout-method-information/" },
+    { title: "Current configured prices", url: "https://apextraderfunding.com/" },
+  ],
 };

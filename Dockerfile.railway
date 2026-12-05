@@ -34,8 +34,8 @@ RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UT
 # Verify official results, timezones, calendar coverage, and authenticated News routes.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/economic-news src/components/news/news-page.test.tsx src/app/api/cron/economic-news/route.test.ts src/app/api/news/route.test.ts 'src/app/[locale]/news/page.test.tsx'
 
-# Verify the public prop-firm directory and preserve existing member access and navigation.
-RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/prop-firms/offers.test.ts src/components/prop-firms/offers-directory.test.tsx 'src/app/[locale]/prop-firm-offers/page.test.tsx' src/__tests__/protected-page-access.test.ts src/__tests__/prop-firm-access.test.ts src/__tests__/footer-navigation.test.tsx src/__tests__/mobile-navigation-menu.test.tsx src/__tests__/header-responsive-layout.test.tsx src/__tests__/header-buy-requests-navigation.test.tsx src/__tests__/navigation-critical-path.test.ts
+# Check the member guides, payout estimates and redirects for the paused offers directory.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/prop-firms src/components/prop-firms 'src/app/[locale]/prop-firm-offers/page.test.tsx' src/__tests__/protected-page-access.test.ts src/__tests__/prop-firm-access.test.ts src/__tests__/footer-navigation.test.tsx src/__tests__/mobile-navigation-menu.test.tsx src/__tests__/header-responsive-layout.test.tsx src/__tests__/header-buy-requests-navigation.test.tsx src/__tests__/navigation-critical-path.test.ts
 
 
 # Exercise browser push consent and signing before publishing the web image.

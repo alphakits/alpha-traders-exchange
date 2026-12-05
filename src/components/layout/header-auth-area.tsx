@@ -30,7 +30,6 @@ const destinations: Record<string, { icon: LucideIcon; color: string }> = {
   "/learn-trading-free": { icon: GraduationCap, color: "#c1a2f0" },
   "/journal": { icon: BookOpen, color: "#87cbd3" },
   "/prop-firms": { icon: Building2, color: "#e8c17e" },
-  "/prop-firm-offers": { icon: Building2, color: "#e8c17e" },
   "/community": { icon: Users, color: "#e7a4bd" },
   "/news": { icon: Newspaper, color: "#92bdec" },
   "/contact": { icon: Mail, color: "#9cd0b8" },
@@ -54,7 +53,7 @@ export function HeaderAuthArea({ locale, navItems, labels, buyRequestsEnabled = 
   const visibleNavItems = navItems
     .map((item) => !sessionUser && item.href === "/academy" ? { ...item, href: "/learn-trading-free" } : item)
     .filter((item) => canShowInterfaceLink(item.href, sessionUser));
-  const learningPaths = ["/academy", "/learn-trading-free", "/journal", "/prop-firms", "/prop-firm-offers"];
+  const learningPaths = ["/academy", "/learn-trading-free", "/journal", "/prop-firms"];
   const exchangeItem = visibleNavItems.find(item => item.href === "/usdt-exchange");
   const learningItems = visibleNavItems.filter(item => learningPaths.includes(item.href));
   const exploreItems = visibleNavItems.filter(item => !learningPaths.includes(item.href) && item.href !== "/usdt-exchange" && !item.href.startsWith("/admin"));

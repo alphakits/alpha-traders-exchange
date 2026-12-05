@@ -15,6 +15,7 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
   const t = (en: string, arabic: string) => ar ? arabic : en;
   const dashboard = program.payout.mode === "dashboard";
   const topstep = program.payout.mode === "topstep";
+  const needsPayoutNumber = !dashboard || Boolean(program.payout.maxPayouts) || (tier.caps?.length ?? 0) > 1;
   const [values, setValues] = useState<Values>({ profit: "", cycleProfit: "", bestDay: "", days: "", payoutNumber: "1", requested: "", fee: "0", dashboardAvailable: "" });
   const [dll, setDll] = useState(false);
   const [share, setShare] = useState(program.payout.share);
@@ -45,6 +46,7 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
     if (id === "days") return tier.dailyProfit ? t(`${program.payout.days} qualifying days, each ≥${usd(tier.dailyProfit)}`, `${program.payout.days} أيام مؤهّلة، كل يوم ≥${usd(tier.dailyProfit)}`) : t(`${program.payout.days} trading days completed`, `إكمال ${program.payout.days} أيام تداول`);
     if (id === "consistency") return t(`Best day ${program.payout.strictConsistency ? "<" : "≤"}${program.payout.consistency}% of cycle net profit`, `أفضل يوم ${program.payout.strictConsistency ? "<" : "≤"}${program.payout.consistency}% من صافي ربح الدورة`);
     if (id === "cycle") return t("Positive net profit since the last payout", "صافي ربح موجب منذ آخر سحب");
+    if (id === "time") return t(`At least ${program.payout.calendarDays} calendar days elapsed`, `انقضى ما لا يقل عن ${program.payout.calendarDays} أيام تقويمية`);
     if (id === "count") return t(`Within the ${program.payout.maxPayouts}-payout limit`, `ضمن حد ${program.payout.maxPayouts} سحوبات`);
     if (id === "profit") return t("Enough available profit for a minimum request", "ربح متاح يكفي لأقل طلب سحب");
     return t("Requested amount is within the numerical limits", "المبلغ المطلوب ضمن الحدود العددية");
@@ -52,10 +54,11 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
   return <aside className={s.calculator} id="payout-calculator" aria-label={t("Payout calculator", "حاسبة السحب")}>
     <h2><Calculator />{dashboard ? t("What would I receive?", "قديش بصلك صافي؟") : t("Check your payout", "احسب سحبك")}</h2>
     <p className={s.calcIntro}>{currencyText(dashboard ? t("Use the gross amount available BEFORE the company split, as confirmed in your official dashboard. This estimates your net payment; it does not determine eligibility.", "أدخل المبلغ المتاح قبل حصة الشركة، بعد تأكيده من لوحة حسابك الرسمية. هذا تقدير للصافي؛ لا يقرر أهلية السحب.") : t("A numerical check for the selected funded program. Enter your current figures, not your evaluation profit or advertised account size.", "فحص عددي للبرنامج المموّل المختار. أدخل أرقامك الحالية، وليس أرباح الامتحان أو حجم الحساب المعلن."))}</p>
+    {topstep && <p className={s.calcIntro}>{t("The estimate uses the regular XFA 90% split. Check the rules below for pre-January 12, 2026 accounts, special programs and Live payouts.", "يستخدم التقدير حصة 90% لحساب XFA المعتاد. راجع شروط الحسابات السابقة لـ12 يناير 2026 والبرامج الخاصة وسحوبات Live في الدليل.")}</p>}
     <form onSubmit={submit}>
       <div className={s.formGrid}>
         {dashboard ? field("dashboardAvailable", t("Gross available in dashboard ($)", "المتاح قبل حصة الشركة ($)"), t("If the dashboard shows net, do not apply the split a second time.", "إذا المعروض صافي، لا تخصم حصة الشركة مرة ثانية."), true) : field("profit", t(topstep ? "Current XFA balance ($)" : "Current balance minus account size ($)", topstep ? "رصيد XFA الحالي ($)" : "الرصيد الحالي ناقص حجم الحساب ($)"), t(topstep ? "XFA starts at $0." : "Example: $53,000 − $50,000 = $3,000. Include previous withdrawals in the current balance.", topstep ? "XFA يبدأ من $0." : "مثال: $53,000 − $50,000 = $3,000. استخدم الرصيد الحالي بعد السحوبات السابقة."), true)}
-        {!dashboard && field("payoutNumber", t("Payout number", "رقم السحب"))}
+        {needsPayoutNumber && field("payoutNumber", t("Payout number", "رقم السحب"))}
         {!dashboard && field("days", tier.dailyProfit ? t(`Days with ≥${usd(tier.dailyProfit)} net`, `أيام بربح ≥${usd(tier.dailyProfit)}`) : t("Trading days in this cycle", "أيام التداول بهذه الدورة"))}
         {showCycle && field("cycleProfit", t("Net profit this cycle ($)", "صافي ربح هذه الدورة ($)"), t("Profit since the cycle began, before this request.", "الربح منذ بداية الدورة وقبل هذا الطلب."))}
         {!dashboard && program.payout.consistency !== undefined && field("bestDay", t("Best day this cycle ($)", "أفضل يوم بهذه الدورة ($)"))}
@@ -64,7 +67,7 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
             <option value="ordinary">{t("Ordinary cap / not confirmed", "السقف العادي / غير مؤكد")}</option><option value="qualified">{t("My purchase confirms the doubled cap", "طلب شرائي يؤكد السقف المضاعف")}</option>
           </select><small>{t("Only a qualifying new Combine bought with the promotional DLL. Personal DLL or adding it at XFA does not qualify.", "فقط Combine جديد مؤهّل مع DLL ضمن العرض. الحد الشخصي أو إضافته عند XFA لا يكفي.")}</small>
         </label>}
-        {dashboard && <label className={`${s.field} ${s.fullWidth}`} htmlFor="payout-share">{t("Your actual trader share", "حصتك الفعلية حسب دورة السحب")}<select id="payout-share" value={share} onChange={e => { setShare(Number(e.target.value)); setResult(null); }}>{[60, 80, 85, 90, 95, 100].map(value => <option key={value} value={value}>{value}%</option>)}</select><small>{t("Use the ratio from your purchased program and chosen reward cycle.", "اختَر النسبة المكتوبة لبرنامجك ودورة مكافأتك.")}</small></label>}
+        {dashboard && <label className={`${s.field} ${s.fullWidth}`} htmlFor="payout-share">{t("Your actual trader share", "حصتك الفعلية حسب دورة السحب")}<select id="payout-share" value={share} onChange={e => { setShare(Number(e.target.value)); setResult(null); }}>{(program.payout.shares ?? [program.payout.share]).map(value => <option key={value} value={value}>{value}%</option>)}</select><small>{t("Use the ratio from your purchased program and chosen reward cycle.", "اختَر النسبة المكتوبة لبرنامجك ودورة مكافأتك.")}</small></label>}
         {field("requested", t("Gross amount to request ($)", "المبلغ المطلوب قبل التقسيم ($)"))}
         {field("fee", t("Transfer fees ($)", "رسوم التحويل ($)"), t("Enter the actual fee; 0 is not a fee guarantee.", "أدخل الرسوم الفعلية؛ الصفر لا يعني التحويل مجاني."))}
       </div>
@@ -80,7 +83,7 @@ export function PayoutCalculator({ firm, program, tier, locale }: { firm: PropFi
           <p className={s.calcFoot}>{currencyText(`${usd(Number(values.requested))} × ${share}% − ${usd(Number(values.fee))} = ${usd(result.net)}`)}</p>
           {!dashboard && <div className={s.resultLine}><span>{topstep ? t("XFA balance remaining", "رصيد XFA المتبقي") : t("Profit left above starting size", "الربح المتبقي فوق حجم الحساب")}</span><strong className={s.money}>{usd(result.remaining)}</strong></div>}
         </> : dashboard && <p className={s.error}>{currencyText(t(`Check that the request is at least ${usd(tier.minPayout)} and within the displayed gross amount and program cap.`, `تأكد أن الطلب ${usd(tier.minPayout)} على الأقل وضمن المتاح المعروض وسقف البرنامج.`))}</p>}
-        {!dashboard && result.checks.map(check => <p key={check.id} className={s.check} data-pass={check.passed}>{check.passed ? <CheckCircle2 size={13} /> : <CircleAlert size={13} />}{currencyText(checkLabel(check.id))}</p>)}
+        {result.checks.filter(check => !dashboard || check.id === "count").map(check => <p key={check.id} className={s.check} data-pass={check.passed}>{check.passed ? <CheckCircle2 size={13} /> : <CircleAlert size={13} />}{currencyText(checkLabel(check.id))}</p>)}
         <p className={s.calcFoot}>{dashboard ? t("Check the reward date, minimum for your payment method and all account rules in the dashboard. This is not a payout approval.", "تأكد بلوحة الشركة من موعد المكافأة والحد الأدنى لطريقة الاستلام وباقي شروط الحساب. النتيجة ليست موافقة على السحب.") : t("This checks the entered numbers only. Account reviews, trading conduct, KYC and current contract terms can still affect approval.", "الفحص للأرقام المدخلة فقط. مراجعة الحساب وقواعد التداول والتحقق وشروط العقد الحالية تؤثر على الموافقة.")}</p>
       </div>}
     </div>
