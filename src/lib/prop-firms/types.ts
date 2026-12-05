@@ -17,6 +17,7 @@ export type AccountTier = {
 export type PayoutRule = {
   mode: "topstep" | "above-buffer" | "dashboard";
   share: number;
+  shares?: number[];
   days: number;
   calendarDays?: number;
   consistency?: number;
@@ -34,6 +35,7 @@ export type FirmProgram = {
   drawdown: Localized;
   pricing: Localized;
   priceCurrency?: "USD" | "EUR";
+  pricePeriod?: "monthly";
   activation: Localized;
   funded: Localized[];
   payoutDetails: Localized[];
@@ -51,11 +53,17 @@ export type PropFirm = {
   description: Localized;
   website: string;
   programs: FirmProgram[];
+  faqs: { question: Localized; answer: Localized }[];
   receiving: Localized[];
   important: Localized[];
   sources: GuideSource[];
 };
-export const REVIEWED_ON = "2026-09-28";
+export const REVIEWED_ON = "2026-12-05";
+
+export function reviewedDate(locale: "en" | "ar") {
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+    .format(new Date(REVIEWED_ON));
+}
 
 export function usd(value: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);

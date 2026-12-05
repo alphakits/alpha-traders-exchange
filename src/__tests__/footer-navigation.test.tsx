@@ -35,6 +35,8 @@ describe("role-appropriate footer", () => {
       const container = document.createElement("div");
       container.innerHTML = renderToStaticMarkup(await SiteFooter({ locale }));
       const links = [...container.querySelectorAll("a")];
+      expect(links.some(link => link.pathname === `/${locale}/prop-firms`)).toBe(true);
+      expect(links.some(link => link.pathname === `/${locale}/prop-firm-offers`)).toBe(false);
       const protectedSections = links.filter(link => /^\/(en|ar)\/(academy|lessons|usdt-exchange)[?#]/.test(link.getAttribute("href") ?? "") && link.hash);
       expect(protectedSections).toHaveLength(role === "approved_seller" ? 18 : 16);
       for (const link of protectedSections) {

@@ -119,6 +119,10 @@ describe("Responsive site header", () => {
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "فتح القائمة" : "Open menu" })); });
       expect(screen.getByRole("dialog", { name: locale === "ar" ? "القائمة" : "Menu" })).toBe(menuPanel);
       expect(menuPanel.open).toBe(true);
+      for (const menu of [desktopNav, menuPanel]) {
+        expect(menu.querySelector('a[href="/prop-firm-offers"]')).toBeNull();
+        expect(Boolean(menu.querySelector('a[href="/prop-firms"]'))).toBe(role !== "guest");
+      }
       expect(accountControls.querySelector(".alpha-mobile-menu")?.classList.contains("xl:hidden")).toBe(true);
     });
   }
