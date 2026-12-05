@@ -555,7 +555,7 @@ jobs:
         if: matrix.shard == 4
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/webkit-owner-login-preflight.json
-        run: node ./node_modules/playwright/cli.js test --config=playwright.webkit.config.ts e2e/seller-listing-lifecycle.spec.ts --grep="owner listing notification destination survives login, refresh, and history navigation" --repeat-each=3 --max-failures=1 --reporter=list,json
+        run: node ./node_modules/playwright/cli.js test --config=playwright.webkit.config.ts e2e/seller-listing-lifecycle.spec.ts --grep="owner listing management destination survives login, refresh, and history navigation" --repeat-each=3 --max-failures=1 --reporter=list,json
       - name: Preserve focused WebKit owner login evidence
         if: always() && matrix.shard == 4
         uses: actions/upload-artifact@v4
