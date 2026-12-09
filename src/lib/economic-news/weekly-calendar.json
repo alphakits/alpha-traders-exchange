@@ -414,7 +414,7 @@
       "title": "Fed economic projections",
       "titleAr": "التوقعات الاقتصادية للاحتياطي الفيدرالي",
       "scheduledAt": "2026-12-09T19:00:00Z",
-      "timing": "tentative",
+      "timing": "exact",
       "kind": "speech",
       "actual": null,
       "previous": null,
