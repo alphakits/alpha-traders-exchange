@@ -13,6 +13,7 @@ type NetworkAssessment = {
   vpn: boolean | null;
   proxy: boolean | null;
   detectedTypes: NetworkRestriction[];
+  isolatedIspVpnFlag?: boolean;
   reference?: string;
 };
 type CachedVerdict = { assessment: NetworkAssessment; expiresAt: number };
@@ -118,8 +119,11 @@ function appliedNetworkVerdict(mode: string, assessment: NetworkAssessment): Net
   if (mode === "monitor") return "clear";
   if (mode === "tor-only") return assessment.tor === true ? "restricted"
     : assessment.tor === false ? "clear" : "unavailable";
-  if (mode === "vpn-tor") return assessment.tor === true || assessment.vpn === true ? "restricted"
-    : assessment.tor === false && assessment.vpn === false ? "clear" : "unavailable";
+  if (mode === "vpn-tor") {
+    if (assessment.tor === true) return "restricted";
+    if (assessment.vpn === true) return assessment.isolatedIspVpnFlag ? "clear" : "restricted";
+    return assessment.tor === false && assessment.vpn === false ? "clear" : "unavailable";
+  }
   if (mode === "enforce" && assessment.detectedTypes.includes("private_relay")) {
     // Ipregistry documents is_relay as Apple Private Relay, which normal
     // Safari can use. Admit it only after an IP-matched provider response
@@ -151,7 +155,14 @@ function observeNetworkClassification(payload: unknown, ip: string, provider: Ne
   const detectedTypes = Object.entries(fields)
     .filter(([, field]) => flags?.[field] === true)
     .map(([label]) => label as NetworkRestriction);
-  return { verdict, tor: typeof torFlag === "boolean" ? torFlag : null,
+  // An ISP egress address can be shared by unrelated subscribers. Treat a lone
+  // VPN label as inconclusive only on a validated, IP-matched ISP response.
+  // Never infer this from phone, browser, cookie or forwarding headers.
+  const isolatedIspVpnFlag = provider === "ipregistry" && vpnFlag === true
+    && record(response?.connection)?.type === "isp"
+    && torFlag === false && proxyFlag === false && flags?.is_relay === false
+    && flags.is_cloud_provider === false && flags.is_threat === false;
+  return { verdict, isolatedIspVpnFlag, tor: typeof torFlag === "boolean" ? torFlag : null,
     vpn: typeof vpnFlag === "boolean" ? vpnFlag : null,
     proxy: typeof proxyFlag === "boolean" ? proxyFlag : null, detectedTypes };
 }
@@ -162,7 +173,7 @@ async function lookupNetwork(ip: string, apiKey: string, provider: NetworkProvid
   try {
     if (provider === "ipregistry") {
       const url = new URL(`https://api.ipregistry.co/${encodeURIComponent(ip)}`);
-      url.searchParams.set("fields", "ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay");
+      url.searchParams.set("fields", "ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay,connection.type,security.is_cloud_provider,security.is_threat");
       const response = await fetch(url, {
         headers: { Authorization: `ApiKey ${apiKey}`, Accept: "application/json" },
         signal: controller.signal,
@@ -226,7 +237,8 @@ async function cachedNetworkVerdict(ip: string, apiKey: string, provider: Networ
             event: "network_provider_classification",
             resourceId: assessment.reference,
             outcome: appliedVerdict === "restricted" ? "denied" : appliedVerdict === "unavailable" ? "failed" : "success",
-            reason: "restricted",
+            reason: assessment.isolatedIspVpnFlag && appliedVerdict === "clear" && process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() === "vpn-tor"
+              ? "isp_vpn_only" : "restricted",
             metadata: { provider, mode: process.env.ALPHA_NETWORK_ACCESS_MODE, detectedTypes: assessment.detectedTypes },
           });
         }
@@ -266,8 +278,8 @@ function networkRejection(request: NextRequest, verdict: Exclude<NetworkVerdict,
     ? (locale === "ar" ? "تم التعرف على اتصالك على أنه تابع لشبكة Tor. استخدم اتصالًا خارج شبكة Tor ثم حاول مجددًا."
       : "Your connection was identified as part of the Tor network. Use a connection outside Tor and try again.")
     : restriction === "vpn"
-    ? (locale === "ar" ? "تم تصنيف اتصالك على أنه VPN. قد يكون هذا التصنيف غير صحيح. أوقف VPN إذا كنت تستخدمه، أو تواصل مع الدعم وأرسل الرقم المرجعي أدناه."
-      : "Your connection was flagged as a VPN. This detection can be incorrect. Turn it off if you use one, or contact support with the reference below.")
+    ? (locale === "ar" ? "تم تصنيف اتصالك على أنه VPN. قد يكون هذا التصنيف غير صحيح على الشبكات المشتركة. إذا كان الـ VPN متوقفًا، بدّل بين الواي فاي وبيانات الهاتف وحاول مجددًا."
+      : "This network address was flagged as a VPN. This detection can be incorrect on shared networks. If your VPN is off, switch between Wi-Fi and mobile data and try again.")
     : restriction === "proxy"
     ? (locale === "ar" ? "تم تصنيف اتصالك على أنه بروكسي. قد يكون هذا التصنيف غير صحيح، ولا يعني أنك تستخدم تطبيق VPN. تواصل مع الدعم وأرسل الرقم المرجعي أدناه إذا كنت تستخدم اتصالًا عاديًا."
       : "Your connection was flagged as a proxy. This detection can be incorrect and does not mean you installed a VPN. If you use a normal connection, contact support with the reference below.")
