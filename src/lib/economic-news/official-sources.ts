@@ -24,6 +24,7 @@ export function officialText(html: string) {
 
 export function officialSourceUrl(event: CalendarEvent): string | null {
   const key = seriesKey(event);
+  if (key === "official-bls-jolts-openings") return "https://www.bls.gov/news.release/jolts.htm";
   if (key === "official-dol-initial-claims") return "https://www.dol.gov/ui/data.pdf";
   if (key.includes("census-") && key.includes("durable-goods")) return "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf";
   if (key.includes("census-") && key.includes("retail-sales")) return "https://www.census.gov/retail/marts/www/marts_current.pdf";
@@ -36,8 +37,8 @@ export function officialSourceUrl(event: CalendarEvent): string | null {
   if (key === "official-fed-fomc-minutes") return `https://www.federalreserve.gov/newsevents/pressreleases/monetary${event.id.slice(-8)}a.htm`;
   const month = /^(\w+) (\d{4})$/.exec(event.reference ?? "");
   if (event.agency === "bea" && month && months.includes(month[1])) {
-    if (key.includes("pce-")) return `https://www.bea.gov/news/${month[2]}/personal-income-and-outlays-${month[1].toLowerCase()}-${month[2]}`;
-    if (key.endsWith("trade-balance")) return `https://www.bea.gov/news/${month[2]}/us-international-trade-goods-and-services-${month[1].toLowerCase()}-${month[2]}`;
+    if (key.includes("pce-")) return `https://www.bea.gov/news/${event.scheduledAt.slice(0, 4)}/personal-income-and-outlays-${month[1].toLowerCase()}-${month[2]}`;
+    if (key.endsWith("trade-balance")) return `https://www.bea.gov/news/${event.scheduledAt.slice(0, 4)}/us-international-trade-goods-and-services-${month[1].toLowerCase()}-${month[2]}`;
   }
   if (key === "official-bea-gdp-second") {
     const quarter = /^Q([1-4]) (\d{4})$/.exec(event.reference ?? "");
@@ -46,7 +47,7 @@ export function officialSourceUrl(event: CalendarEvent): string | null {
     const period = `${ordinal}-quarter${quarter[1] === "4" ? "-and-year" : ""}-${quarter[2]}`;
     return `https://www.bea.gov/news/${event.scheduledAt.slice(0, 4)}/gdp-second-estimate-and-corporate-profits-${period}`;
   }
-  if (key === "official-bea-gdp-advance") return "https://www.bea.gov/news/current-releases";
+  if (key === "official-bea-gdp-advance" || key === "official-bea-gdp-third") return "https://www.bea.gov/news/current-releases";
   // Unstructured speeches require verified editorial summaries, not fabricated sentiment.
   return null;
 }
@@ -58,7 +59,11 @@ function publicationMatches(event: CalendarEvent, text: string) {
   const date = `${part("month")} ${part("day")}, ${part("year")}`;
   const clock = `${part("hour")}:${part("minute")} ${part("dayPeriod")}`.toLowerCase();
   const normalized = text.replace(/a\.m\./gi, "am").replace(/p\.m\./gi, "pm");
-  const header = /(?:embargoed until|for release at)[^]{0,350}/i.exec(normalized)?.[0];
+  // JOLTS uses "For release 10:00 a.m." without "at". Keep this specific
+  // to the survey and require the same dated Eastern publication header.
+  const header = seriesKey(event) === "official-bls-jolts-openings"
+    ? /for release (?:at )?\d{1,2}:\d{2} [ap]m \(ET\)[^]{0,70}/i.exec(normalized)?.[0]
+    : /(?:embargoed until|for release at)[^]{0,350}/i.exec(normalized)?.[0];
   if (!header || !header.toLowerCase().includes(clock)) return false;
   const explicitZone = /\b(E[DS]T)\b/i.exec(header)?.[1].toUpperCase();
   if (explicitZone && explicitZone !== part("timeZoneName")) return false;
@@ -79,6 +84,30 @@ function tableRow(html: string, label: RegExp): string[] | null {
   const matches = [...html.matchAll(/<tr\b[^>]*>([^]*?)<\/tr>/gi)].map(row =>
     [...row[1].matchAll(/<t[hd]\b[^>]*>([^]*?)<\/t[hd]>/gi)].map(cell => officialText(cell[1].replace(/<sup\b[^>]*>[^]*?<\/sup>/gi, ""))));
   return matches.find(cells => cells.length > 1 && label.test(cells[0])) ?? null;
+}
+
+// Read levels from the first group in the same seasonally adjusted Table A.
+// The other columns describe hires and separations, and a second Total row
+// reports rates. Unknown layouts or mismatched months must stay pending.
+function jobOpenings(html: string, month: string, year: number) {
+  const idx = months.indexOf(month);
+  if (idx < 0) return null;
+  const tables = [...html.matchAll(/<table\b[^>]*>[^]*?<\/table>/gi)].map(match => match[0])
+    .filter(table => /^Table A\. Job openings, hires, and total separations by industry, seasonally adjusted$/i
+      .test(officialText(/<caption\b[^>]*>([^]*?)<\/caption>/i.exec(table)?.[1] ?? "")));
+  if (tables.length !== 1) return null;
+  const table = tables[0].replace(/<sup\b[^>]*>[^]*?<\/sup>/gi, "");
+  const header = officialText(table).split(/LEVELS BY INDUSTRY/i);
+  const rows = tableRow(table, /^Total$/i);
+  if (header.length !== 2 || !/Category Job openings Hires Total separations/i.test(header[0])
+    || !/^\s*\(in thousands\)\s+Total\b/i.test(header[1]) || rows?.length !== 10) return null;
+  const dates = [...header[0].matchAll(/\b([A-Za-z]{3})[A-Za-z]*\.?\s+(20\d{2})\b/g)];
+  if (dates.length !== 9) return null;
+  const expected = [[month.slice(0, 3), year - 1], [months[(idx + 11) % 12].slice(0, 3), idx ? year : year - 1], [month.slice(0, 3), year]];
+  if (dates.some((date, index) => date[1] !== expected[index % 3][0] || Number(date[2]) !== expected[index % 3][1])) return null;
+  if (!rows.slice(1).every(value => /^(?:\d{1,3}(?:,\d{3})+|\d+)$/.test(value))) return null;
+  const millions = (value: string) => (Number(value.replaceAll(",", "")) / 1000).toFixed(3) + "M";
+  return { actual: millions(rows[3]), revised: millions(rows[2]) };
 }
 
 function annualCpiUnavailableInTableA(html: string, month: string, year: string): boolean {
@@ -144,7 +173,13 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
     if (!meeting || !name || !new RegExp(`minutes[^.]{0,300}${name} ${meeting[1]}[ -]+${meeting[2]}, ${meeting[4]}`, "i").test(text)) return null;
     outcome = { en: `The Federal Reserve published the minutes of its ${name} ${meeting[1]}–${meeting[2]}, ${meeting[4]} meeting. These record the meeting discussion and are not a new interest-rate decision.`, ar: "نشر الاحتياطي الفيدرالي محضر الاجتماع المشار إليه. يوثّق المحضر مناقشات الاجتماع، ولا يمثل قراراً جديداً بشأن سعر الفائدة." };
   } else if (event.agency === "bls") {
-    if (key.endsWith("employment-cost-index")) {
+    if (key === "official-bls-jolts-openings") {
+      if (!m || !month || !new RegExp(`JOB OPENINGS AND LABOR TURNOVER (?:-+|\\uFFFD) ${esc(reference)}\\b`, "i").test(text)) return null;
+      const openings = jobOpenings(document.html ?? "", m, Number(month[2]));
+      if (!openings) return null;
+      actual = openings.actual;
+      revised = openings.revised;
+    } else if (key.endsWith("employment-cost-index")) {
       const quarter = /^Q([1-4]) (\d{4})$/.exec(reference);
       if (!quarter) return null;
       actual = change(text, `Compensation costs for civilian workers ${percent}, seasonally adjusted, for the 3-month period ending in ${months[Number(quarter[1]) * 3 - 1]} ${quarter[2]}`);
@@ -207,14 +242,18 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
       if (value) actual = `${value[1].toLowerCase() === "deficit" ? "-" : ""}${value[2]}B`;
       const prior = /from \$([\d.]+) billion in \w+, revised/i.exec(text);
       if (prior && value) revised = `${value[1].toLowerCase() === "deficit" ? "-" : ""}${prior[1]}B`;
-    } else if (key.endsWith("gdp-second")) {
+    } else if (key.endsWith("gdp-second") || key.endsWith("gdp-third")) {
       const quarter = /^Q([1-4]) (\d{4})$/.exec(reference);
       const ordinal = quarter && ["first", "second", "third", "fourth"][Number(quarter[1]) - 1];
       const label = quarter && ["1st", "2nd", "3rd", "4th"][Number(quarter[1]) - 1];
       // The exact estimate and quarter must identify the release itself; references
       // to an earlier estimate in revision notes are not publication evidence.
-      const title = quarter && new RegExp(`GDP \\(Second Estimate\\) and Corporate Profits, ${label} Quarter${quarter[1] === "4" ? " and Year" : ""} ${quarter[2]}`, "i");
-      if (quarter && title?.test(text) && /according to the second estimate released today/i.test(text)) {
+      const third = key.endsWith("gdp-third");
+      const heading = third ? "GDP \\(Third Estimate\\), Industries, Corporate Profits, State GDP, and State Personal Income"
+        : "GDP \\(Second Estimate\\) and Corporate Profits";
+      const title = quarter && new RegExp(`${heading}, ${label} Quarter${quarter[1] === "4" ? " and Year" : ""} ${quarter[2]}\\b`, "i");
+      const confirmation = third ? /according to the third estimate released today/i : /according to the second estimate released today/i;
+      if (quarter && title?.test(text) && confirmation.test(text)) {
         actual = change(text, `Real gross domestic product \\(\\s*GDP\\s*\\) ${direction} at an annual rate of ${number} percent in the ${ordinal} quarter of ${quarter[2]}`);
       }
     } else if (key.endsWith("gdp-advance")) {
