@@ -196,6 +196,7 @@ export async function POST(request: NextRequest) {
       buyerName,
       buyerReceivingWalletAddress,
       receivingNetwork: body?.receivingNetwork == null ? undefined : String(body.receivingNetwork),
+      cardlessReleaseOnAcceptance: body?.cardlessReleaseOnAcceptance === true,
       cardlessWithdrawalCode: String(body?.cardlessWithdrawalCode ?? ""),
       cardlessVerificationKind: String(body?.cardlessVerificationKind ?? ""),
       cardlessVerificationValue: String(body?.cardlessVerificationValue ?? ""),

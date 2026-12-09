@@ -149,7 +149,10 @@ function tradeEmailContent(
         title: request.priceMode === "buyer_offer"
           ? { ar: "تم قبول عرض السعر", en: "Price Offer Accepted" }
           : { ar: "تم قبول صفقة السحب دون بطاقة", en: "Cardless ATM Trade Accepted" },
-        message: {
+        message: request.status === "payment_sent" && request.sensitivePaymentKind === "cardless_code" ? {
+          ar: "قبل البائع الطلب وأصبحت بيانات السحب متاحة له. لا ترسل رمزًا آخر. تظهر محفظتك بعد تأكيد استلام النقد.",
+          en: "The seller accepted and has your withdrawal details. Do not send another code. Your wallet stays hidden until the seller confirms cash collection.",
+        } : {
           ar: "وافق البائع على الصفقة. أرسل رمز السحب واضغط زر التأكيد؛ لا يلزم رفع صورة. بعد سحب البائع للنقد وتأكيده ستظهر له محفظتك ليؤكد إرسال USDT ثم يُكمل الصفقة بزر منفصل.",
           en: "The seller accepted the trade. Send the withdrawal code and use the confirmation button; no photo is required. After the seller collects and confirms the cash, your wallet is revealed so the seller can confirm USDT sent, then complete the trade separately.",
         },

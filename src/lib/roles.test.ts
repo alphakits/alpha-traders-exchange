@@ -33,3 +33,11 @@ describe("seller role authorization", () => {
     },
   );
 });
+
+describe("Buyer access", () => {
+  it.each(["guest", "student"] as const)("does not mistake the default seller status for activation by a %s", role => {
+    expect(hasRole({ role, roles: [role], sellerStatus: "buyer" }, "buyer")).toBe(false);
+    expect(hasRole({ role, roles: [role, "buyer"], sellerStatus: "buyer" }, "buyer")).toBe(true);
+    expect(hasRole({ role: "buyer", sellerStatus: "buyer" }, "buyer")).toBe(true);
+  });
+});

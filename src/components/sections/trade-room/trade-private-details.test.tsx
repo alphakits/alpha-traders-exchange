@@ -48,3 +48,17 @@ describe.each(["en", "ar", "he"] as const)("private details in %s", locale => {
     expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("false");
   });
 });
+
+it("shows the seller's authorized ATM details immediately and conceals them on background", () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const { container } = render(<TradeRoomLocaleProvider locale="en">
+    <ProtectedWithdrawalDetails showOnAcceptance message={"Cardless withdrawal code: 482913\nID number: 012345678"} />
+  </TradeRoomLocaleProvider>);
+  expect(container.textContent).toContain("482913");
+  fireEvent.click(screen.getByRole("button"));
+  expect(container.textContent).not.toContain("482913");
+  fireEvent.click(screen.getByRole("button"));
+  visibility.mockReturnValue("hidden");
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(container.textContent).not.toContain("482913");
+});

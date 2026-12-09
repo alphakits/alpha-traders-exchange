@@ -1,6 +1,7 @@
 "use client";
 
 
+import { buyerMarketPath, buyerSetupPath } from "@/lib/buyer-setup";
 import { brandText, currencyText } from "@/components/ui/currency-text";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
@@ -39,6 +40,7 @@ function sellerMethodLabel(method: SellerMethod, isAr: boolean) {
 
 type Props = {
   locale: "ar" | "en";
+  buyerSetup?: { listingId?: string };
   isBuyer?: boolean;
   isStudent?: boolean;
   sellerStatus?: string;
@@ -103,6 +105,7 @@ function PremiumCard({ title, subtitle, icon: Icon, accent, children }: PremiumC
 
 export function GuestOnboarding({
   locale,
+  buyerSetup,
   isBuyer: initialIsBuyer = false,
   isStudent: initialIsStudent = false,
   sellerStatus: initialSellerStatus,
@@ -213,6 +216,12 @@ export function GuestOnboarding({
       });
       const payload = (await res.json()) as ApiErrorPayload;
       if (!res.ok) throw new Error(withSupportDetails(payload, "Failed to continue as buyer.", "تعذر المتابعة كمشترٍ."));
+      if (buyerSetup) {
+        // Reload the signed-in document so both navigation and listings use the new role.
+        consumePostOnboardingRedirect();
+        window.location.replace(`/${locale}${buyerMarketPath(buyerSetup.listingId)}`);
+        return;
+      }
       await refreshCanonicalSession();
       router.replace((consumePostOnboardingRedirect() ?? "/usdt-exchange") as "/usdt-exchange");
     } catch (err) {
@@ -352,8 +361,8 @@ export function GuestOnboarding({
 
   return (
     <section className="section-container page-shell">
-      <div className="alpha-reveal-rise surface-panel mx-auto w-full max-w-6xl p-6 md:p-8">
-        <div className="rounded-2xl border border-[#C9A227]/30 bg-gradient-to-br from-[#C9A227]/15 via-black/25 to-black/60 p-5 md:p-6">
+      <div className={buyerSetup ? "mx-auto w-full max-w-lg" : "alpha-reveal-rise surface-panel mx-auto w-full max-w-6xl p-6 md:p-8"}>
+        {buyerSetup ? <h1 className="sr-only">{isAr ? "إعداد حساب المشتري" : "Set Up Buyer Access"}</h1> : <div className="rounded-2xl border border-[#C9A227]/30 bg-gradient-to-br from-[#C9A227]/15 via-black/25 to-black/60 p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="inline-flex items-center gap-1 rounded-full border border-[#C9A227]/40 bg-[#C9A227]/10 px-3 py-1 text-xs font-medium text-[#F4D87A]">
@@ -373,9 +382,9 @@ export function GuestOnboarding({
               {profileHint}
             </div>
           </div>
-        </div>
+        </div>}
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+        <div className={buyerSetup ? "grid gap-4" : "mt-6 grid gap-4 sm:grid-cols-2"}>
           <PremiumCard
             title={isBuyer ? (isAr ? "صلاحية المشتري" : "Buyer access") : (isAr ? "كن مشتريًا" : "Become a Buyer")}
             subtitle={needsBuyerWhatsApp
@@ -395,7 +404,7 @@ export function GuestOnboarding({
                     : "Request a code for the number you use in WhatsApp or WhatsApp Business. After verification, you'll return here."}
                 </p>
                 <Link
-                  href={`/${locale}/verify-account?redirectTo=${encodeURIComponent(`/${locale}/onboarding?mode=manage`)}`}
+                  href={`/${locale}/verify-account?redirectTo=${encodeURIComponent(`/${locale}${buyerSetup ? buyerSetupPath(buyerSetup.listingId) : "/onboarding?mode=manage"}`)}`}
                   className={buttonVariants()}
                 >
                   {isAr ? "توثيق رقم واتساب" : "Verify WhatsApp number"}
@@ -403,7 +412,7 @@ export function GuestOnboarding({
               </div>
             ) : null}
             {isBuyer ? (
-              <Button type="button" className="w-full" variant={needsBuyerWhatsApp ? "secondary" : "default"} onClick={() => router.replace("/dashboard")}>
+              <Button type="button" className="w-full" variant={needsBuyerWhatsApp ? "secondary" : "default"} onClick={() => router.replace(buyerSetup ? buyerMarketPath(buyerSetup.listingId) : "/dashboard")}>
                 {isAr ? "فتح مساحة المشتري" : "Open buyer workspace"}
               </Button>
             ) : !needsBuyerWhatsApp ? <div className="grid gap-2">
@@ -446,6 +455,7 @@ export function GuestOnboarding({
             {status ? <p className="mt-2 text-xs text-emerald-300">{currencyText(status)}</p> : null}
           </PremiumCard>
 
+          {!buyerSetup && <>
           <PremiumCard
             title={access.sellerWorkspace || sellerNeedsReview ? (isAr ? "حساب البائع" : "Seller account") : (isAr ? "التقدّم للحصول على صفة بائع" : "Apply for Seller Status")}
             subtitle={access.sellerWorkspace || sellerNeedsReview
@@ -761,6 +771,7 @@ export function GuestOnboarding({
               {isAr ? "المتابعة كضيف" : "Continue as Guest"}
             </Button>
           </PremiumCard> : null}
+          </>}
         </div>
       </div>
     </section>

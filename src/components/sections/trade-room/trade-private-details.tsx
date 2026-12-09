@@ -35,16 +35,16 @@ export function CopyTradeField({ label, value, direction = "ltr", onCopied }: {
 }
 
 /** Disclosure is local and temporary; authorization/redaction remains server-owned. */
-export function ProtectedWithdrawalDetails({ message }: { message: string }) {
+export function ProtectedWithdrawalDetails({ message, showOnAcceptance = false }: { message: string; showOnAcceptance?: boolean }) {
   const locale = useTradeRoomLocale("en");
   const t = (en: TradeRoomCopyKey, ar: string) => roomText(locale, locale === "ar" ? ar : en, en);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
-    setVisible(false);
+    setVisible(showOnAcceptance && document.visibilityState === "visible");
     const conceal = () => { if (document.visibilityState === "hidden") setVisible(false); };
     document.addEventListener("visibilitychange", conceal);
     return () => document.removeEventListener("visibilitychange", conceal);
-  }, [message]);
+  }, [message, showOnAcceptance]);
   return <div className="space-y-2" data-testid="protected-withdrawal-details">
     <Button type="button" variant="exchange-secondary" className="min-h-11 max-w-full whitespace-normal text-start" aria-expanded={visible} onClick={() => setVisible(value => !value)}>
       {visible ? <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" /> : <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />}
