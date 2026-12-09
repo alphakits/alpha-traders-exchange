@@ -401,12 +401,12 @@
       "scheduledAt": "2026-12-09T19:00:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "4.00%–4.25%",
       "previous": "3.75%–4.00%",
       "revised": null,
       "reference": "Meeting of 8–9 Dec 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-december.htm"
+      "publishedAt": "2026-12-09T19:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm"
     },
     {
       "id": "official-fed-fomc-projections-20261209",
@@ -420,8 +420,12 @@
       "previous": null,
       "revised": null,
       "reference": "December 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+      "publishedAt": "2026-12-09T19:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209b.htm",
+      "outcome": {
+        "en": "The December projections showed medians for 2027 of 2.5% real GDP growth, 4.2% unemployment, 2.4% PCE inflation and 2.7% core PCE inflation. The median projected federal funds rate for end-2027 was 4.6%.",
+        "ar": "أظهرت توقعات ديسمبر متوسطات لعام 2027 تبلغ 2.5% لنمو الناتج المحلي الحقيقي، و4.2% للبطالة، و2.4% لتضخم نفقات الاستهلاك الشخصي، و2.7% للتضخم الأساسي. وبلغ متوسط سعر الفائدة الفيدرالية المتوقع لنهاية 2027 نحو 4.6%."
+      }
     },
     {
       "id": "official-fed-fomc-press-conference-20261209",
@@ -844,5 +848,5 @@
       "sourceUrl": "https://www.bls.gov/schedule/2027/01_sched_list.htm"
     }
   ],
-  "resultsVerifiedAt": "2026-12-09T18:15:54Z"
+  "resultsVerifiedAt": "2026-12-09T19:24:00Z"
 }
