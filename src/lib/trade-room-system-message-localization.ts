@@ -17,6 +17,14 @@ export type LocalizedTradeRoomSystemMessage = {
 type LocalizedExactTemplate = Record<"ar" | "en", string>;
 
 const EXACT_SYSTEM_MESSAGES: Record<string, LocalizedExactTemplate> = {
+  "Seller accepted the Cardless ATM trade. The prepared withdrawal details are now available. Collect the ATM cash and confirm receipt to reveal the buyer wallet.": {
+    ar: "قبل البائع صفقة السحب دون بطاقة. بيانات السحب متاحة الآن. اسحب النقد ثم أكّد الاستلام لإظهار محفظة المشتري.",
+    en: "Seller accepted the Cardless ATM trade. The prepared withdrawal details are now available. Collect the ATM cash and confirm receipt to reveal the buyer wallet.",
+  },
+  "Prepared withdrawal details shared after seller acceptance": {
+    ar: "تمت مشاركة بيانات السحب عند قبول البائع.",
+    en: "Prepared withdrawal details shared after seller acceptance",
+  },
   "Buyer accepted the seller's counteroffer.": {
     en: "Buyer accepted the seller's counteroffer.",
     ar: "وافق المشتري على العرض المقابل الذي قدّمه البائع.",

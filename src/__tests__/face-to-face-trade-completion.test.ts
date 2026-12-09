@@ -1839,6 +1839,49 @@ describe("guided cash-trade completion", () => {
     expect(currentSnapshot().purchaseRequests).toHaveLength(0);
   });
 
+  it.each(["listing_price", "buyer_offer"] as const)("releases authorized ATM details once on seller acceptance of the original %s", async priceMode => {
+    const { request } = await readyRequest({ cardlessReleaseOnAcceptance: true, priceMode,
+      ...(priceMode === "buyer_offer" ? { offeredPrice: "3.20" } : {}) });
+    const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
+    const read = () => getTradeRoomData({ purchaseRequestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller", markMessagesRead: false });
+    expect(JSON.stringify(await read())).not.toContain("482913");
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
+    const result = await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
+    expect(result.request).toMatchObject({ status: "payment_sent", sensitivePaymentKind: "cardless_code", cardlessCodeAwaitingBuyerConfirmation: false });
+    const room = await read();
+    expect(room.request.paymentSentAt).toBeTruthy();
+    expect(room.request.sensitivePaymentSharedAt).toBe(room.request.paymentSentAt);
+    expect(room.request.fundsReceivedAt).toBeUndefined();
+    expect(room.request.buyerReceivingWalletAddress).toBeFalsy();
+    const details = room.messages.filter(message => message.credentialKind === "cardless_code");
+    expect(details).toHaveLength(1);
+    expect(details[0].message).toContain("482913");
+    expect(details[0].message).toContain("25/08/1995");
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
+    for (const id of [OUTSIDER_ID, OWNER_ID]) {
+      expect(JSON.stringify(sanitizePurchaseRequestForActor(result.request, id, id === OWNER_ID ? "owner" : "approved_seller"))).not.toContain("482913");
+    }
+    const replay = await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
+    expect(replay.statusChanged).toBe(false);
+    expect(replay.request.timeline.filter(entry => entry.type === "payment_sent")).toHaveLength(1);
+    await expect(updatePurchaseRequestStatus({ ...seller, nextStatus: "cancelled" })).rejects.toThrow();
+    expect(currentSnapshot().commissionRecords).toHaveLength(0);
+    await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
+    const collected = await read();
+    expect(collected.request.buyerReceivingWalletAddress).toBe(request.buyerReceivingWalletAddress);
+    expect(JSON.stringify(collected)).not.toContain("482913");
+  });
+
+  it("does not release ATM details when a cancellation wins or a different actor attempts to accept", async () => {
+    const { request } = await readyRequest({ cardlessReleaseOnAcceptance: true });
+    const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
+    await expect(updatePurchaseRequestStatus({ ...seller, actorUserId: OUTSIDER_ID, nextStatus: "accepted" })).rejects.toThrow();
+    await updatePurchaseRequestStatus({ requestId: request.id, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "cancelled" });
+    await expect(updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" })).rejects.toThrow();
+    expect(currentSnapshot().purchaseRequests[0].sensitivePaymentSharedAt).toBeUndefined();
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
+  });
+
   it("keeps prepared withdrawal details private after acceptance until the buyer confirms sending them", async () => {
     const { request } = await readyRequest();
     const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };

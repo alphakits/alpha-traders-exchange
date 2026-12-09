@@ -11387,7 +11387,16 @@ export function assertBuyerEligibleForDemand(db: AlphaExchangeDb, userId: string
   if (getSellerPurchaseCommissionBlock(db, userId)) throw new TradeBlockedError("SELLER_COMMISSION_DUE", "Pay your pending seller commission before requesting a purchase.");
 }
 
+// Store the buyer's authorization inside the authenticated ciphertext, bound to
+// this request and these terms. A legacy code alone never authorizes release.
+function cardlessAcceptanceTerms(request: PurchaseRequest) {
+  return JSON.stringify(["accept-v1", request.id, request.listingId, request.buyerId, request.sellerId,
+    request.bankName, request.fiatAmount, request.currency, request.usdtAmount, request.pricePerUsdt,
+    request.network, request.buyerReceivingWalletAddress, request.feePolicyVersion]);
+}
+
 export async function createPurchaseRequest(input: {
+  cardlessReleaseOnAcceptance?: boolean;
   clientPlatform?: "mobile";
   usdtDemandId?: string;
   usdtDemandOfferId?: string;
@@ -11729,7 +11738,11 @@ export async function createPurchaseRequest(input: {
   };
   if (preparedCardless?.ok) {
     const messageId = `trade-credential-${randomUUID()}`;
-    const payload = JSON.stringify({ ...preparedCardless.details, ilsAmount: cardlessIlsAmount });
+    const payload = JSON.stringify({
+      ...preparedCardless.details, ilsAmount: cardlessIlsAmount,
+      ...(input.cardlessReleaseOnAcceptance === true && input.actorUserId === request.buyerId
+        ? { releaseTerms: cardlessAcceptanceTerms(request) } : {}),
+    });
     // Keep encrypted details inside the request until acceptance. They are never
     // included in notifications, logs, or a pending seller response.
     request.messages = [{
@@ -15421,6 +15434,7 @@ async function updatePurchaseRequestStatusAttempt(
       });
     }
     const preparedCredential = isAtmTrade ? (next.messages ?? []).find((message) => message.credentialKind === "cardless_code") : undefined;
+    let releaseOnAcceptance = false;
     if (preparedCredential) {
       const payload = decryptCardlessCredential(preparedCredential.message, request.id, preparedCredential.id);
       let prepared: Record<string, unknown> = {};
@@ -15428,9 +15442,11 @@ async function updatePurchaseRequestStatusAttempt(
       if (!parseCardlessWithdrawalDetails(prepared).ok || !validateCardlessIlsAmount(prepared.ilsAmount, next.fiatAmount)) {
         throw new TradeBlockedError("CARDLESS_DETAILS_UNAVAILABLE", "The protected withdrawal details are unavailable. Ask the buyer to cancel this pending request and submit again.", request.id);
       }
+      releaseOnAcceptance = isSeller && !isBuyer && !acceptingCounter && listing.sellerId === request.sellerId
+        && currentStatus === "pending" && preparedCredential.senderUserId === request.buyerId
+        && preparedCredential.purchaseRequestId === request.id && preparedCredential.confidential === true
+        && prepared.releaseTerms === cardlessAcceptanceTerms(next);
     }
-    // Acceptance reserves inventory; only a later buyer command can disclose
-    // prepared ATM credentials and cross the irreversible payment boundary.
     next.status = "accepted";
     next.cardlessCodeAwaitingBuyerConfirmation = Boolean(preparedCredential);
     const isPriceOffer = next.priceMode === "buyer_offer";
@@ -15465,10 +15481,31 @@ async function updatePurchaseRequestStatusAttempt(
         : isPriceOffer ? `Seller accepted the price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT` : "Seller accepted request",
       createdAt: now,
     });
+    if (releaseOnAcceptance && preparedCredential) {
+      // The acceptance and disclosure are one commit. No cash receipt, wallet
+      // disclosure or settlement is inferred from this step.
+      const credential = { ...preparedCredential, sentAt: now, readByUserIds: [request.buyerId],
+        deliveredAt: undefined, seenAt: undefined };
+      next.messages = [credential, ...(next.messages ?? []).filter(entry => entry.credentialKind !== "cardless_code")];
+      db.tradeMessages = [credential, ...(db.tradeMessages ?? []).filter(entry =>
+        entry.purchaseRequestId !== request.id || entry.credentialKind !== "cardless_code")];
+      next.status = "payment_sent";
+      next.cardlessCodeAwaitingBuyerConfirmation = false;
+      next.sensitivePaymentSharedAt = now;
+      next.sensitivePaymentKind = "cardless_code";
+      next.paymentSentAt = now;
+      listing.status = "in_trade";
+      appendTradeTimelineEntry(next, {
+        type: "payment_sent", actorUserId: input.actorUserId, actorRole,
+        message: "Prepared withdrawal details shared after seller acceptance", createdAt: now,
+      });
+    }
     appendSystemTradeMessage(db, next, {
       senderUserId: input.actorUserId,
       senderRole: actorRole,
-      message: acceptingCounter ? "Buyer accepted the seller's counteroffer. Follow the next step in the Trade Room."
+      message: releaseOnAcceptance
+        ? "Seller accepted the Cardless ATM trade. The prepared withdrawal details are now available. Collect the ATM cash and confirm receipt to reveal the buyer wallet."
+        : acceptingCounter ? "Buyer accepted the seller's counteroffer. Follow the next step in the Trade Room."
         : isFaceToFaceTrade
         ? "Seller accepted the Face-to-Face trade. Buyer hands over the full cash total. Seller can confirm receipt without waiting for the buyer button, then sends the full USDT amount to the revealed wallet and completes the trade. No photo is required."
         : isAtmTrade
@@ -15492,7 +15529,9 @@ async function updatePurchaseRequestStatusAttempt(
         category: "trade",
         forceInApp: true,
         title: isPriceOffer ? "Price offer accepted" : "Trade request accepted",
-        message: isPriceOffer
+        message: releaseOnAcceptance
+          ? "The seller accepted and can now collect your prepared ATM withdrawal. Your wallet remains hidden until cash collection is confirmed."
+          : isPriceOffer
           ? `Seller accepted your price offer of ₪${next.pricePerUsdt ?? next.listingPriceAtRequest} per USDT. You can now continue in the Trade Room.`
           : isFaceToFaceTrade
             ? "Your meeting is ready. After handing over the cash, confirm it in the Trade Room. No photo is required."
@@ -16203,6 +16242,11 @@ async function updatePurchaseRequestStatusAttempt(
         if (input.nextStatus === "accepted") {
           assertTradeParticipantsWhatsAppProof(canonicalSnapshot, canonicalRequest.buyerId, canonicalRequest.sellerId, input.actorUserId);
           assertWiseTradeSnapshotCurrent(canonicalSnapshot, canonicalListing, canonicalRequest);
+          if (next.status === "payment_sent" && (cardlessAcceptanceTerms(canonicalRequest) !== cardlessAcceptanceTerms(next)
+            || canonicalRequest.messages?.find(entry => entry.credentialKind === "cardless_code")?.message
+              !== next.messages?.find(entry => entry.credentialKind === "cardless_code")?.message)) {
+            throw new ConcurrentTradeMutationError();
+          }
           if (acceptingCounter) acceptedCounterQuote(canonicalRequest, canonicalListing);
           if (canonicalListing) assertSellerTradeCapacity(canonicalSnapshot, canonicalListing, next.usdtAmount, canonicalRequest.id);
           const canonicalPendingCommissionCount = getSellerPendingCommissionCount(canonicalSnapshot, request.sellerId);

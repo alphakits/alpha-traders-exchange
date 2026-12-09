@@ -6,7 +6,7 @@ import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
 
 import { isTradeRoomLocale, roomText, type TradeRoomLocale } from "@/lib/trade-room-copy";
 import { TradeRoomLanguageSelect, TradeRoomLocaleProvider, useTradeRoomLocale } from "./trade-room-locale";
-import { confirmsTradeRoomStatus, getSmartTradeGuidance, isKnownTradeRoomStatus } from "@/lib/smart-trade-guidance";
+import { isCardlessAcceptanceRelease, confirmsTradeRoomStatus, getSmartTradeGuidance, isKnownTradeRoomStatus } from "@/lib/smart-trade-guidance";
 import { SmartTradeGuide, tradeGuideBlockMessage, tradeGuideNextActor, tradeRecordedPaymentNotice } from "./smart-trade-guide";
 import { TradeRoomParticipants } from "./trade-room-participants";
 import { TradeRoomMobileNavigation } from "./trade-room-mobile-navigation";
@@ -217,7 +217,7 @@ const CASH_TRADE_STEP_ORDER: TradeStep[] = [
 
 const CARDLESS_ATM_TRADE_STEP_ORDER: TradeStep[] = CASH_TRADE_STEP_ORDER.map((step) => (
   step.id === "payment"
-    ? { ...step, label: { en: "Buyer Confirmed Code", ar: "أكد المشتري إرسال الرمز" } }
+    ? { ...step, label: { en: "Withdrawal details shared", ar: "تمت مشاركة بيانات السحب" } }
     : step
 ));
 
@@ -388,8 +388,8 @@ export function getPrimaryAction(request: PurchaseRequest, actorUserId: string, 
       mode: "status",
       nextStatus: "accepted",
       confirmationMessage: roomLocale === "he"
-        ? `יש לשלוח ${request.usdtAmount} USDT ברשת ${request.network}. ${isAtm ? "לאחר האישור, המתינו שהקונה יאשר שליחת פרטי המשיכה לפני איסוף המזומן." : "לאשר את התנאים האלה?"}`
-        : roomText(roomLocale, isAr ? `سترسل ${request.usdtAmount} USDT على شبكة ${request.network}. ${isAtm ? "بعد القبول، انتظر تأكيد المشتري إرسال بيانات السحب قبل جمع النقد." : "هل توافق؟"}` : `You will send ${request.usdtAmount} USDT on ${request.network}. ${isAtm ? "After accepting, wait for the buyer to confirm sending the withdrawal details before collecting cash." : "Accept these terms?"}`, "You will send {0} USDT on {1}. {2}", [request.usdtAmount, request.network, isAtm ? "After accepting, wait for the buyer to confirm sending the withdrawal details before collecting cash." : "Accept these terms?"]),
+        ? `יש לשלוח ${request.usdtAmount} USDT ברשת ${request.network}. ${isAtm ? "לאחר האישור, בדקו את פרטי המשיכה המוגנים. אשרו קבלה רק לאחר משיכת מלוא המזומן." : "לאשר את התנאים האלה?"}`
+        : roomText(roomLocale, isAr ? `سترسل ${request.usdtAmount} USDT على شبكة ${request.network}. ${isAtm ? "بعد القبول، راجع بيانات السحب المحمية. لا تؤكد الاستلام إلا بعد سحب المبلغ كاملًا." : "هل توافق؟"}` : `You will send ${request.usdtAmount} USDT on ${request.network}. ${isAtm ? "After accepting, check the protected withdrawal panel. Confirm receipt only after collecting the full cash amount." : "Accept these terms?"}`, "You will send {0} USDT on {1}. {2}", [request.usdtAmount, request.network, isAtm ? "After accepting, check the protected withdrawal panel. Confirm receipt only after collecting the full cash amount." : "Accept these terms?"]),
     };
   }
 
@@ -570,7 +570,7 @@ function getDeliveryConfirmation(request: PurchaseRequest, isAr: boolean, roomLo
   if (request.status === "pending") {
     return roomText(roomLocale, isAr ? "تم إرسال إشعار للبائع. تتم معالجة البريد الإلكتروني في الخلفية." : "Seller notification sent. Email delivery is processed in the background.", "Seller notification sent. Email delivery is processed in the background.");
   }
-  if (request.status === "accepted" || request.status === "declined") {
+  if (request.status === "accepted" || request.status === "declined" || isCardlessAcceptanceRelease(request)) {
     return roomText(roomLocale, isAr ? "تم إرسال إشعار للمشتري. تتم معالجة البريد الإلكتروني في الخلفية." : "Buyer notification sent. Email delivery is processed in the background.", "Buyer notification sent. Email delivery is processed in the background.");
   }
   if (request.status === "payment_sent") {
@@ -640,14 +640,16 @@ function getStatusBannerContent(request: PurchaseRequest, isSeller: boolean, isA
             ? (roomText(roomLocale, isAr ? "لا تؤكد قبل خروج كامل المبلغ من الصراف. بعد التأكيد سيظهر عنوان محفظة المشتري." : "Do not confirm until the full amount is collected from the ATM. The buyer wallet appears after confirmation.", "Do not confirm until the full amount is collected from the ATM. The buyer wallet appears after confirmation."))
             : (roomText(roomLocale, isAr ? "لا تؤكد قبل استلام كامل المبلغ فعليًا. بعد التأكيد سيظهر عنوان محفظة المشتري." : "Do not confirm until you physically receive the full amount. The buyer wallet appears after confirmation.", "Do not confirm until you physically receive the full amount. The buyer wallet appears after confirmation.")),
           yourAction: primaryAction?.label ?? (roomText(roomLocale, isAr ? "تأكيد استلام النقد" : "Confirm cash received", "Confirm cash received")),
-          counterpartyAction: roomText(roomLocale, isAr ? "المشتري أكّد التسليم" : "Buyer confirmed the handover", "Buyer confirmed the handover"),
+          counterpartyAction: isAtm ? roomText(roomLocale, isAr ? "تمت مشاركة بيانات السحب" : "Withdrawal details shared", "Withdrawal details shared")
+            : roomText(roomLocale, isAr ? "المشتري أكّد التسليم" : "Buyer confirmed the handover", "Buyer confirmed the handover"),
           tradeStatus: currentStatus,
         }
       : {
           icon: "⏳",
           title: roomText(roomLocale, isAr ? "الحالة الحالية" : "Current Status", "Current Status"),
           headline: roomText(roomLocale, isAr ? "بانتظار البائع لتأكيد استلام النقد" : "Waiting for Seller to Confirm the Cash", "Waiting for Seller to Confirm the Cash"),
-          detail: roomText(roomLocale, isAr ? "تم حفظ تأكيدك وإبلاغ البائع. لا يلزم رفع أي صورة." : "Your confirmation is saved and the seller was notified. No photo is required.", "Your confirmation is saved and the seller was notified. No photo is required."),
+          detail: isAtm ? roomText(roomLocale, isAr ? "بيانات السحب متاحة للبائع. لا ترسل رمزًا آخر." : "The seller has the withdrawal details. Do not send another code.", "The seller has the withdrawal details. Do not send another code.")
+            : roomText(roomLocale, isAr ? "تم حفظ تأكيدك وإبلاغ البائع. لا يلزم رفع أي صورة." : "Your confirmation is saved and the seller was notified. No photo is required.", "Your confirmation is saved and the seller was notified. No photo is required."),
           yourAction: roomText(roomLocale, isAr ? "لا يوجد إجراء الآن" : "No action now", "No action now"),
           counterpartyAction: roomText(roomLocale, isAr ? "البائع يتحقق من النقد" : "Seller is verifying the cash", "Seller is verifying the cash"),
           tradeStatus: currentStatus,
@@ -1078,6 +1080,13 @@ function applyRequestToRoom(room: TradeRoomData, nextRequest: PurchaseRequest): 
   return {
     ...room,
     request: nextRequest,
+    // Apply the server's participant-specific credential immediately, and
+    // remove it on cash collection without waiting for a stream refresh.
+    messages: isCardlessAtmPaymentMethod(nextRequest.paymentMethod)
+      ? [...room.messages.filter(entry => entry.credentialKind !== "cardless_code"),
+        ...(nextRequest.status === "payment_sent"
+          ? (nextRequest.messages ?? []).filter(entry => entry.credentialKind === "cardless_code") : [])]
+      : room.messages,
     deadlineAt,
     timeRemainingSeconds,
     releaseDeadlineActive,
@@ -3743,7 +3752,7 @@ function TradeRoomPageSession({
                 {isCardlessAtmTrade && isSeller && request.status === "payment_sent" && guidance?.block === null ? room.messages.filter(message => message.credentialKind === "cardless_code").map(message => (
                   <div key={message.id} data-testid="trade-current-withdrawal" className="space-y-2 rounded-xl border border-emerald-400/25 bg-emerald-400/5 p-3">
                     <p className="text-sm font-semibold">{roomText(roomLocale, isAr ? "بنك السحب" : "Withdrawal bank", "Withdrawal bank")}: <bdi dir="auto">{requestBankNamesLabel}</bdi> · <bdi dir="ltr">{request.currency} {request.fiatAmount}</bdi></p>
-                    <ProtectedWithdrawalDetails message={message.message} />
+                    <ProtectedWithdrawalDetails message={message.message} showOnAcceptance={isCardlessAcceptanceRelease(request)} />
                   </div>
                 )) : null}
                 {isCardlessAtmTrade && isActorBuyer && request.status === "accepted" && !hasPendingTradeTerms ? (
@@ -4406,8 +4415,8 @@ function TradeRoomPageSession({
                         {currencyText(isFaceToFaceTrade
                           ? (roomText(roomLocale, isAr ? "💵 يسلّم المشتري إجمالي النقد ← يؤكد البائع استلامه دون انتظار زر المشتري ← يرسل USDT إلى المحفظة الظاهرة ← ✅ يكمل الصفقة." : "💵 Buyer hands over the full cash total → Seller confirms receipt without waiting for the buyer’s button → Seller sends USDT to the revealed wallet → ✅ Complete trade.", "💵 Buyer hands over the full cash total → Seller confirms receipt without waiting for the buyer’s button → Seller sends USDT to the revealed wallet → ✅ Complete trade."))
                           : roomText(roomLocale, isAr
-                          ? "1) يؤكد المشتري النقد أو الرمز. 2) يؤكد البائع استلام النقد. 3) تظهر المحفظة. 4) يؤكد البائع إرسال USDT. 5) يحدد البائع الصفقة كمكتملة."
-                          : "1) Buyer confirms the withdrawal code. 2) Seller confirms full cash receipt. 3) Wallet is revealed. 4) Seller confirms USDT sent. 5) Seller marks the trade completed.", "1) Buyer confirms the withdrawal code. 2) Seller confirms full cash receipt. 3) Wallet is revealed. 4) Seller confirms USDT sent. 5) Seller marks the trade completed."))}
+                          ? "استخدم بيانات السحب المحمية. أكّد فقط بعد استلام كامل النقد، ثم أرسل USDT للمحفظة الظاهرة وأكمل الصفقة."
+                          : "Use the protected withdrawal details. Confirm only after collecting the full cash amount. Then send USDT to the revealed wallet and complete the trade.", "Use the protected withdrawal details. Confirm only after collecting the full cash amount. Then send USDT to the revealed wallet and complete the trade."))}
                       </p>
                       <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-amber-100">
                         {roomText(roomLocale, isAr
@@ -4495,8 +4504,8 @@ function TradeRoomPageSession({
                   </>
                 ) : isCardlessAtmTrade ? (
                   <>
-                    <p>{roomText(roomLocale, isAr ? "أرسل رمز السحب باستخدام الإجراء المحمي فقط. يؤكد البائع بعد استلام النقد فعليًا، وعندها فقط يظهر عنوان المحفظة." : "Send the withdrawal code only with the protected action. The seller confirms only after collecting the cash; only then is the wallet revealed.", "Send the withdrawal code only with the protected action. The seller confirms only after collecting the cash; only then is the wallet revealed.")}</p>
-                    <p>{roomText(roomLocale, isAr ? "لا يلزم رفع صورة. بعد تأكيد المشتري إرسال الرمز لا يمكن الإلغاء العادي؛ افتح نزاعًا إذا ظهرت مشكلة." : "No photo is required. After the buyer confirms sending the code, normal cancellation is locked; open a dispute if anything goes wrong.", "No photo is required. After the buyer confirms sending the code, normal cancellation is locked; open a dispute if anything goes wrong.")}</p>
+                    <p>{roomText(roomLocale, isAr ? "احتفظ بالرمز في القسم المحمي ولا ترسله في المحادثة. تظهر المحفظة بعد تأكيد البائع استلام النقد." : "Keep the code in the protected panel. Never send it in chat. The wallet appears after the seller confirms cash collection.", "Keep the code in the protected panel. Never send it in chat. The wallet appears after the seller confirms cash collection.")}</p>
+                    <p>{roomText(roomLocale, isAr ? "بعد مشاركة البيانات لا يمكن الإلغاء العادي. افتح نزاعًا إذا ظهرت مشكلة." : "Once the details are shared, normal cancellation is locked. Open a dispute if anything goes wrong.", "Once the details are shared, normal cancellation is locked. Open a dispute if anything goes wrong.")}</p>
                   </>
                 ) : (
                   <>

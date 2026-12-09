@@ -81,9 +81,9 @@ const steps = {
     he: { title: "ממתינים לקוד המשיכה", instruction: "הקונה צריך לאשר תחילה את שליחת הפרטים המוגנים. עדיין אין למשוך מזומן או לשלוח USDT." },
   },
   atmCollect: {
-    en: { title: "Withdraw the cash, then confirm", instruction: "Reveal the protected code below and collect the full amount at the selected bank. Confirm only when the cash is in your hands." },
-    ar: { title: "اسحب النقد، وبعدها أكد", instruction: "أظهر الرمز المحمي تحت واسحب المبلغ كامل من البنك المحدد. أكد فقط لما يكون النقد بإيدك." },
-    he: { title: "משכו את המזומן, ואז אשרו", instruction: "הציגו את הקוד המוגן למטה ומשכו את הסכום המלא בבנק שנבחר. אשרו רק כשהמזומן בידיכם." },
+    en: { title: "Withdraw the cash, then confirm", instruction: "Use the protected details below to collect the full amount at the selected bank. Confirm only when the cash is in your hands." },
+    ar: { title: "اسحب النقد، وبعدها أكد", instruction: "استخدم بيانات السحب المحمية أدناه واسحب المبلغ كامل من البنك المحدد. أكد فقط لما يكون النقد بإيدك." },
+    he: { title: "משכו את המזומן, ואז אשרו", instruction: "השתמשו בפרטי המשיכה המוגנים למטה ומשכו את הסכום המלא בבנק שנבחר. אשרו רק כשהמזומן בידיכם." },
   },
   atmBuyerWait: {
     en: { title: "Code sent — waiting for cash collection", instruction: "The seller has your withdrawal details. Do not create another code. The seller confirms collection before sending USDT." },

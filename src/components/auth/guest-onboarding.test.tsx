@@ -186,3 +186,60 @@ describe("GuestOnboarding canonical session refresh", () => {
     });
   });
 });
+
+describe("marketplace buyer setup", () => {
+  const pageFor = async (locale: string, listing = "listing-222") => {
+    const { default: page } = await import("@/app/[locale]/onboarding/page");
+    return page({ params: Promise.resolve({ locale }), searchParams: Promise.resolve({ mode: "buyer", listing }) });
+  };
+
+  it.each([["en", "guest"], ["ar", "student"]] as const)("shows only activation after a previous choice and returns to the card in %s", async (locale, role) => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "false");
+    const replace = vi.fn();
+    const original = window.location;
+    const user = { role, roles: [role], emailVerified: true, sellerStatus: "buyer", onboardingSelection: role };
+    mocks.getCurrentSessionUser.mockResolvedValue(user);
+    mocks.useOptionalCanonicalSession.mockReturnValue({ user });
+    Object.defineProperty(window, "location", { configurable: true, value: { ...original, replace } });
+    try {
+      sessionStorage.setItem("post_onboarding_redirect", "/academy");
+      const api = vi.fn().mockResolvedValueOnce(Response.json({ error: "Denied" }, { status: 403 }))
+        .mockResolvedValueOnce(Response.json({ ok: true, user: { role: "buyer" } }));
+      vi.stubGlobal("fetch", api);
+      render(await pageFor(locale));
+      expect(screen.getAllByRole("article")).toHaveLength(1);
+      const fields = screen.getAllByRole("textbox");
+      fireEvent.change(fields[0], { target: { value: "Sample" } });
+      fireEvent.change(fields[1], { target: { value: "Buyer" } });
+      const activate = screen.getByRole("button", { name: locale === "ar" ? "المتابعة كمشتري" : "Continue as Buyer" });
+      fireEvent.click(activate);
+      await screen.findByRole("alert");
+      expect(replace).not.toHaveBeenCalled();
+      fireEvent.click(activate);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith(`/${locale}/usdt-exchange?buyerListing=listing-222`));
+      expect(sessionStorage.getItem("post_onboarding_redirect")).toBeNull();
+      expect(api).toHaveBeenCalledWith("/api/auth/onboarding/buyer/activate", expect.objectContaining({ method: "POST" }));
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      sessionStorage.removeItem("post_onboarding_redirect");
+    }
+  });
+
+  it("uses only internal destinations and rechecks sign-in, verification and an already active role", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "false");
+    try {
+      const account = { role: "buyer", roles: ["buyer"], emailVerified: true };
+      mocks.getCurrentSessionUser.mockResolvedValue(null);
+      await expect(pageFor("ar")).rejects.toMatchObject({ digest: expect.stringContaining("/ar/login?redirectTo=%2Far%2Fonboarding%3Fmode%3Dbuyer%26listing%3Dlisting-222") });
+      mocks.getCurrentSessionUser.mockResolvedValue({ ...account, emailVerified: false });
+      await expect(pageFor("en")).rejects.toMatchObject({ digest: expect.stringContaining("/en/verify-account?redirectTo=%2Fen%2Fonboarding%3Fmode%3Dbuyer%26listing%3Dlisting-222") });
+      mocks.getCurrentSessionUser.mockResolvedValue(account);
+      await expect(pageFor("en", "//outside.test")).rejects.toMatchObject({ digest: expect.stringContaining("/en/usdt-exchange;") });
+      await expect(pageFor("ar")).rejects.toMatchObject({ digest: expect.stringContaining("/ar/usdt-exchange?buyerListing=listing-222") });
+      vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+      await expect(pageFor("en")).rejects.toMatchObject({ digest: expect.stringContaining("/en/verify-account?redirectTo=") });
+    } finally { vi.unstubAllEnvs(); }
+  });
+});

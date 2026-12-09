@@ -105,3 +105,19 @@ it("accepts only canonical, matching acknowledgements and server completion term
     expect(confirmsTradeRoomStatus(request, { ...request, status }, "completed")).toBe(true);
   }
 });
+
+it("recognizes the atomic ATM acceptance but rejects unconfirmed or unrelated payment transitions", () => {
+  const atm = { ...request, paymentMethod: "Cardless ATM Withdrawal" };
+  const time = request.createdAt;
+  const receipt: PurchaseRequest = { ...atm, status: "payment_sent", tradeCreatedAt: time,
+    paymentSentAt: time, sensitivePaymentSharedAt: time, sensitivePaymentKind: "cardless_code",
+    cardlessCodeAwaitingBuyerConfirmation: false };
+  expect(confirmsTradeRoomStatus(atm, receipt, "accepted")).toBe(true);
+  for (const change of [{ sellerId: "other" }, { listingId: "other" }, { paymentSentAt: undefined },
+    { cardlessCodeAwaitingBuyerConfirmation: true }, { fiatAmount: "555.00" }, { sensitivePaymentSharedAt: undefined }]) {
+    expect(confirmsTradeRoomStatus(atm, { ...receipt, ...change }, "accepted")).toBe(false);
+  }
+  expect(confirmsTradeRoomStatus(request, { ...receipt, paymentMethod: "Bank Transfer" }, "accepted")).toBe(false);
+  expect(getPrimaryAction(receipt, receipt.sellerId, false, false)).toMatchObject({ mode: "status", nextStatus: "funds_received" });
+  expect(getPrimaryAction(receipt, receipt.buyerId, false, false)).toBeNull();
+});
