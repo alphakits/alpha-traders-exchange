@@ -13,6 +13,9 @@ RUN if [ ! -f railway.json ]; then cp scripts/build-fixtures/railway-worker-conf
     if [ ! -f railway.web.json ]; then cp scripts/build-fixtures/railway-web-config.json railway.web.json; fi
 RUN npm ci --include=dev
 
+# Exercise trusted ingress, VPN classification and sign-in protection before promotion.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/client-ip.test.ts src/lib/network-access.test.ts src/lib/network-access-env.test.ts src/lib/network-access-ipregistry.test.ts src/__tests__/middleware-network-access.test.ts
+
 # Verify bounded live market data, reconnect behavior, and the compact room shell.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/crypto-market-data.test.ts src/lib/crypto-market-snapshot.test.ts src/lib/crypto-market-client.test.ts src/lib/crypto-market-motion.test.ts src/app/api/market/prices/route.test.ts src/components/layout/focused-trade-shell.test.tsx
 
