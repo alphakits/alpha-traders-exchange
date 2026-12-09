@@ -80,6 +80,15 @@ export function getSmartTradeGuidance(input: {
   };
 }
 
+/** Both steps are committed together only for a buyer-authorized ATM acceptance. */
+export function isCardlessAcceptanceRelease(request: PurchaseRequest) {
+  return request.status === "payment_sent"
+    && normalizeMarketplacePaymentMethod(request.paymentMethod) === "Cardless ATM Withdrawal"
+    && request.sensitivePaymentKind === "cardless_code" && request.cardlessCodeAwaitingBuyerConfirmation === false
+    && Boolean(request.tradeCreatedAt && Number.isFinite(Date.parse(request.tradeCreatedAt)))
+    && request.tradeCreatedAt === request.paymentSentAt && request.paymentSentAt === request.sensitivePaymentSharedAt;
+}
+
 export function confirmsTradeRoomStatus(
   current: PurchaseRequest,
   received: PurchaseRequest | undefined,
@@ -89,7 +98,10 @@ export function confirmsTradeRoomStatus(
     && received.buyerId === current.buyerId && received.sellerId === current.sellerId
     && matchesTradeRoomFinancialTerms(current, received)
     && isKnownTradeRoomStatus(received.status)
-    && (received.status === expected || (expected === "completed" && ["review_open", "completed", "locked"].includes(received.status))));
+    && (received.status === expected
+      || (expected === "accepted" && current.status === "pending" && current.listingId === received.listingId
+        && isCardlessAcceptanceRelease(received))
+      || (expected === "completed" && ["review_open", "completed", "locked"].includes(received.status))));
 }
 
 export function matchesTradeRoomFinancialTerms(current: PurchaseRequest, received: PurchaseRequest) {

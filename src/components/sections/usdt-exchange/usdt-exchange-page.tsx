@@ -1,5 +1,6 @@
 "use client";
 
+import { buyerListingId, buyerSetupPath } from "@/lib/buyer-setup";
 import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
 
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
@@ -1106,10 +1107,10 @@ export function paymentMethodTradeInstruction(method: string, actor: "buyer" | "
   if (normalized === "Cardless ATM Withdrawal") {
     if (isAr) return actor === "seller"
       ? "السحب بلا بطاقة: أكّد فقط بعد سحب النقد فعليًا. ثم أكّد إرسال USDT وحدد الصفقة كمكتملة بزر منفصل. لا يلزم رفع صورة."
-      : "السحب بلا بطاقة: أرسل رمز السحب للبائع ثم أكّد ذلك من غرفة التداول. يؤكد البائع إرسال USDT ثم يُكمل الصفقة؛ لا يلزم منك تأكيد الاستلام أو رفع صورة.";
+      : "السحب بلا بطاقة: اتبع الخطوة الظاهرة في غرفة الصفقة. إذا وصلت بيانات السحب للبائع فلا تُرسل رمزًا آخر.";
     return actor === "seller"
       ? "Cardless ATM: confirm only after you collect the cash. Then confirm USDT sent and mark the trade completed with a separate button. No photo is required."
-      : "Cardless ATM: send the withdrawal code to the seller, then confirm it in the Trade Room. The seller confirms USDT sent and completes the trade; no buyer receipt confirmation or photo is required.";
+      : "Cardless ATM: follow the current step in the Trade Room. Once the seller has your withdrawal details, do not send another code.";
   }
   return isAr ? "اتبع الخط الزمني للصفقة وأكمل كل خطوة تحقق قبل المتابعة." : "Follow the trade timeline and complete each verification step before moving forward.";
 }
@@ -1442,7 +1443,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
           ) : (
             <Button variant="exchange"
               className="seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold"
-              disabled={isBuying || Boolean(requestBlockReason)}
+              disabled={isBuying || (!requiresBuyerSetup && Boolean(requestBlockReason))}
               onClick={() => onOpen(listing, "listing_price")}
               aria-label={requiresBuyerSetup ? (isAr ? "إعداد حساب المشتري" : "Set Up Buyer Access") : isAr ? `شراء USDT من ${safeText(listing.sellerDisplayName, "البائع")}` : `Buy USDT from ${safeText(listing.sellerDisplayName, "seller")}`}
             >
@@ -2970,7 +2971,7 @@ export function UsdtExchangePage({
   }, [hasSellerWorkspaceAccess, myListings]);
 
   useEffect(() => {
-    if (isLoadingListings || selectedListing || selectedListingIntentRef.current || !sessionUser) return;
+    if (isLoadingListings || selectedListing || selectedListingIntentRef.current || !sessionUser || !interfaceAccess.trading) return;
     if (typeof window === "undefined") return;
     const listingId = new URLSearchParams(window.location.search).get("listing");
     if (!listingId) return;
@@ -2995,7 +2996,7 @@ export function UsdtExchangePage({
       usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
-  }, [isAr, isLoadingListings, listings, selectedListing, sessionUser, setStatusMessage, updateListingSelectionQuery]);
+  }, [interfaceAccess.trading, isAr, isLoadingListings, listings, selectedListing, sessionUser, setStatusMessage, updateListingSelectionQuery]);
 
   useEffect(() => {
     if (deepLinkAppliedRef.current) return;
@@ -3184,6 +3185,34 @@ export function UsdtExchangePage({
     return filteredListings.slice(0, mobileVisibleListingsCount);
   }, [filteredListings, isMobileViewport, mobileVisibleListingsCount]);
 
+  // Reveal the original card, including later mobile batches, without starting a trade.
+  useEffect(() => {
+    if (isLoadingListings || isSessionResolving || !sessionUser) return;
+    const url = new URL(window.location.href);
+    const id = buyerListingId(url.searchParams.get("buyerListing")
+      ?? (!interfaceAccess.trading ? url.searchParams.get("listing") : null));
+    if (!id) return;
+    const index = filteredListings.findIndex(listing => listing.id === id);
+    if (index >= visibleListings.length) {
+      setMobileVisibleListingsCount(index + 1);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      if (window.location.href !== url.href) return;
+      url.searchParams.delete("buyerListing");
+      url.searchParams.delete("listing");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      const card = document.getElementById(`listing-${id}`);
+      if (card) {
+        const actions = card.querySelector(".compact-listing__actions") ?? card;
+        actions.scrollIntoView({ block: "center" });
+      } else {
+        setStatusMessage(isAr ? "هذا العرض لم يعد متاحًا." : "This listing is no longer available.");
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [filteredListings, interfaceAccess.trading, isAr, isLoadingListings, isSessionResolving, sessionUser, setStatusMessage, visibleListings.length]);
+
   const uniqueCurrencies = useMemo(
     () => Array.from(new Set(listings.map((l) => l.currency))).sort(),
     [listings]
@@ -3205,11 +3234,12 @@ export function UsdtExchangePage({
   }, [isSessionResolving, sessionResolutionError, sessionUser, setStatusMessage, isAr, router, tradeReturnPath]);
 
   const openListingModal = useCallback((listing: MarketplaceListing, priceMode: "listing_price" | "buyer_offer" = "listing_price") => {
-    if (!requireAuth()) return;
-    if (!interfaceAccess.trading) {
-      router.push("/onboarding");
+    if (!interfaceAccess.trading && !isSessionResolving) {
+      // A fresh server read also handles expired sessions and activation in another tab.
+      window.location.assign(`/${locale}${buyerSetupPath(listing.id)}`);
       return;
     }
+    if (!requireAuth()) return;
     const supportedMethods = normalizePaymentMethodList(listing.paymentMethods, listing.paymentMethod);
     const offerBounds = getPriceOfferBounds(listing.price);
     selectedListingIntentRef.current = listing.id;
@@ -3231,7 +3261,7 @@ export function UsdtExchangePage({
       usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
-  }, [requireAuth, interfaceAccess.trading, router, setStatusMessage, updateListingSelectionQuery]);
+  }, [requireAuth, interfaceAccess.trading, isSessionResolving, locale, setStatusMessage, updateListingSelectionQuery]);
 
   const handleManageOwnedListing = useCallback((listing: MarketplaceListing) => {
     if (!requireAuth()) return;
@@ -3287,7 +3317,7 @@ export function UsdtExchangePage({
     }
   }
 
-  async function submitPurchaseRequest() {
+  async function submitPurchaseRequest(cardlessReleaseOnAcceptance: boolean) {
     if (!selectedListing) return;
     if (selectedListing.bankTransferProvider === "wise" && (!wise.enabled || !wise.reviewedAccounts.some(account => account.id === buyerInfo.buyerWiseAccountId))) {
       setStatusMessage(isAr ? "اختر حساب Wise الشخصي الذي تمت مراجعة ملكيته لإرسال USD." : "Select your ownership-reviewed personal Wise account for sending USD.");
@@ -3356,6 +3386,7 @@ export function UsdtExchangePage({
             ...(selectedListing.bankTransferProvider === "wise" ? { currency: "USD", bankTransferProvider: "wise", buyerWiseAccountId: buyerInfo.buyerWiseAccountId } : {}),
             ...(isCardlessAtmPaymentMethod(selectedListingPaymentMethod) ? {
               bankName: buyerInfo.cardlessBankName,
+              cardlessReleaseOnAcceptance,
               cardlessWithdrawalCode: buyerInfo.cardlessWithdrawalCode,
               cardlessVerificationKind: buyerInfo.cardlessVerificationKind,
               cardlessVerificationValue: buyerInfo.cardlessVerificationValue,
@@ -3445,7 +3476,8 @@ export function UsdtExchangePage({
 
   async function handlePurchaseSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await submitPurchaseRequest();
+    const button = (event.nativeEvent as SubmitEvent).submitter;
+    await submitPurchaseRequest(button?.getAttribute("data-atm-release") === "on-acceptance");
   }
 
   const selectedOfferBounds = selectedListing ? getPriceOfferBounds(selectedListing.price) : null;
@@ -5418,7 +5450,7 @@ export function UsdtExchangePage({
       sessionEmail={sessionUser?.email ?? ""}
       methods={sellerApplicationMethods}
       onExpandedChange={setIsSellerApplicationExpanded}
-      onSetUpBuyer={() => router.push("/onboarding")}
+      onSetUpBuyer={() => window.location.assign(`/${locale}${buyerSetupPath()}`)}
       onFormChange={(field, value) => {
         sellerFormTouchedRef.current = true;
         setSellerForm((prev) => ({ ...prev, [field]: value }));

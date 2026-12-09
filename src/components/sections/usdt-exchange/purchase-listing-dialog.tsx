@@ -381,7 +381,12 @@ export function PurchaseListingDialog({
             </div>
             <div className="shrink-0 border-t border-white/10 bg-[#0B0B0B]/95 px-5 py-3 sm:px-6 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))]">
               <div className="grid gap-2">
-                <Button variant="exchange" type="submit" form="buy-usdt-form" className="min-h-11 w-full" disabled={purchaseDisabled}>{isSubmittingPurchase ? <Loader2 className="me-2 h-4 w-4 animate-spin" /> : null}{isSubmittingPurchase ? (isAr ? "جارٍ الإرسال..." : "Submitting...") : priceMode === "buyer_offer" ? (isAr ? "إرسال عرض السعر" : "Submit Price Offer") : (isAr ? "بدء الصفقة" : "Start Trade")}</Button>
+                {isCardless && <p id="atm-release-notice" className="text-sm leading-5 text-amber-100">
+                  {isAr
+                    ? "بإرسال الطلب، تسمح للبائع بسحب النقد. سيظهر له رمز السحب ورقم الهوية أو تاريخ الميلاد فور قبوله نفس الشروط. بعدها لا يمكنك الإلغاء العادي."
+                    : "By submitting, you authorize this seller to withdraw the cash. They’ll see your code and ID number or birth date when they accept these terms. You can’t cancel normally after that."}
+                </p>}
+                <Button variant="exchange" type="submit" form="buy-usdt-form" data-atm-release={isCardless ? "on-acceptance" : undefined} aria-describedby={isCardless ? "atm-release-notice" : undefined} className="min-h-11 w-full" disabled={purchaseDisabled}>{isSubmittingPurchase ? <Loader2 className="me-2 h-4 w-4 animate-spin" /> : null}{isSubmittingPurchase ? (isAr ? "جارٍ الإرسال..." : "Submitting...") : priceMode === "buyer_offer" ? (isAr ? "إرسال عرض السعر" : "Submit Price Offer") : (isAr ? "بدء الصفقة" : "Start Trade")}</Button>
               </div>
               <Button type="button" variant="exchange-secondary" className="mt-2 min-h-11 w-full" disabled={isSubmittingPurchase} onClick={onClose}>{isAr ? "إلغاء" : "Cancel"}</Button>
             </div>

@@ -64,6 +64,20 @@ describe("Wise USD purchase draft", () => {
   });
 });
 describe("prepared cardless purchase form", () => {
+  it.each(["listing_price", "buyer_offer"] as const)("ties release authorization to the informed %s submit button", priceMode => {
+    const submitted = vi.fn();
+    render(<Harness priceMode={priceMode} initialBuyerInfo={{ ...preparedBankCode, cardlessIlsAmount: "400", usdtAmount: "123.762376" }}
+      onSubmit={event => {
+        event.preventDefault();
+        submitted((event.nativeEvent as SubmitEvent).submitter?.getAttribute("data-atm-release"));
+      }} />);
+    const button = screen.getByRole("button", { name: priceMode === "buyer_offer" ? "Submit Price Offer" : "Start Trade" });
+    expect(button.getAttribute("aria-describedby")).toBe("atm-release-notice");
+    expect(document.getElementById("atm-release-notice")?.textContent).toContain("authorize this seller");
+    fireEvent.click(button);
+    expect(submitted).toHaveBeenCalledWith("on-acceptance");
+  });
+
   it("requires code, typed birth date and cash; recalculates USDT and clears the wallet when changing network", () => {
     render(<Harness />);
     const submit = screen.getByRole("button", { name: "Start Trade" }) as HTMLButtonElement;

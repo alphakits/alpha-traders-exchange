@@ -263,6 +263,43 @@ describe("compact Exchange home", () => {
     expect((document.getElementById("buyer-usdt-amount") as HTMLInputElement).value).toBe("200");
   });
 
+  it.each([[390, "en", "guest"], [1440, "ar", "student"]] as const)("routes a %dpx %s viewer to activation and reveals both actions on return", async (width, locale, role) => {
+    viewportWidth = width;
+    requests = [];
+    user = { ...buyer, role, roles: [role], emailVerified: true };
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    const listings = Array.from({ length: 10 }, (_, i) => ({
+      id: `listing-${i}`, sellerId: `seller-${i}`, sellerDisplayName: `AT-${i}`, photos: [],
+      originalAmount: "1000", availableAmount: "1000", price: "3.20", currency: "ILS", network: "TRC20",
+      paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"], minimumTrade: "100", maximumTrade: "1000",
+      sellerDescription: "", responseTime: "5 minutes", status: "active", approvalStatus: "approved",
+      createdAt: trade.createdAt, updatedAt: trade.updatedAt,
+    }));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === "/api/alpha-exchange/listings" ? Promise.resolve(Response.json({ listings })) : fallback(input, init)));
+    window.history.replaceState({}, "", `/${locale}/usdt-exchange?listing=listing-9`);
+    const page = render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    const actions = async () => {
+      await waitFor(() => expect(document.getElementById("listing-listing-9")).toBeTruthy());
+      return within(document.getElementById("listing-listing-9")!);
+    };
+    const before = await actions();
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    expect(before.queryByRole("button", { name: /Make a price offer to|تقديم عرض سعر إلى/ })).toBeNull();
+    fireEvent.click(before.getByRole("button", { name: locale === "en" ? "Set Up Buyer Access" : "إعداد حساب المشتري" }));
+    expect(assignDocument).toHaveBeenCalledWith(`/${locale}/onboarding?mode=buyer&listing=listing-9`);
+    page.unmount();
+    user = { ...buyer, emailVerified: true };
+    window.history.replaceState({}, "", `/${locale}/usdt-exchange?buyerListing=listing-9`);
+    render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    const after = await actions();
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(after.getByRole("button", { name: /Buy USDT from|شراء USDT من/ })).toBeTruthy();
+    expect(after.getByRole("button", { name: /Make a price offer to|تقديم عرض سعر إلى/ })).toBeTruthy();
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
   it.each([[390, "en"], [390, "ar"], [1440, "en"], [1440, "ar"]] as const)("restores a direct listing link and preserves a new offer after closing it (%dpx, %s)", async (width, locale) => {
     viewportWidth = width;
     requests = [];
