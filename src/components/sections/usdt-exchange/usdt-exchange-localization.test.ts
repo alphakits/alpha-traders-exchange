@@ -69,7 +69,15 @@ describe("USDT exchange localized mobile copy", () => {
   });
 
   it("keeps cash-trade dashboard guidance aligned with the no-photo Trade Room sequence", () => {
-    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", false)).toContain("send the withdrawal code to the seller");
+    const buyer = paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", false);
+    const buyerAr = paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", true);
+    expect(buyer).toContain("follow the current step in the Trade Room");
+    expect(buyer).toContain("do not send another code");
+    expect(buyer).not.toContain("send the withdrawal code to the seller");
+    expect(buyerAr).toContain("اتبع الخطوة الظاهرة في غرفة الصفقة");
+    expect(buyerAr).toContain("فلا تُرسل رمزًا آخر");
+    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", false)).toContain("confirm only after you collect the cash");
+    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", true)).toContain("أكّد فقط بعد سحب النقد فعليًا");
     expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", false)).toContain("No photo is required");
     expect(paymentMethodTradeInstruction("Face-to-Face (Meet in Person)", "buyer", false)).toContain("seller separately confirms USDT sent");
 
