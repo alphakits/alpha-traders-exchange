@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { readFileSync } from "node:fs";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({ pool: null as unknown }));
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => state.pool }));
 vi.mock("@/lib/structured-logging", () => ({ logEvent: vi.fn() }));
 
+import { logEvent } from "@/lib/structured-logging";
 import { POST } from "@/app/api/meta/whatsapp/webhook/route";
 import { CURRENT_WHATSAPP_CONSENT_VERSION, deliverWhatsAppNotification, getWhatsAppDeliveryOperationsSummary, runWhatsAppDeliverySweep, updateWhatsAppSubscription } from "@/lib/whatsapp-notifications";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
@@ -59,6 +60,7 @@ afterAll(async () => { await db?.close(); });
 
 beforeEach(async () => {
   send.mockReset();
+  vi.mocked(logEvent).mockClear();
   vi.stubGlobal("fetch", send);
   for (const [key, value] of Object.entries({
     ALPHA_EXCHANGE_WHATSAPP_PROVIDER: "meta",
@@ -92,7 +94,7 @@ async function notification(id: string): Promise<AlphaExchangeNotification> {
   const at = new Date().toISOString();
   const entry = {
     id, userId: user.id, category: "trade", relatedRequestId: "request",
-    whatsappEvent: "request_accepted", whatsappEventAt: at, createdAt: at, isRead: false,
+    whatsappEventKey: `wae-${randomUUID()}`, whatsappEvent: "request_accepted", whatsappEventAt: at, createdAt: at, isRead: false,
   } as AlphaExchangeNotification;
   await db.query("insert into alpha_exchange.notifications values ($1, $2, $3, $4)", [id, user.id, "trade", entry]);
   return entry;
@@ -201,3 +203,58 @@ it("reports storage unavailable without the receipt migration", async () => {
   }
   expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(true);
 });
+
+it.each(["sent", "delivered", "read", "failed"] as const)(
+  "reports the signed %s receipt when the HTTP response is lost",
+  async (status) => {
+    const item = await notification("receipt-before-error");
+    send.mockImplementationOnce(async (_url, options) => {
+      const token = JSON.parse(String(options?.body)).biz_opaque_callback_data;
+      const callback = await receipt("wamid.confirmed", status, token);
+      expect(callback.status).toBe(204);
+      throw new Error("simulated lost response after callback");
+    });
+
+    expect(await deliverWhatsAppNotification(item)).toBe(status);
+    expect(await rows()).toMatchObject([{ status, provider_message_id: "wamid.confirmed" }]);
+    const failed = status === "failed";
+    expect(logEvent).toHaveBeenCalledWith(failed ? "warn" : "info", expect.objectContaining({
+      event: "whatsapp_notification_delivery",
+      outcome: failed ? "failed" : "success",
+      reason: failed ? "provider_failed" : undefined,
+      metadata: expect.objectContaining({ status }),
+    }));
+    expect((await runWhatsAppDeliverySweep()).claimed).toBe(0);
+    await deliverWhatsAppNotification(item);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["delivered", "failed", "awaiting_receipt"] as const)(
+  "counts the %s outcome once when a recovery send loses its HTTP response",
+  async (status) => {
+    const item = await notification("sweep-ambiguity");
+    send.mockImplementationOnce(async (_url, options) => {
+      if (status !== "awaiting_receipt") {
+        const token = JSON.parse(String(options?.body)).biz_opaque_callback_data;
+        await receipt("wamid.sweep", status, token);
+      }
+      throw new Error("simulated ambiguous transport result");
+    });
+
+    expect(await runWhatsAppDeliverySweep()).toMatchObject({
+      claimed: 1, accepted: 0, retried: 0, failed: status === "failed" ? 1 : 0,
+      confirmed: status === "delivered" ? 1 : 0, awaitingReceipt: status === "awaiting_receipt" ? 1 : 0,
+    });
+    expect(await rows()).toMatchObject([{ status }]);
+    if (status === "awaiting_receipt") {
+      expect(logEvent).toHaveBeenCalledWith("warn", expect.objectContaining({
+        event: "whatsapp_notification_delivery", outcome: "pending",
+        metadata: expect.objectContaining({ status }),
+      }));
+    }
+    expect((await runWhatsAppDeliverySweep()).claimed).toBe(0);
+    await deliverWhatsAppNotification(item);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);

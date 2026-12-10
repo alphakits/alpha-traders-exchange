@@ -1,6 +1,6 @@
 # Trade Room WhatsApp review · 10 December 2026
 
-Production and the tip of `release/trade-notifications-20261203` both point to `5b8dec0d36ecee50cf5ea0ff49142c600b002b29` (PR #506). This local review branch is `codex/whatsapp-trade-notification-audit`. Railway reports successful web deployment `e9c9df0f-8c0a-4fc7-9d44-d478e64d74b6` and web and scheduler Online, each at 1/1. Neither production service has WhatsApp sender or policy variable names, counting sealed names. Generic Twilio feature switches on web do not identify a WhatsApp sender. Only names were inspected. The web handles the provider request and webhook. The scheduler invokes the authenticated web cron route.
+Production and the tip of `release/trade-notifications-20261203` both point to `5b8dec0d36ecee50cf5ea0ff49142c600b002b29` (PR #506). The review branch is `codex/whatsapp-trade-notification-audit`. Railway reports successful web deployment `e9c9df0f-8c0a-4fc7-9d44-d478e64d74b6` and web and scheduler Online, each at 1/1. Neither production service has WhatsApp sender or policy variable names, counting sealed names. Generic Twilio feature switches on web do not identify a WhatsApp sender. Only names were inspected. The web handles the provider request and webhook. The scheduler invokes the authenticated web cron route.
 
 ## What was reproduced
 
@@ -27,9 +27,13 @@ Publication follows the trade commit. The worker reloads notification, request, 
 
 ## Local verification
 
-Node 24.22.3 ran 869 passing tests across 40 targeted files. They cover provider gates, the signed Meta route, consent and STOP replay, retry and recovery, actual Trade Room transitions, notification destinations, profile preferences, and existing email, push and in-app behavior. The focused receipt suite has seven cases and exercises the optional migrations with PGlite. The original single-case regression was red on `5b8dec0d`: the local row ended at `accepted` and had no delivery timestamp.
+On the initial review commit `3784dc84`, 869 tests passed across 40 targeted files with Node 24.22.3. They cover provider gates, the signed Meta route, consent and STOP replay, retry and recovery, actual Trade Room transitions, notification destinations, profile preferences, and existing email, push and in-app behavior. That run included seven focused receipt cases and exercised the optional migrations with PGlite. The original single-case regression was red on `5b8dec0d`: the local row ended at `accepted` and had no delivery timestamp.
 
 A separate disposable PostgreSQL 19.0 run used two sessions and the actual reconciliation function. Both the receipt-first and acknowledgement-first cases forced the second session to wait on the per-message lock. Both finished with one dispatch attempt, one row at `delivered`, cleared lease, and an empty receipt inbox. TypeScript typechecking and focused ESLint passed. Thirty packaging/staging allowlist tests and 17 Railway container contract tests passed using the expected build fixtures. No full container build or live provider test was performed.
+
+The follow-up reproduced recovery starvation and incorrect delivery reporting after an ambiguous POST. Recovery now verifies notification, recipient and request identity before applying the candidate limit. In the regression, 53 older conflicting or malformed notifications produced zero sends, all five valid reference forms progressed, and the next sweep selected no work after each valid send.
+
+If the HTTP response is lost after a signed callback commits, the worker reads the receipt state by delivery ID. The sweep counts signed `sent`, `delivered` and `read` outcomes under `confirmed` and signed failures under `failed`. An unresolved attempt counts once under `awaitingReceipt`, logs as pending, and stays ineligible for automatic resend. The follow-up run passed 57 tests in seven affected suites.
 
 ## Phone ownership during an SMS outage
 

@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import type { AlphaExchangeNotification, AlphaExchangeUser, PurchaseRequest } from "@/types/alpha-exchange";
@@ -132,10 +134,9 @@ class FakeWhatsAppPool {
     }
     if (sql.includes("select notification.payload as notification_payload") && !sql.includes("join alpha_exchange.whatsapp_subscriptions")) {
       const notification = this.notifications.get(String(params[0]));
-      return { rows: notification ? [{ notification_payload: notification, user_payload: this.user }] : [], rowCount: notification ? 1 : 0 };
-    }
-    if (sql.startsWith("select payload from alpha_exchange.purchase_requests")) {
-      return { rows: [{ payload: this.request }], rowCount: 1 };
+      const matches = notification && notification.userId === params[1]
+        && (!notification.relatedTradeId || [this.request.id, this.request.tradeId].includes(notification.relatedTradeId));
+      return { rows: matches ? [{ notification_payload: notification, user_payload: this.user, request_payload: this.request }] : [], rowCount: matches ? 1 : 0 };
     }
     if (sql.startsWith("insert into alpha_exchange.whatsapp_deliveries")) {
       const key = this.deliveryKey(String(params[1]), String(params[2]), String(params[3]));
@@ -181,14 +182,14 @@ class FakeWhatsAppPool {
         .map((row) => ({ notification_id: row.notification_id, notification_revision: row.notification_revision, recipient_user_id: row.recipient_user_id }));
       return { rows, rowCount: rows.length };
     }
-    if (sql.includes("join alpha_exchange.whatsapp_subscriptions") && sql.includes("as notification_payload")) {
+    if (sql.includes("join alpha_exchange.whatsapp_subscriptions") && sql.includes("as notification_revision")) {
       this.recoveryQuery = { sql: String(sqlValue), params };
       const rows = [...this.notifications.values()]
         .filter((notification) => {
           const key = this.deliveryKey(notification.id, whatsappNotificationRevision(notification), notification.userId);
           return !this.deliveries.has(key);
         })
-        .map((notification) => ({ notification_payload: notification, recipient_user_id: notification.userId }));
+        .map((notification) => ({ notification_id: notification.id, notification_revision: whatsappNotificationRevision(notification), recipient_user_id: notification.userId }));
       return { rows, rowCount: rows.length };
     }
     if (sql.startsWith("insert into alpha_exchange.whatsapp_inbound_commands")) {
@@ -299,7 +300,7 @@ describe("WhatsApp durable delivery integration", () => {
     };
     pool.notifications.set(preConsent.id, preConsent);
     const sendsBeforeGate = mocks.send.mock.calls.length;
-    const conflictingTrade = { ...notification, id: "notification-conflicting-trade", relatedTradeId: "different-trade" };
+    const conflictingTrade = { ...notification, id: "notification-conflicting-trade", relatedTradeId: "different-trade", whatsappEventKey: `wae-${randomUUID()}` };
     pool.notifications.set(conflictingTrade.id, conflictingTrade);
     expect(await deliverWhatsAppNotification(conflictingTrade)).toBe("suppressed");
 
@@ -401,12 +402,14 @@ describe("WhatsApp durable delivery integration", () => {
     try {
       await postgres.exec(`
         create schema alpha_exchange;
-        create table alpha_exchange.users (id text primary key);
+        create table alpha_exchange.users (id text primary key, payload jsonb);
+        create table alpha_exchange.purchase_requests (id text primary key, trade_id text, payload jsonb);
         create table alpha_exchange.notifications (id text primary key, user_id text, category text, payload jsonb);
         create table alpha_exchange.whatsapp_subscriptions (user_id text, active boolean, consent_version text);
         create table alpha_exchange.whatsapp_deliveries (notification_id text, notification_revision text, recipient_user_id text);
       `);
-      await postgres.query("insert into alpha_exchange.users values ($1)", [user.id]);
+      await postgres.query("insert into alpha_exchange.users values ($1, $2)", [user.id, user]);
+      await postgres.query("insert into alpha_exchange.purchase_requests values ($1, $2, $3)", [request.id, null, request]);
       await postgres.query("insert into alpha_exchange.whatsapp_subscriptions values ($1, true, $2)", [user.id, CURRENT_WHATSAPP_CONSENT_VERSION]);
       const eventAt = new Date().toISOString();
       const fixtures = [
@@ -423,13 +426,87 @@ describe("WhatsApp durable delivery integration", () => {
       }
       await postgres.query("insert into alpha_exchange.whatsapp_deliveries values ($1, $2, $3)", ["db-duplicate", notification.whatsappEventKey, user.id]);
       expect(pool.recoveryQuery).not.toBeNull();
-      const result = await postgres.query<{ notification_payload: AlphaExchangeNotification }>(pool.recoveryQuery!.sql, pool.recoveryQuery!.params);
-      expect(result.rows.map((row) => row.notification_payload.id).sort()).toEqual(["db-dispute", "db-trade"]);
+      const result = await postgres.query<{ notification_id: string }>(pool.recoveryQuery!.sql, pool.recoveryQuery!.params);
+      expect(result.rows.map((row) => row.notification_id).sort()).toEqual(["db-dispute", "db-trade"]);
     } finally {
       await postgres.close();
     }
   }, 15_000);
 });
+
+it("does not let invalid canonical recovery rows starve valid notifications across consecutive sweeps", async () => {
+  const postgres = await PGlite.create();
+  try {
+    await postgres.exec(readFileSync("supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql", "utf8"));
+    await postgres.exec(`
+      create table alpha_exchange.users (id text primary key, payload jsonb);
+      create table alpha_exchange.notifications (id text primary key, user_id text, category text, payload jsonb);
+      create table alpha_exchange.purchase_requests (id text primary key, trade_id text, payload jsonb);
+    `);
+    const query = async (sql: string, params?: unknown[]) => {
+      const result = await postgres.query(sql, params);
+      return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+    };
+    mocks.pool = { query, connect: async () => ({ query, release: () => {} }) };
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_CONSENT_UI_ENABLED", "true");
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_PHONE_FINGERPRINT_SECRET", "0123456789abcdef0123456789abcdef");
+    const user = { id: "seller", verifiedPhone: "+972501234567", phoneVerifiedAt: "2026-09-12T00:00:00.000Z" };
+    await query("insert into alpha_exchange.users values ($1, $2)", [user.id, user]);
+    await updateWhatsAppSubscription({
+      userId: user.id, enabled: true, verifiedPhone: user.verifiedPhone, phoneVerifiedAt: user.phoneVerifiedAt,
+      consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION, consentAccepted: true,
+      locale: "en", tradeUpdatesEnabled: true, chatMessagesEnabled: false,
+    });
+    const request = { id: "123", tradeId: "trade", sellerId: user.id, buyerId: "buyer", status: "pending" };
+    await query("insert into alpha_exchange.purchase_requests values ($1, $2, $3)", [request.id, request.tradeId, request]);
+    const legacy = { ...request, id: "old-request", tradeId: "old-trade" };
+    await query("insert into alpha_exchange.purchase_requests values ($1,null,$2)", [legacy.id, legacy]);
+    const eventTime = new Date().toISOString();
+    const valid: AlphaExchangeNotification = { id: "valid", userId: user.id, category: "trade", whatsappEvent: "new_request", isRead: false,
+      title: "New request", message: "Fixture", createdAt: eventTime,
+      whatsappEventAt: new Date(Date.parse(eventTime) + 1).toISOString(), whatsappEventKey: `wae-${randomUUID()}`,
+      relatedRequestId: request.id, relatedTradeId: request.tradeId };
+    const conflicting = { ...valid, id: "conflicting", relatedTradeId: "another-trade", whatsappEventAt: eventTime,
+      whatsappEventKey: `wae-${randomUUID()}` };
+    const insert = (id: string, notice: AlphaExchangeNotification) =>
+      query("insert into alpha_exchange.notifications values ($1,$2,'trade',$3)", [id, user.id, notice]);
+    await insert(conflicting.id, conflicting);
+    expect(await deliverWhatsAppNotification(conflicting)).toBe("suppressed");
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    // Exceed both the SQL candidate limit (50) and per-sweep work budget (12).
+    for (let index = 0; index < 52; index++) {
+      const id = `invalid-${index}`;
+      const invalid = { ...conflicting, id, whatsappEventKey: `wae-${randomUUID()}` };
+      if (index === 0) Object.assign(invalid, valid, { whatsappEventAt: eventTime });
+      if (index === 1) Object.assign(invalid, { userId: request.buyerId, relatedTradeId: request.tradeId });
+      if (index === 2) Object.assign(invalid, { relatedRequestId: "missing", relatedTradeId: request.tradeId });
+      if (index === 3) Object.assign(invalid, { relatedRequestId: 123, relatedTradeId: request.tradeId });
+      await insert(id, invalid);
+    }
+
+    const expected = [];
+    for (const notice of [
+      valid,
+      { ...valid, id: "request-only", relatedTradeId: undefined },
+      { ...valid, id: "trade-only", relatedRequestId: undefined },
+      { ...valid, id: "legacy", relatedRequestId: undefined, relatedTradeId: request.id },
+      { ...valid, id: "unindexed-trade", relatedRequestId: legacy.id, relatedTradeId: legacy.tradeId },
+    ]) {
+      if (notice !== valid) notice.whatsappEventKey = `wae-${randomUUID()}`;
+      await insert(notice.id, notice);
+      mocks.send.mockResolvedValueOnce({ ok: true, messageId: `wamid.${notice.id}`, attempts: 1 });
+      expect(await runWhatsAppDeliverySweep()).toMatchObject({ recoveryCandidates: 1, accepted: 1 });
+      expect(await runWhatsAppDeliverySweep()).toMatchObject({ recoveryCandidates: 0, claimed: 0 });
+      expected.push({ notification_id: notice.id, recipient_user_id: user.id, notification_revision: notice.whatsappEventKey });
+    }
+    expect(mocks.send).toHaveBeenCalledTimes(expected.length);
+    expect((await query("select notification_id, recipient_user_id, notification_revision from alpha_exchange.whatsapp_deliveries order by created_at")).rows)
+      .toEqual(expected);
+  } finally {
+    await postgres.close();
+  }
+}, 15_000);
 
 describe.each(["preferences", "inbound STOP", "delivery claim", "changed phone"])("WhatsApp %s transaction recovery", path => {
   it.each(["timeout", "rollback", "server"] as const)("handles %s without reusing the connection or sending a message", async failure => {
