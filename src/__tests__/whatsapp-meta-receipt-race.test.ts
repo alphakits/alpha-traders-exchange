@@ -1,0 +1,203 @@
+// @vitest-environment node
+
+import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import { NextRequest } from "next/server";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ pool: null as unknown }));
+vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => state.pool }));
+vi.mock("@/lib/structured-logging", () => ({ logEvent: vi.fn() }));
+
+import { POST } from "@/app/api/meta/whatsapp/webhook/route";
+import { CURRENT_WHATSAPP_CONSENT_VERSION, deliverWhatsAppNotification, getWhatsAppDeliveryOperationsSummary, runWhatsAppDeliverySweep, updateWhatsAppSubscription } from "@/lib/whatsapp-notifications";
+import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
+
+const appSecret = "local-test-app-secret";
+const phone = "+972501234567";
+
+function receipt(messageId: string, status: string, correlation?: string) {
+  const body = JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [{ id: "123", changes: [{ field: "messages", value: {
+      metadata: { phone_number_id: "456" },
+      statuses: [{ id: messageId, status, timestamp: "1796904000", biz_opaque_callback_data: correlation }],
+    } }] }],
+  });
+  return POST(new NextRequest("https://example.test/api/meta/whatsapp/webhook", {
+    method: "POST", body,
+    headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", appSecret).update(body).digest("hex")}` },
+  }));
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+let db: PGlite;
+const send = vi.fn<typeof fetch>();
+const user = { id: "buyer", verifiedPhone: phone, phoneVerifiedAt: "2026-12-10T00:00:00Z" };
+
+beforeAll(async () => {
+  db = await PGlite.create();
+  const migrations = process.cwd() + "/supabase/optional-migrations/";
+  await db.exec(readFileSync(migrations + "20260912023000_alpha_exchange_whatsapp_notifications.sql", "utf8"));
+  await db.exec(readFileSync(migrations + "20261210233000_alpha_exchange_whatsapp_meta_dispatch.sql", "utf8"));
+  await db.exec(`
+    create table alpha_exchange.users (id text primary key, payload jsonb);
+    create table alpha_exchange.notifications (id text primary key, user_id text, category text, payload jsonb);
+    create table alpha_exchange.purchase_requests (id text primary key, trade_id text, payload jsonb);
+  `);
+  await db.query("insert into alpha_exchange.users values ($1, $2)", [user.id, user]);
+  await db.query("insert into alpha_exchange.purchase_requests values ($1, $2, $3)", [
+    "request", "trade", { id: "request", buyerId: user.id, sellerId: "seller", status: "accepted" },
+  ]);
+});
+afterAll(async () => { await db?.close(); });
+
+beforeEach(async () => {
+  send.mockReset();
+  vi.stubGlobal("fetch", send);
+  for (const [key, value] of Object.entries({
+    ALPHA_EXCHANGE_WHATSAPP_PROVIDER: "meta",
+    ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED: "true",
+    ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED: "true",
+    ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVAL_REFERENCE: "local-test-only",
+    ALPHA_EXCHANGE_WHATSAPP_CONSENT_UI_ENABLED: "true",
+    ALPHA_EXCHANGE_WHATSAPP_PHONE_FINGERPRINT_SECRET: "local-fixture-secret-32-characters-long",
+    META_WHATSAPP_WABA_ID: "123",
+    META_WHATSAPP_PHONE_NUMBER_ID: "456",
+    META_WHATSAPP_ACCESS_TOKEN: "local-test-token",
+    META_WHATSAPP_GRAPH_VERSION: "v24.0",
+    META_WHATSAPP_APP_SECRET: appSecret,
+    META_WHATSAPP_WEBHOOK_VERIFY_TOKEN: "local-test-verify-token",
+  })) vi.stubEnv(key, value);
+
+  await db.exec("truncate alpha_exchange.whatsapp_deliveries, alpha_exchange.whatsapp_meta_receipts, alpha_exchange.notifications");
+  const query = async (sql: string, params?: unknown[]) => {
+    const result = await db.query(sql, params);
+    return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+  };
+  state.pool = { query, connect: async () => ({ query, release: () => {} }) };
+  await updateWhatsAppSubscription({
+    userId: user.id, enabled: true, verifiedPhone: user.verifiedPhone, phoneVerifiedAt: user.phoneVerifiedAt,
+    locale: "en", tradeUpdatesEnabled: true, chatMessagesEnabled: false,
+    consentAccepted: true, consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION,
+  });
+});
+
+async function notification(id: string): Promise<AlphaExchangeNotification> {
+  const at = new Date().toISOString();
+  const entry = {
+    id, userId: user.id, category: "trade", relatedRequestId: "request",
+    whatsappEvent: "request_accepted", whatsappEventAt: at, createdAt: at, isRead: false,
+  } as AlphaExchangeNotification;
+  await db.query("insert into alpha_exchange.notifications values ($1, $2, $3, $4)", [id, user.id, "trade", entry]);
+  return entry;
+}
+const rows = async () => (await db.query("select status, provider_message_id, accepted_at, delivered_at, read_at from alpha_exchange.whatsapp_deliveries order by created_at")).rows;
+
+it("applies a signed delivery receipt before the HTTP acknowledgement commits", async () => {
+  const first = await notification("early");
+  send.mockImplementationOnce(async (_url, options) => {
+    const token = JSON.parse(String(options?.body)).biz_opaque_callback_data;
+    expect(token).toEqual(expect.any(String));
+    expect((await receipt("wamid.early", "delivered", token)).status).toBe(204);
+    return Response.json({ messages: [{ id: "wamid.early" }] });
+  });
+  await deliverWhatsAppNotification(first);
+  expect(await rows()).toMatchObject([{ status: "delivered", provider_message_id: "wamid.early", delivered_at: expect.any(Date) }]);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("reconciles a lost acknowledgement write without letting an expired lease send twice", async () => {
+  const second = await notification("write-failure");
+  let correlation: string | undefined;
+  send.mockImplementationOnce(async (_url, options) => {
+    correlation = JSON.parse(String(options?.body)).biz_opaque_callback_data;
+    return Response.json({ messages: [{ id: "wamid.later" }] });
+  });
+  await db.exec(`alter table alpha_exchange.whatsapp_deliveries
+    add constraint simulated_failure check (provider_message_id is null)`);
+  try {
+    await expect(deliverWhatsAppNotification(second)).rejects.toThrow("simulated_failure");
+  } finally {
+    await db.exec("alter table alpha_exchange.whatsapp_deliveries drop constraint simulated_failure");
+  }
+  expect(await rows()).toMatchObject([{ status: "awaiting_receipt", provider_message_id: null, accepted_at: null }]);
+  await db.exec("update alpha_exchange.whatsapp_deliveries set lease_expires_at = now() - interval '1 minute'");
+  await runWhatsAppDeliverySweep();
+  await deliverWhatsAppNotification(second);
+  expect(send).toHaveBeenCalledTimes(1);
+
+  for (const status of ["read", "failed", "sent", "read"]) {
+    expect((await receipt("wamid.later", status, correlation)).status).toBe(204);
+  }
+  expect(await rows()).toMatchObject([
+    { status: "read", provider_message_id: "wamid.later", accepted_at: expect.any(Date), read_at: expect.any(Date) },
+  ]);
+});
+
+it("commits duplicate uncorrelated receipts in the inbox until the send response supplies the WAMID", async () => {
+  const pending = await notification("uncorrelated");
+  send.mockImplementationOnce(async () => {
+    for (const status of ["delivered", "sent", "delivered"]) {
+      expect((await receipt("wamid.inbox", status)).status).toBe(204);
+    }
+    const inbox = await db.query("select status from alpha_exchange.whatsapp_meta_receipts order by status");
+    expect(inbox.rows).toEqual([{ status: "delivered" }, { status: "sent" }]);
+    return Response.json({ messages: [{ id: "wamid.inbox" }] });
+  });
+  await deliverWhatsAppNotification(pending);
+  expect(await rows()).toMatchObject([{ status: "delivered", provider_message_id: "wamid.inbox" }]);
+  expect((await db.query("select 1 from alpha_exchange.whatsapp_meta_receipts")).rows).toEqual([]);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("returns a retryable HTTP failure when the receipt inbox cannot commit", async () => {
+  await db.exec("alter table alpha_exchange.whatsapp_meta_receipts add constraint simulated_failure check (false)");
+  try {
+    expect((await receipt("wamid.rollback", "sent")).status).toBe(500);
+  } finally {
+    await db.exec("alter table alpha_exchange.whatsapp_meta_receipts drop constraint simulated_failure");
+  }
+  vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED", "false");
+  await db.exec(`insert into alpha_exchange.whatsapp_meta_receipts (provider_message_id, status, occurred_at, received_at)
+    values ('wamid.expired', 'sent', now() - interval '8 days', now() - interval '8 days')`);
+  expect((await receipt("wamid.rollback", "sent")).status).toBe(204);
+  expect((await db.query("select status from alpha_exchange.whatsapp_meta_receipts")).rows).toEqual([{ status: "sent" }]);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("holds an ambiguous network result but retries an explicit rate-limit rejection", async () => {
+  send.mockRejectedValueOnce(new Error("simulated lost response"));
+  expect(await deliverWhatsAppNotification(await notification("ambiguous"))).toBe("awaiting_receipt");
+  send.mockResolvedValueOnce(Response.json({ error: { code: 130429 } }, { status: 429 }));
+  expect(await deliverWhatsAppNotification(await notification("limited"))).toBe("retry_scheduled");
+  await db.exec("update alpha_exchange.whatsapp_deliveries set next_attempt_at = now() where status = 'retry_scheduled'");
+  send.mockResolvedValueOnce(Response.json({ messages: [{ id: "wamid.retry" }] }));
+  expect((await runWhatsAppDeliverySweep()).accepted).toBe(1);
+  expect(await rows()).toMatchObject([{ status: "awaiting_receipt", accepted_at: null }, { status: "accepted", delivered_at: null }]);
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it("holds a gateway error without a Meta rejection code for receipt reconciliation", async () => {
+  send.mockResolvedValueOnce(new Response("Bad Gateway", { status: 502 }));
+  const item = await notification("gateway");
+  expect(await deliverWhatsAppNotification(item)).toBe("awaiting_receipt");
+  await runWhatsAppDeliverySweep();
+  await deliverWhatsAppNotification(item);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("reports storage unavailable without the receipt migration", async () => {
+  await db.exec("alter table alpha_exchange.whatsapp_meta_receipts rename to missing_receipt_inbox");
+  try {
+    expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(false);
+  } finally {
+    await db.exec("alter table alpha_exchange.missing_receipt_inbox rename to whatsapp_meta_receipts");
+  }
+  expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(true);
+});

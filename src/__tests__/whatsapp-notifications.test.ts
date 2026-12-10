@@ -153,6 +153,30 @@ describe("WhatsApp notification delivery policy", () => {
     expect(isWhatsAppEventApplicableToRequest("trade_room_message", request("pending", { termsProposal }))).toBe(false);
   });
 
+  it("requires the current proposal, outcome and intended recipient on every attempt", () => {
+    const proposal = { id: "p1", kind: "counter_offer", status: "pending" } as NonNullable<PurchaseRequest["termsProposal"]>;
+    const trade = request("pending", { termsProposal: proposal });
+    const notice = notification({ eventKey: "trade-terms:request-1:p1:pending:buyer-1" });
+    expect(isWhatsAppEventApplicableToRequest("trade_update", trade, notice)).toBe(true);
+    expect(isWhatsAppEventApplicableToRequest("trade_update", trade, { ...notice, userId: trade.sellerId })).toBe(false);
+    expect(isWhatsAppEventApplicableToRequest("trade_update", { ...trade, termsProposal: { ...proposal, id: "p2" } }, notice)).toBe(false);
+    const accepted = request("accepted", { termsProposal: { ...proposal, status: "accepted" } });
+    expect(isWhatsAppEventApplicableToRequest("trade_update", accepted, notice)).toBe(false);
+    expect(isWhatsAppEventApplicableToRequest("trade_update", accepted, {
+      ...notice, eventKey: "trade-terms:request-1:p1:accepted:seller-1", userId: trade.sellerId,
+    })).toBe(true);
+  });
+
+  it("addresses a new request to its seller and the acceptance or decline to its buyer", () => {
+    const buyer = notification({});
+    const seller = notification({ userId: "seller-1" });
+    expect(isWhatsAppEventApplicableToRequest("new_request", request("pending"), buyer)).toBe(false);
+    expect(isWhatsAppEventApplicableToRequest("new_request", request("pending"), seller)).toBe(true);
+    expect(isWhatsAppEventApplicableToRequest("new_request", request("pending", { firstSellerResponseAt: buyer.createdAt }), seller)).toBe(false);
+    expect(isWhatsAppEventApplicableToRequest("request_accepted", request("accepted"), seller)).toBe(false);
+    expect(isWhatsAppEventApplicableToRequest("request_declined", request("declined"), seller)).toBe(false);
+  });
+
   it("keeps durable WhatsApp rows independent from snapshot-table rewrites", () => {
     const migration = readFileSync(
       "supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql",

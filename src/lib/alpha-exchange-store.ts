@@ -10717,7 +10717,7 @@ export async function adminOverrideMarketplaceListing(input: {
         relatedTradeId: pendingRequest.tradeId ?? pendingRequest.id,
         relatedListingId: listing.id,
         relatedHref: requestDetailsHref(pendingRequest.id),
-        whatsappEvent: "trade_cancelled",
+        whatsappEvent: "request_declined",
       });
       if (buyerPublication) participantPublications.push(buyerPublication);
     }

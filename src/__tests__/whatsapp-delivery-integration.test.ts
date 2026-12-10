@@ -299,6 +299,16 @@ describe("WhatsApp durable delivery integration", () => {
     };
     pool.notifications.set(preConsent.id, preConsent);
     const sendsBeforeGate = mocks.send.mock.calls.length;
+    const conflictingTrade = { ...notification, id: "notification-conflicting-trade", relatedTradeId: "different-trade" };
+    pool.notifications.set(conflictingTrade.id, conflictingTrade);
+    expect(await deliverWhatsAppNotification(conflictingTrade)).toBe("suppressed");
+
+    const mismatchedRecipient = { ...notification, id: "notification-corrupt-recipient" };
+    pool.notifications.set(mismatchedRecipient.id, { ...mismatchedRecipient, userId: request.buyerId });
+    expect(await deliverWhatsAppNotification(mismatchedRecipient)).toBe("suppressed");
+    pool.notifications.delete(conflictingTrade.id);
+    pool.notifications.delete(mismatchedRecipient.id);
+
     expect(await deliverWhatsAppNotification(preConsent)).toBe("suppressed");
     expect(mocks.send).toHaveBeenCalledTimes(sendsBeforeGate);
 

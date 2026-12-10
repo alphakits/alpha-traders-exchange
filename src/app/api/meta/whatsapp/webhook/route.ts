@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const parsed = parseWhatsAppWebhook(payload);
-    const statusUpdates = await applyWhatsAppWebhookStatuses(parsed.deliveryStatuses);
+    const statusUpdates = await applyWhatsAppWebhookStatuses(parsed.deliveryStatuses, "meta");
     let revokedSubscriptions = 0;
     // The provider parser emits only recognized STOP/opt-out commands. Other
     // inbound content is deliberately ignored and never becomes Trade Room chat.

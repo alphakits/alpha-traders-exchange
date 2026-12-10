@@ -327,6 +327,7 @@ export function normalizeWhatsAppE164(phone: string): string | null {
 }
 
 export type WhatsAppTemplatePayload = Readonly<{
+  biz_opaque_callback_data?: string;
   messaging_product: "whatsapp";
   recipient_type: "individual";
   to: string;
@@ -420,6 +421,7 @@ export function buildWhatsAppAuthenticationTemplatePayload(input: {
 }
 
 export type WhatsAppSendInput = {
+  dispatchToken?: string;
   to: string;
   event: WhatsAppEventType;
   locale?: WhatsAppTemplateLocale;
@@ -600,7 +602,11 @@ export async function sendWhatsAppTemplate(input: WhatsAppSendInput): Promise<Wh
   }
 
   const payload = buildWhatsAppTemplatePayload({ to: destination, event: input.event, locale: input.locale });
-  return sendWhatsAppPayload({ configuration, payload, timeoutMs: input.timeoutMs });
+  return sendWhatsAppPayload({
+    configuration,
+    payload: input.dispatchToken ? { ...payload, biz_opaque_callback_data: input.dispatchToken } : payload,
+    timeoutMs: input.timeoutMs,
+  });
 }
 
 /**
@@ -671,6 +677,7 @@ export async function sendWhatsAppTemplateWithRetry(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     latest = await sendWhatsAppTemplate({
+      dispatchToken: input.dispatchToken,
       to: input.to,
       event: input.event,
       locale: input.locale,
@@ -781,6 +788,7 @@ export function validateWhatsAppWebhookSignature(input: WhatsAppSignatureInput):
 export type WhatsAppDeliveryStatus = "sent" | "delivered" | "read" | "failed";
 
 export type WhatsAppDeliveryStatusUpdate = Readonly<{
+  dispatchToken?: string;
   messageId: string;
   status: WhatsAppDeliveryStatus;
   timestamp?: string;
@@ -861,7 +869,9 @@ export function parseWhatsAppDeliveryStatuses(payload: unknown): WhatsAppDeliver
       const failureCode = typeof rawFailureCode === "string" || typeof rawFailureCode === "number"
         ? String(rawFailureCode)
         : undefined;
+      const token = nonEmptyString(statusRecord.biz_opaque_callback_data);
       updates.push({
+        ...(token && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(token) ? { dispatchToken: token } : {}),
         messageId,
         status,
         timestamp,

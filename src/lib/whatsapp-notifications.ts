@@ -1,4 +1,5 @@
 import "server-only";
+import { reconcileMetaReceipt } from "@/lib/whatsapp-meta-receipts";
 import { rollbackFailedTransaction } from "@/lib/postgres-transaction";
 
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -6,6 +7,7 @@ import { after } from "next/server";
 import type { Pool, PoolClient } from "pg";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
 import { logEvent } from "@/lib/structured-logging";
+import { tradeProposalNoticeIdentity } from "@/lib/trade-proposal-notice";
 import {
   getWhatsAppCloudReadiness,
   isWhatsAppEventType,
@@ -40,6 +42,7 @@ const PHONE_FINGERPRINT_SECRET_MIN_LENGTH = 32;
 type WhatsAppLocale = "ar" | "en";
 type WhatsAppDeliveryStatus =
   | "processing"
+  | "awaiting_receipt"
   | "retry_scheduled"
   | "accepted"
   | "sent"
@@ -607,7 +610,11 @@ export function isWhatsAppNotificationDismissed(notification: AlphaExchangeNotif
     || notification.state === "archived";
 }
 
-export function isWhatsAppEventApplicableToRequest(event: WhatsAppEventType, request: PurchaseRequest) {
+export function isWhatsAppEventApplicableToRequest(
+  event: WhatsAppEventType,
+  request: PurchaseRequest,
+  notification?: Pick<AlphaExchangeNotification, "userId" | "eventKey">,
+) {
   const activeStatuses = new Set<PurchaseRequest["status"]>([
     "accepted",
     "payment_sent",
@@ -615,18 +622,28 @@ export function isWhatsAppEventApplicableToRequest(event: WhatsAppEventType, req
     "usdt_release_pending",
     "usdt_sent",
   ]);
-  if (event === "new_request") return request.status === "pending";
+  if (event === "new_request") {
+    return request.status === "pending" && !request.firstSellerResponseAt && !request.termsProposal
+      && (!notification || notification.userId === request.sellerId);
+  }
   if (event === "trade_update") {
+    // Each proposal and resolution creates a separate notification. The original
+    // row can stay unread after its proposal changes or another takes its place.
+    if (notification?.eventKey?.startsWith("trade-terms:")) {
+      if (!request.termsProposal) return false;
+      const current = tradeProposalNoticeIdentity(request, request.termsProposal);
+      if (notification.eventKey !== current.eventKey || notification.userId !== current.recipientId) return false;
+    }
     return activeStatuses.has(request.status)
       || (request.status === "pending" && Boolean(request.termsProposal));
   }
   if (event === "request_accepted") {
-    return activeStatuses.has(request.status);
+    return activeStatuses.has(request.status) && (!notification || notification.userId === request.buyerId);
   }
   if (event === "trade_room_message" || event === "trade_room_reminder") {
     return activeStatuses.has(request.status) && !request.closedAt && !request.completedAt;
   }
-  if (event === "request_declined") return request.status === "declined";
+  if (event === "request_declined") return request.status === "declined" && (!notification || notification.userId === request.buyerId);
   if (event === "trade_cancelled") return request.status === "cancelled";
   return event === "trade_completed"
     && Boolean(request.completedAt)
@@ -658,7 +675,8 @@ async function loadCanonicalContext(
   );
   const notification = parsePayload<AlphaExchangeNotification>(notificationResult.rows[0]?.notification_payload);
   const user = parsePayload<AlphaExchangeUser>(notificationResult.rows[0]?.user_payload);
-  if (!notification || !user) return null;
+  if (!notification || !user || notification.id !== notificationId
+      || notification.userId !== recipientUserId || user.id !== recipientUserId) return null;
   const requestId = notification.relatedRequestId?.trim() || null;
   const tradeId = notification.relatedTradeId?.trim() || null;
   if (!requestId && !tradeId) return null;
@@ -672,7 +690,9 @@ async function loadCanonicalContext(
     [requestId, tradeId],
   );
   const tradeRequest = parsePayload<PurchaseRequest>(requestResult.rows[0]?.payload);
-  return tradeRequest ? { notification, user, request: tradeRequest } : null;
+  if (!tradeRequest || (requestId && requestId !== tradeRequest.id)
+      || (tradeId && tradeId !== tradeRequest.tradeId && tradeId !== tradeRequest.id)) return null;
+  return { notification, user, request: tradeRequest };
 }
 
 function deliveryId(input: {
@@ -840,7 +860,23 @@ async function completeDelivery(
   pool: Pool,
   claim: DeliveryClaim,
   result: Awaited<ReturnType<typeof sendWhatsAppTemplateWithRetry>>,
+  meta: boolean,
 ) {
+  if (meta && result.ok) {
+    await reconcileMetaReceipt(pool, {
+      messageId: result.messageId, status: "accepted",
+      dispatchToken: claim.leaseToken, occurredAt: new Date().toISOString(),
+    });
+    return "accepted" as const;
+  }
+  if (meta && !result.ok) {
+    // A gateway error without a Meta error code cannot establish whether Meta processed the POST.
+    const ambiguousResponse = result.reason === "provider_rejected" && !result.providerCode
+      && (result.httpStatus === 408 || (result.httpStatus ?? 0) >= 500);
+    if (ambiguousResponse || ["network_error", "timeout", "invalid_response"].includes(result.reason)) {
+      return "awaiting_receipt" as const;
+    }
+  }
   if (result.ok) {
     await pool.query(
       `update alpha_exchange.whatsapp_deliveries
@@ -862,7 +898,7 @@ async function completeDelivery(
          failed_at = case when $3 = 'failed' then now() else failed_at end,
          lease_token = null, lease_expires_at = null,
          last_error_code = $5, updated_at = now()
-     where id = $1 and lease_token = $2 and status = 'processing'`,
+     where id = $1 and lease_token = $2 and status in ('processing', 'awaiting_receipt')`,
     [
       claim.id,
       claim.leaseToken,
@@ -997,7 +1033,6 @@ async function processWhatsAppNotification(input: {
   notificationId: string;
   recipientUserId: string;
   expectedRevision: string;
-  providerMaxAttempts?: number;
   providerTimeoutMs?: number;
 }) {
   if (!getWhatsAppCloudReadiness().readyToSend) return "disabled" as const;
@@ -1022,7 +1057,7 @@ async function processWhatsAppNotification(input: {
     await suppressDelivery(pool, context, event, revision, "notification_dismissed");
     return "suppressed" as const;
   }
-  if (!isWhatsAppEventApplicableToRequest(event, context.request)) {
+  if (!isWhatsAppEventApplicableToRequest(event, context.request, context.notification)) {
     await suppressDelivery(pool, context, event, revision, "request_state_changed");
     return "suppressed" as const;
   }
@@ -1064,7 +1099,7 @@ async function processWhatsAppNotification(input: {
     || whatsappNotificationRevision(context.notification) !== revision
     || classifyWhatsAppNotification(context.notification) !== event
     || isWhatsAppNotificationDismissed(context.notification)
-    || !isWhatsAppEventApplicableToRequest(event, context.request)
+    || !isWhatsAppEventApplicableToRequest(event, context.request, context.notification)
     || (context.notification.userId !== context.request.buyerId
       && context.notification.userId !== context.request.sellerId)
   ) {
@@ -1088,17 +1123,28 @@ async function processWhatsAppNotification(input: {
     return "suppressed" as const;
   }
 
+  const meta = getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud";
+  if (meta) {
+    // A crash after this commit can leave the outcome unknown. Only the HTTP
+    // result or a signed provider receipt may resolve it; expiry cannot resend.
+    const dispatch = await pool.query(
+      `update alpha_exchange.whatsapp_deliveries
+       set status = 'awaiting_receipt', lease_expires_at = null, updated_at = now()
+       where id = $1 and lease_token = $2 and status = 'processing'`,
+      [claim.id, claim.leaseToken],
+    );
+    if (!dispatch.rowCount) return "already_claimed" as const;
+  }
   const sendResult = await sendWhatsAppTemplateWithRetry({
+    ...(meta ? { dispatchToken: claim.leaseToken } : {}),
     to: destinationState.destination,
     event,
     locale: destinationState.locale,
-    // One provider request per leased outbox attempt. Network timeouts remain
-    // ambiguous and are retried only by the delayed outbox schedule, reducing
-    // the chance of immediate duplicate user messages.
-    maxAttempts: input.providerMaxAttempts ?? 1,
+    // The durable outbox owns retries after a known provider rejection.
+    maxAttempts: 1,
     timeoutMs: input.providerTimeoutMs,
   });
-  const status = await completeDelivery(pool, claim, sendResult);
+  const status = await completeDelivery(pool, claim, sendResult, meta);
   logEvent(sendResult.ok ? "info" : "warn", {
     event: "whatsapp_notification_delivery",
     targetUserId: context.notification.userId,
@@ -1149,6 +1195,9 @@ export async function runWhatsAppDeliverySweep() {
   }
   const pool = requireWhatsAppPool();
   await ensureWhatsAppSchema(pool);
+  if (getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud") {
+    await pool.query("delete from alpha_exchange.whatsapp_meta_receipts where received_at < now() - interval '7 days'");
+  }
   await pool.query(
     `update alpha_exchange.whatsapp_deliveries
      set status = 'failed', failed_at = now(), next_attempt_at = null,
@@ -1294,7 +1343,6 @@ export async function runWhatsAppDeliverySweep() {
           notificationId: row.notificationId,
           recipientUserId: row.recipientUserId,
           expectedRevision: row.expectedRevision,
-          providerMaxAttempts: 1,
           providerTimeoutMs: DELIVERY_SWEEP_PROVIDER_TIMEOUT_MS,
         });
         recordResult(result);
@@ -1332,6 +1380,9 @@ export async function getWhatsAppDeliveryOperationsSummary() {
   if (!pool) return { storageAvailable: false, totals24h: {}, recent: [] } as const;
   try {
     await ensureWhatsAppSchema(pool);
+    if (getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud") {
+      await pool.query("select provider_message_id from alpha_exchange.whatsapp_meta_receipts limit 0");
+    }
     const [totals, recent] = await Promise.all([
       pool.query<{ status: WhatsAppDeliveryStatus; count: string }>(
         `select status, count(*)::text as count
@@ -1372,6 +1423,7 @@ export async function getWhatsAppDeliveryOperationsSummary() {
 
 export async function applyWhatsAppWebhookStatuses(
   statuses: readonly WhatsAppDeliveryStatusUpdate[],
+  provider?: "meta",
 ) {
   if (statuses.length === 0) return 0;
   // An actionable callback must not receive a success acknowledgement when
@@ -1386,6 +1438,12 @@ export async function applyWhatsAppWebhookStatuses(
     const failureCode = update.status === "failed"
       ? sanitizeDeliveryErrorCode(update.failureCode ?? "provider_failed")
       : null;
+    if (provider === "meta") {
+      updatedCount += await reconcileMetaReceipt(pool, {
+        ...update, messageId: providerMessageId, occurredAt, failureCode,
+      });
+      continue;
+    }
     const result = await pool.query(
       `update alpha_exchange.whatsapp_deliveries
        set status = case

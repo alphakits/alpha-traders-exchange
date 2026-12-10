@@ -491,6 +491,7 @@ describe("guided cash-trade completion", () => {
     else await adminOverrideMarketplaceListing({ listingId, adminUserId: OWNER_ID, action: mode === "listing-active" ? "force_close" : "close", reason: "Listing no longer available" });
     const notices = currentSnapshot().notifications.filter(notice => notice.category === "trade" && [BUYER_ID, SELLER_ID].includes(notice.userId));
     expect(notices.map(notice => notice.userId).sort()).toEqual(mode === "listing-pending" ? [BUYER_ID] : [BUYER_ID, SELLER_ID].sort());
+    expect(notices.every(notice => notice.whatsappEvent === (mode === "listing-pending" ? "request_declined" : "trade_cancelled"))).toBe(true);
     expect(notices.every(notice => notice.state === "unread" && !notice.isRead && notice.whatsappChannelOnly !== true)).toBe(true);
   });
 
