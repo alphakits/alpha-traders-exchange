@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { getTradeRoomButtonMode, getTradeRoomButtonSuffix, type WhatsAppTradeRoomContext } from "@/lib/whatsapp-trade-room-button";
 import type { WhatsAppNotificationEvent } from "@/types/alpha-exchange";
 import { getTwilioWhatsAppConfigurationStatus, sendTwilioWhatsAppTemplate } from "@/lib/twilio-whatsapp";
 
@@ -106,6 +107,7 @@ export const WHATSAPP_EVENT_TEMPLATES = Object.freeze({
 
 export type WhatsAppReadinessRequirement =
   | "twilio_credentials" | "twilio_sender" | "utility_templates"
+  | "trade_room_url_button_contract"
   | "send_enabled"
   | "policy_approved"
   | "policy_approval_reference"
@@ -118,6 +120,7 @@ export type WhatsAppReadinessRequirement =
 
 export type WhatsAppCloudReadiness = Readonly<{
   provider: "meta_whatsapp_cloud" | "twilio_whatsapp";
+  tradeRoomButtonMode: ReturnType<typeof getTradeRoomButtonMode>;
   configured: boolean;
   outboundConfigured: boolean;
   webhookConfigured: boolean;
@@ -174,7 +177,9 @@ export function getWhatsAppCloudReadiness(
   env: NodeJS.ProcessEnv = process.env,
 ): WhatsAppCloudReadiness {
   const twilio = environmentValue(env, "ALPHA_EXCHANGE_WHATSAPP_PROVIDER").toLowerCase() === "twilio";
-  const twilioConfig = getTwilioWhatsAppConfigurationStatus(env, Object.values(WHATSAPP_EVENT_TEMPLATES).map(template => template.name));
+  const templates = Object.values(WHATSAPP_EVENT_TEMPLATES);
+  const tradeRoomButtonMode = getTradeRoomButtonMode(env, templates);
+  const twilioConfig = getTwilioWhatsAppConfigurationStatus(env, templates.map(template => template.name));
   const sendEnabled = environmentFlag(env, "ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED");
   const policyApproved = environmentFlag(env, "ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED");
   const approvalReferenceRecorded = Boolean(environmentValue(env, "ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVAL_REFERENCE"));
@@ -183,16 +188,16 @@ export function getWhatsAppCloudReadiness(
   const wabaConfigured = hasNumericId(values.META_WHATSAPP_WABA_ID);
   const phoneNumberConfigured = hasNumericId(values.META_WHATSAPP_PHONE_NUMBER_ID);
   const graphVersionConfigured = hasGraphVersion(values.META_WHATSAPP_GRAPH_VERSION);
-  const outboundConfigured = twilio ? twilioConfig.credentialsConfigured && twilioConfig.senderConfigured && twilioConfig.templatesConfigured : wabaConfigured
-    && phoneNumberConfigured
-    && Boolean(values.META_WHATSAPP_ACCESS_TOKEN)
-    && graphVersionConfigured;
+  const outboundConfigured = tradeRoomButtonMode !== "invalid" && (twilio
+    ? twilioConfig.credentialsConfigured && twilioConfig.senderConfigured && twilioConfig.templatesConfigured
+    : wabaConfigured && phoneNumberConfigured && Boolean(values.META_WHATSAPP_ACCESS_TOKEN) && graphVersionConfigured);
   const webhookConfigured = twilio ? twilioConfig.credentialsConfigured && twilioConfig.senderConfigured : Boolean(values.META_WHATSAPP_APP_SECRET)
     && Boolean(values.META_WHATSAPP_WEBHOOK_VERIFY_TOKEN);
   const configured = outboundConfigured && webhookConfigured;
   const readyToSend = sendEnabled && policyApproved && approvalReferenceRecorded && configured;
   const missingRequirements: WhatsAppReadinessRequirement[] = [];
 
+  if (tradeRoomButtonMode === "invalid") missingRequirements.push("trade_room_url_button_contract");
   if (!sendEnabled) missingRequirements.push("send_enabled");
   if (!policyApproved) missingRequirements.push("policy_approved");
   if (!approvalReferenceRecorded) missingRequirements.push("policy_approval_reference");
@@ -219,6 +224,7 @@ export function getWhatsAppCloudReadiness(
 
   return Object.freeze({
     provider: twilio ? "twilio_whatsapp" : "meta_whatsapp_cloud",
+    tradeRoomButtonMode,
     configured,
     outboundConfigured,
     webhookConfigured,
@@ -295,14 +301,12 @@ export function getWhatsAppAuthenticationReadiness(
   });
 }
 
-function getReadyConfiguration(): ReadyWhatsAppConfiguration | null {
-  if (!getWhatsAppCloudReadiness().readyToSend) return null;
+function readMetaConfiguration(): ReadyWhatsAppConfiguration {
   return Object.fromEntries(configurationKeys.map((key) => [key, environmentValue(process.env, key)])) as ReadyWhatsAppConfiguration;
 }
 
 function getReadyAuthenticationConfiguration(): ReadyWhatsAppConfiguration | null {
-  if (!getWhatsAppAuthenticationReadiness().readyToSend) return null;
-  return Object.fromEntries(configurationKeys.map((key) => [key, environmentValue(process.env, key)])) as ReadyWhatsAppConfiguration;
+  return getWhatsAppAuthenticationReadiness().readyToSend ? readMetaConfiguration() : null;
 }
 
 export function isWhatsAppEventType(value: string): value is WhatsAppEventType {
@@ -326,6 +330,15 @@ export function normalizeWhatsAppE164(phone: string): string | null {
   return /^\+[1-9]\d{7,14}$/.test(value) ? value : null;
 }
 
+type WhatsAppTextParameter = Readonly<{ type: "text"; text: string }>;
+
+type WhatsAppUrlButton = Readonly<{
+  type: "button";
+  sub_type: "url";
+  index: "0";
+  parameters: readonly [WhatsAppTextParameter];
+}>;
+
 export type WhatsAppTemplatePayload = Readonly<{
   biz_opaque_callback_data?: string;
   messaging_product: "whatsapp";
@@ -335,12 +348,8 @@ export type WhatsAppTemplatePayload = Readonly<{
   template: Readonly<{
     name: string;
     language: Readonly<{ code: "ar" | "en_US" }>;
+    components?: readonly [WhatsAppUrlButton];
   }>;
-}>;
-
-type WhatsAppAuthenticationParameter = Readonly<{
-  type: "text";
-  text: string;
 }>;
 
 export type WhatsAppAuthenticationTemplatePayload = Readonly<{
@@ -354,14 +363,9 @@ export type WhatsAppAuthenticationTemplatePayload = Readonly<{
     components: readonly [
       Readonly<{
         type: "body";
-        parameters: readonly [WhatsAppAuthenticationParameter];
+        parameters: readonly [WhatsAppTextParameter];
       }>,
-      Readonly<{
-        type: "button";
-        sub_type: "url";
-        index: "0";
-        parameters: readonly [WhatsAppAuthenticationParameter];
-      }>,
+      WhatsAppUrlButton,
     ];
   }>;
 }>;
@@ -370,11 +374,20 @@ export function buildWhatsAppTemplatePayload(input: {
   to: string;
   event: WhatsAppEventType;
   locale?: WhatsAppTemplateLocale;
+  tradeRoomContext?: WhatsAppTradeRoomContext;
 }): WhatsAppTemplatePayload {
   const destination = normalizeWhatsAppE164(input.to);
   if (!destination) throw new Error("Invalid WhatsApp recipient phone number.");
   if (!isWhatsAppEventType(input.event)) throw new Error("Unsupported WhatsApp notification event.");
-  const definition = getWhatsAppTemplateDefinition(input.event, input.locale);
+  const locale = input.locale === undefined ? "en" : input.locale;
+  if (locale !== "en" && locale !== "ar") throw new Error("Unsupported WhatsApp template locale.");
+  const definition = getWhatsAppTemplateDefinition(input.event, locale);
+  let button: WhatsAppUrlButton | undefined;
+  if (input.tradeRoomContext !== undefined) {
+    const suffix = getTradeRoomButtonSuffix(input.tradeRoomContext, input.event, locale);
+    if (!suffix) throw new Error("Invalid WhatsApp Trade Room destination.");
+    button = { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: suffix }] };
+  }
   return {
     messaging_product: "whatsapp",
     recipient_type: "individual",
@@ -383,6 +396,7 @@ export function buildWhatsAppTemplatePayload(input: {
     template: {
       name: definition.name,
       language: { code: definition.languageCode },
+      ...(button ? { components: [button] as const } : {}),
     },
   };
 }
@@ -421,6 +435,7 @@ export function buildWhatsAppAuthenticationTemplatePayload(input: {
 }
 
 export type WhatsAppSendInput = {
+  tradeRoomContext?: WhatsAppTradeRoomContext;
   dispatchToken?: string;
   to: string;
   event: WhatsAppEventType;
@@ -568,21 +583,19 @@ async function sendWhatsAppPayload(input: {
 }
 
 export async function sendWhatsAppTemplate(input: WhatsAppSendInput): Promise<WhatsAppSendResult> {
-  if (getWhatsAppCloudReadiness().provider === "twilio_whatsapp") {
-    if (!getWhatsAppCloudReadiness().readyToSend) return { ok: false, retryable: false, reason: "not_ready", error: "WhatsApp sending is not enabled and approved." };
-    if (!isWhatsAppEventType(input.event)) return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp notification event." };
-    return sendTwilioWhatsAppTemplate({ ...input, templateName: getWhatsAppTemplateDefinition(input.event, input.locale).name });
+  const readiness = getWhatsAppCloudReadiness();
+  if (!readiness.readyToSend) {
+    return { ok: false, retryable: false, reason: "not_ready", error: "WhatsApp sending is not enabled and approved." };
   }
-  const configuration = getReadyConfiguration();
-  if (!configuration) {
-    return {
-      ok: false,
-      retryable: false,
-      reason: "not_ready",
-      error: "WhatsApp sending is not enabled and approved.",
-    };
+  if (!isWhatsAppEventType(input.event)) {
+    return { ok: false, retryable: false, reason: "invalid_event", error: "Unsupported WhatsApp notification event." };
   }
-
+  if (readiness.provider === "twilio_whatsapp") {
+    return sendTwilioWhatsAppTemplate({
+      to: input.to, locale: input.locale, timeoutMs: input.timeoutMs,
+      templateName: getWhatsAppTemplateDefinition(input.event, input.locale).name,
+    });
+  }
   const destination = normalizeWhatsAppE164(input.to);
   if (!destination) {
     return {
@@ -592,18 +605,21 @@ export async function sendWhatsAppTemplate(input: WhatsAppSendInput): Promise<Wh
       error: "Invalid WhatsApp recipient phone number.",
     };
   }
-  if (!isWhatsAppEventType(input.event)) {
-    return {
-      ok: false,
-      retryable: false,
-      reason: "invalid_event",
-      error: "Unsupported WhatsApp notification event.",
-    };
+  const withButton = readiness.tradeRoomButtonMode === "url_button";
+  if (withButton && !input.tradeRoomContext) {
+    return { ok: false, retryable: false, reason: "invalid_event", error: "Missing canonical WhatsApp Trade Room destination." };
   }
-
-  const payload = buildWhatsAppTemplatePayload({ to: destination, event: input.event, locale: input.locale });
+  let payload: WhatsAppTemplatePayload;
+  try {
+    payload = buildWhatsAppTemplatePayload({
+      to: destination, event: input.event, locale: input.locale,
+      tradeRoomContext: withButton ? input.tradeRoomContext : undefined,
+    });
+  } catch {
+    return { ok: false, retryable: false, reason: "invalid_event", error: "Invalid WhatsApp notification template context." };
+  }
   return sendWhatsAppPayload({
-    configuration,
+    configuration: readMetaConfiguration(),
     payload: input.dispatchToken ? { ...payload, biz_opaque_callback_data: input.dispatchToken } : payload,
     timeoutMs: input.timeoutMs,
   });
@@ -678,6 +694,7 @@ export async function sendWhatsAppTemplateWithRetry(
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     latest = await sendWhatsAppTemplate({
       dispatchToken: input.dispatchToken,
+      tradeRoomContext: input.tradeRoomContext,
       to: input.to,
       event: input.event,
       locale: input.locale,

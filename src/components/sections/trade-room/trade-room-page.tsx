@@ -585,8 +585,8 @@ function getDeliveryConfirmation(request: PurchaseRequest, isAr: boolean, roomLo
   return roomText(roomLocale, isAr ? "تتم مزامنة التحديثات مباشرة داخل غرفة الصفقة." : "Updates are synchronized live in the Trade Room.", "Updates are synchronized live in the Trade Room.");
 }
 
-function getStatusBannerContent(request: PurchaseRequest, isSeller: boolean, isAr: boolean, primaryAction: PrimaryAction | null, isOverdue: boolean, roomLocale: TradeRoomLocale = isAr ? "ar" : "en") {
-  if (request.termsProposal?.status === "pending") return {
+function getStatusBannerContent(request: PurchaseRequest, isSeller: boolean, isAr: boolean, primaryAction: PrimaryAction | null, isOverdue: boolean, hasPendingTradeTerms: boolean, roomLocale: TradeRoomLocale = isAr ? "ar" : "en") {
+  if (hasPendingTradeTerms) return {
     icon: "↔", title: roomText(roomLocale, isAr ? "اقتراح تعديل الصفقة" : "Proposed trade terms", "Proposed trade terms"),
     headline: isSeller ? (roomText(roomLocale, isAr ? "بانتظار رد المشتري" : "Waiting for buyer response", "Waiting for buyer response")) : (roomText(roomLocale, isAr ? "راجع اقتراح البائع" : "Review the seller's proposal", "Review the seller's proposal")),
     detail: roomText(roomLocale, isAr ? "راجع الكمية والسعر والإجمالي أدناه قبل المتابعة." : "Review the exact amount, price and total below before continuing.", "Review the exact amount, price and total below before continuing."),
@@ -810,7 +810,7 @@ function getStatusBannerContent(request: PurchaseRequest, isSeller: boolean, isA
     return {
       icon: "✕",
       title: roomText(roomLocale, isAr ? "الحالة النهائية" : "Final Status", "Final Status"),
-      headline: roomText(roomLocale, isAr ? "رفض البائع طلب الصفقة" : "Seller Rejected the Trade Request", "Seller Rejected the Trade Request"),
+      headline: currentStatus,
       detail: roomText(roomLocale, isAr ? "تم إغلاق الطلب ولم تعد هناك أي دفعة مطلوبة." : "The request is closed and no payment is required.", "The request is closed and no payment is required."),
       yourAction: roomText(roomLocale, isAr ? "ارجع إلى السوق لاختيار عرض آخر" : "Return to the marketplace to choose another listing", "Return to the marketplace to choose another listing"),
       counterpartyAction: roomText(roomLocale, isAr ? "لا يوجد إجراء مطلوب" : "No further action is required", "No further action is required"),
@@ -1014,8 +1014,8 @@ function timelineEventLabel(event: TradeTimelineEntry, isAr: boolean, roomLocale
       commission_paid: "تم دفع عمولة الصفقة",
       buyer_evidence_uploaded: "رفع المشتري إثبات الدفع",
       seller_evidence_uploaded: "رفع البائع إثبات إرسال USDT",
-      request_declined: "رفض البائع الطلب",
-      price_offer_declined: "رفض البائع عرض السعر",
+      request_declined: receiptEventLabel("request_declined", roomLocale),
+      price_offer_declined: receiptEventLabel("price_offer_declined", roomLocale),
       request_cancelled: "تم إلغاء الطلب",
       buyer_confirmed_receipt: "أكد المشتري استلام USDT",
       buyer_confirmation_overdue: "تأخر تأكيد المشتري",
@@ -2166,6 +2166,9 @@ function TradeRoomPageSession({
     hasRecordedPayment: hasIrreversibleRequestProgress(request),
     sellerCommissionDueCount: room?.sellerCommissionDueCount, overdue: room?.isOverdue,
   }) : null;
+  const correctedReceipt = hasOwnerCorrectedReceipt(request?.completionReceipt);
+  const canShowTradeTerms = Boolean(guidance?.status && !guidance.terminal && !correctedReceipt);
+  const hasPendingTradeTerms = canShowTradeTerms && request?.termsProposal?.status === "pending";
   const guidanceNotice = tradeGuideBlockMessage(guidance?.block ?? null, roomLocale);
   const recordedPaymentNotice = guidance?.hasRecordedPayment ? tradeRecordedPaymentNotice(roomLocale) : null;
   const canInstructBuyerPayment = guidance?.actor === "buyer" && guidance.block === null && !guidance.hasRecordedPayment
@@ -2188,7 +2191,7 @@ function TradeRoomPageSession({
     ? { icon: "◉", title: turn?.title, headline: turn?.title, detail: guidanceNotice,
       yourAction: guidanceNotice, counterpartyAction: tradeGuideNextActor(guidance, roomLocale),
       tradeStatus: tradeStatusLabel(request.status, isAr, isOverdueTrade, isCashTrade, roomLocale) }
-    : getStatusBannerContent(request, isSeller, isAr, primaryAction, isOverdueTrade, roomLocale) : null;
+    : getStatusBannerContent(request, isSeller, isAr, primaryAction, isOverdueTrade, hasPendingTradeTerms, roomLocale) : null;
   const waitingEstimate = request ? guidance?.actor === "observer" ? null : getWaitingEstimate(request, isSeller, isAr, isOverdueTrade, roomLocale) : null;
   const deliveryConfirmation = request ? getDeliveryConfirmation(request, isAr, roomLocale) : null;
   const showSuccessScreen = request?.status === "review_open" || request?.status === "completed" || request?.status === "locked";
@@ -3466,10 +3469,8 @@ function TradeRoomPageSession({
     </div>
   ) : null;
 
-  const correctedReceipt = hasOwnerCorrectedReceipt(request.completionReceipt);
-  const hasPendingTradeTerms = !correctedReceipt && request.termsProposal?.status === "pending";
   const proposedSummaryTerms = hasPendingTradeTerms ? request.termsProposal
-    : termsDraftPreview?.requestId === request.id && termsDraftPreview.updatedAt === request.updatedAt
+    : canShowTradeTerms && termsDraftPreview?.requestId === request.id && termsDraftPreview.updatedAt === request.updatedAt
       ? termsDraftPreview.terms : null;
   const summaryTerms = proposedSummaryTerms ?? request;
   const tradeTerms = (

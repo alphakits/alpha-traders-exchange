@@ -4,7 +4,7 @@ Alpha Traders participants use the Trade Room to negotiate and settle USDT-for-f
 
 ## Platform message previews
 
-Each event uses the subscriber’s locale. Arabic selects `ar`. English and the fallback select `en_US`. The application sends the template name and language to Meta. All eight Trade Room payloads specify only the template name and language inside `template`. They supply no header, footer, button, body variable or dynamic room URL. The provider-side template components have yet to be verified. The transport can carry an opaque receipt identifier outside the template. Trade Room chat text, photos, locations, amounts, wallet addresses, payment credentials, evidence and counterparty details stay out of the WhatsApp alert. [Template definitions and payload builder](../src/lib/whatsapp-platform.ts)
+Each event uses the subscriber’s locale. Arabic selects `ar`. English and the fallback select `en_US`. By default, each Trade Room payload sends only the template name and language inside `template`. The draft Meta button option below adds one URL parameter. All 16 body previews use fixed text. Neither mode supplies a header, footer or body variable. The transport can carry an opaque receipt identifier outside the template. Chat text, photos, locations, amounts, wallet addresses, payment credentials, evidence and counterparty details stay out of the WhatsApp alert. [Template definitions and payload builder](../src/lib/whatsapp-platform.ts)
 
 | Event | Meta template name | English preview (`en_US`) | Arabic preview (`ar`) |
 | --- | --- | --- | --- |
@@ -42,7 +42,32 @@ Each event uses the subscriber’s locale. Arabic selects `ar`. English and the 
 
 Chat authorization uses stored participant IDs and the server’s canonical owner identity. The store rechecks authorization against the current trade before committing the message. Retrying the same client message ID and content reuses its committed identity. Reuse with different content is rejected. The WhatsApp worker checks each recipient’s membership, consent and verified phone again before dispatch. It deduplicates deliveries by notification, revision and recipient, and coalesces rapid chat alerts per participant and request within two minutes. An outsider receives no alert from the owner’s authority. [Event publication and chat authorization](../src/lib/alpha-exchange-store.ts) · [Proposal recipients](../src/lib/trade-proposal-notice.ts) · [Reminder recipients](../src/lib/trade-action-reminder-plan.ts) · [Delivery checks](../src/lib/whatsapp-notifications.ts)
 
-**Links in Alpha Traders.** The participant’s in-app notification can open the authorized `/trade-room/{encoded request ID}` route. Chat and poke links include `#chat`. A seller’s completion notice can link to the commission view when applicable. The fixed WhatsApp previews invite the recipient to open Alpha Traders. The application supplies no per-trade link or clickable action to these templates. [Notification destinations](../src/lib/alpha-exchange-store.ts) · [Template payload](../src/lib/whatsapp-platform.ts)
+## Proposed Meta button preview
+
+The same proposed button applies to every row in the message table. The default has no button. Meta approval and the appearance on a handset remain unverified.
+
+| Language | Button label | Exact provider template URL |
+| --- | --- | --- |
+| English (`en_US`) | Open Trade Room | `https://www.alphatraders.co.il/en/login?redirectTo={{1}}` |
+| Arabic (`ar`) | فتح غرفة التداول | `https://www.alphatraders.co.il/ar/login?redirectTo={{1}}` |
+
+| Alert | What the recipient opens after login |
+| --- | --- |
+| New request, acceptance, decline, update (including a counteroffer), completion or cancellation | The participant room for that specific request in the subscribed language, including its pending or final state |
+| New chat message or a participant’s Poke | The conversation in that room, with `?action=open-trade#chat` |
+| Scheduled Trade Room reminder | The room’s normal status and next action |
+
+For example, for a chat alert in English for the illustrative request `purchase-demo`, the application supplies the following send component. The same Arabic alert uses `%2Far` in place of `%2Fen`. A scheduled reminder in Arabic supplies only `%2Far%2Ftrade-room%2Fpurchase-demo`.
+
+```json
+{"type":"button","sub_type":"url","index":"0","parameters":[{"type":"text","text":"%2Fen%2Ftrade-room%2Fpurchase-demo%3Faction%3Dopen-trade%23chat"}]}
+```
+
+The platform encodes the entire relative destination once. Reading `redirectTo` yields `/en/trade-room/purchase-demo?action=open-trade#chat`, preserving the conversation anchor across sign-in. A signed-in recipient follows the same permission-checked room route. The locator, language and conversation marker are visible to the recipient and provider. Opening or forwarding the link grants no room access. The worker uses the canonical request and stored event reason. In-platform links, including seller commission links, remain separate. [Destination builder](../src/lib/whatsapp-trade-room-button.ts) · [Participant room route validation](../src/lib/trade-room-entry-path.ts)
+
+**Configuration for a controlled rollout.** The optional `META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT` setting is absent by default. Its JSON object contains the configured numeric `wabaId` as a string, a `reference` to retained evidence, and `templates` containing the sixteen records from that WABA. For each name/language pair the platform checks `status: APPROVED`, `category: UTILITY`, the exact BODY text above and a single BUTTONS component with one URL button at index zero, matching the localized label and exact template URL. If the export specifies `parameter_format`, it must be `POSITIONAL`. An incomplete or mismatched record or an explicitly configured button on an unsupported provider blocks Trade Room sends. Ordinary Twilio templates and the separate OTP use their own contracts.
+
+This check reads local evidence. It performs no Meta approval lookup. A rollout requires comparing the evidence to the actual approved templates in WhatsApp Manager and retaining a separate written eligibility determination for this USDT workflow. Meta documents one variable at the URL end, percent-encoding for special characters, a 25-character label limit and a 2,000-character URL limit. [Meta URL button template and send components](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components#url-buttons) · [Integration gates](whatsapp-trade-notification-review.md)
 
 ## Consent and withdrawal
 

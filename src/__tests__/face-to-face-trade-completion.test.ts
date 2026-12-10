@@ -1375,6 +1375,24 @@ describe("guided cash-trade completion", () => {
     expect(currentSnapshot().commissionRecords).toHaveLength(0);
   });
 
+  it("keeps a counteroffer as history when an admin closes the listing before acceptance", async () => {
+    const { requestId, listingId } = seedTrade({ paymentMethod: "Bank Transfer", status: "pending", amount: "100" });
+    Object.assign(currentSnapshot().purchaseRequests[0], { priceMode: "buyer_offer", listingPriceAtRequest: "3.40" });
+    currentSnapshot().marketplaceListings[0].price = "3.40";
+    const countered = await propose("counter_offer", "3.30");
+    const proposal = structuredClone(countered.termsProposal!);
+    expect(proposal).toMatchObject({ kind: "counter_offer", status: "pending", fiatAmount: "330.00" });
+
+    await adminOverrideMarketplaceListing({ listingId, adminUserId: OWNER_ID, action: "close", reason: "Listing no longer available" });
+    const closed = structuredClone(currentSnapshot().purchaseRequests[0]);
+    expect(closed).toMatchObject({ status: "declined", fiatAmount: "320", termsProposal: proposal });
+    expect(closed.timeline).toContainEqual(expect.objectContaining({ type: "price_offer_declined", actorRole: "admin",
+      message: "Request declined because an admin closed the listing" }));
+    await expect(updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer",
+      nextStatus: "accepted", acceptCounterOfferId: proposal.id })).rejects.toThrow();
+    expect(currentSnapshot().purchaseRequests[0]).toEqual(closed);
+  });
+
   it("accepts a seller counter-offer directly into the same trade, once", async () => {
     seedTrade({ status: "pending" });
     currentSnapshot().purchaseRequests[0].priceMode = "buyer_offer";

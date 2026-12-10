@@ -409,6 +409,45 @@ describe("Smart Trade Room safety and language integration", () => {
     expect(total.textContent).toContain("Do not pay again");
   });
 
+  it.each([
+    { actor: buyer, locale: "en" as const },
+    { actor: seller, locale: "ar" as const },
+  ])("shows the saved request after admin listing closure for the $actor.role in $locale", async ({ actor, locale }) => {
+    const current = room("Bank Transfer", "declined");
+    Object.assign(current.request, {
+      priceMode: "buyer_offer", pricePerUsdt: "3.20", listingPriceAtRequest: "3.40",
+      termsProposal: { id: "seller-counter", kind: "counter_offer", status: "pending", pricePerUsdt: "3.30",
+        usdtAmount: "100", fiatAmount: "330.00", createdAt: current.request.createdAt },
+      timeline: [{ id: "listing-closure", type: "price_offer_declined", actorRole: "admin", actorUserId: "admin",
+        message: "Request declined because an admin closed the listing", createdAt: current.request.updatedAt }],
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale={locale} requestId={current.request.id} actor={actor} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    const banner = document.getElementById("status-banner")!;
+    expect(total.textContent).toContain("320.00");
+    expect(total.textContent).not.toContain("330.00");
+    expect(banner.textContent).toContain(locale === "ar" ? "تم رفض الطلب" : "Request declined");
+    expect(banner.textContent).not.toMatch(/review the proposed|waiting for the buyer to review|راجع شروط الصفقة المقترحة|بانتظار موافقة المشتري على الشروط/i);
+    expect(screen.queryByTestId("trade-amount-action")).toBeNull();
+    expect(document.body.textContent).toContain(locale === "ar" ? "تم رفض عرض السعر" : "Request declined because an admin closed the listing");
+    expect(document.body.textContent).not.toMatch(/Seller Rejected the Trade Request|رفض البائع (طلب الصفقة|عرض السعر)/);
+  });
+
+  it.each(["usdt_sent", "cancelled", "review_open", "completed", "locked"] as const)("shows pending partial-delivery terms only while the request is live at %s", async status => {
+    const current = room("Face-to-Face (Meet in Person)", status);
+    Object.assign(current.request, {
+      pricePerUsdt: "3.20", termsProposal: { id: "reported-delivery", kind: "amount_correction", status: "pending",
+        pricePerUsdt: "3.20", usdtAmount: "60", fiatAmount: "192.00", createdAt: current.request.createdAt,
+        partialDelivery: { originalUsdtAmount: "100", originalFiatAmount: "320.00", currency: "ILS" } },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain(status === "usdt_sent" ? "192.00" : "320.00");
+    expect(Boolean(screen.queryByTestId("actual-delivery"))).toBe(status === "usdt_sent");
+  });
+
   it("pauses payment instructions everywhere, including the amount summary and expanded step details", async () => {
     const current = { ...room("Bank Transfer", "accepted"), hasOpenDispute: true };
     Object.assign(current.request, { feePolicyVersion: "buyer_seller_1pct_v1" });

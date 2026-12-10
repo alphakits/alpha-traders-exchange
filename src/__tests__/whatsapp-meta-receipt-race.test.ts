@@ -14,6 +14,7 @@ import { logEvent } from "@/lib/structured-logging";
 import { POST } from "@/app/api/meta/whatsapp/webhook/route";
 import { CURRENT_WHATSAPP_CONSENT_VERSION, deliverWhatsAppNotification, getWhatsAppDeliveryOperationsSummary, runWhatsAppDeliverySweep, updateWhatsAppSubscription } from "@/lib/whatsapp-notifications";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
+import { tradeRoomButtonEvidence } from "./fixtures/whatsapp-trade-room-button";
 
 const appSecret = "local-test-app-secret";
 const phone = "+972501234567";
@@ -90,27 +91,114 @@ beforeEach(async () => {
   });
 });
 
-async function notification(id: string): Promise<AlphaExchangeNotification> {
+async function notification(id: string, fields: Partial<AlphaExchangeNotification> = {}): Promise<AlphaExchangeNotification> {
   const at = new Date().toISOString();
   const entry = {
     id, userId: user.id, category: "trade", relatedRequestId: "request",
-    whatsappEventKey: `wae-${randomUUID()}`, whatsappEvent: "request_accepted", whatsappEventAt: at, createdAt: at, isRead: false,
+    whatsappEventKey: `wae-${randomUUID()}`, whatsappEvent: "request_accepted", whatsappEventAt: at, createdAt: at, isRead: false, ...fields,
   } as AlphaExchangeNotification;
   await db.query("insert into alpha_exchange.notifications values ($1, $2, $3, $4)", [id, user.id, "trade", entry]);
   return entry;
 }
 const rows = async () => (await db.query("select status, provider_message_id, accepted_at, delivered_at, read_at from alpha_exchange.whatsapp_deliveries order by created_at")).rows;
 
-it("applies a signed delivery receipt before the HTTP acknowledgement commits", async () => {
+it("sends only the canonical participant's room or chat button when approved and opted in", async () => {
+  vi.stubEnv("META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT", JSON.stringify(tradeRoomButtonEvidence("123")));
+  await updateWhatsAppSubscription({
+    userId: user.id, enabled: true, verifiedPhone: user.verifiedPhone, phoneVerifiedAt: user.phoneVerifiedAt,
+    locale: "en", tradeUpdatesEnabled: true, chatMessagesEnabled: true,
+    consentAccepted: true, consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION,
+  });
+  const requestId = `purchase-${randomUUID()}`;
+  const tradeId = `trade-${randomUUID()}`;
+  await db.query("insert into alpha_exchange.purchase_requests values ($1, $2, $3)", [
+    requestId, tradeId, { id: requestId, tradeId, buyerId: user.id, sellerId: "seller", status: "accepted" },
+  ]);
+  const legacyReference = {
+    relatedRequestId: undefined, relatedTradeId: tradeId,
+    actionHref: "/en/trade-room/wrong-stored-room#chat", relatedHref: "https://untrusted.invalid/stored",
+  };
+  for (const [event, reason, target] of [
+    ["trade_room_message", "trade_room_message", `/en/trade-room/${requestId}?action=open-trade#chat`],
+    ["trade_room_reminder", "trade_room_poke", `/en/trade-room/${requestId}?action=open-trade#chat`],
+    ["trade_room_reminder", "automatic_trade_action_reminder", `/en/trade-room/${requestId}`],
+  ] as const) {
+    const stored = await notification(reason, { ...legacyReference, whatsappEvent: event, reason });
+    const caller = {
+      ...stored, relatedRequestId: "wrong-caller-room", reason: reason === "trade_room_poke" ? "automatic_trade_action_reminder" : "trade_room_poke",
+      actionHref: "https://untrusted.invalid/caller", relatedHref: "/en/trade-room/wrong-caller-room",
+    };
+    expect(await deliverWhatsAppNotification({ ...caller, userId: "seller" })).toBe("suppressed");
+    send.mockResolvedValueOnce(Response.json({ messages: [{ id: `wamid.${reason}` }] }));
+    expect(await deliverWhatsAppNotification(caller)).toBe("accepted");
+    const payload = JSON.parse(String(send.mock.lastCall?.[1]?.body));
+    expect(payload.template.components).toEqual([{
+      type: "button", sub_type: "url", index: "0",
+      parameters: [{ type: "text", text: encodeURIComponent(target) }],
+    }]);
+  }
+  await updateWhatsAppSubscription({ userId: user.id, enabled: false });
+  const optedOut = await notification("opted-out", { ...legacyReference, whatsappEvent: "trade_room_reminder", reason: "trade_room_poke" });
+  expect(await deliverWhatsAppNotification(optedOut)).toBe("suppressed");
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it("suppresses an invalid canonical room before recording dispatch intent", async () => {
+  vi.stubEnv("META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT", JSON.stringify(tradeRoomButtonEvidence("123")));
+  const badId = "invalid/room";
+  await db.query("insert into alpha_exchange.purchase_requests values ($1, null, $2)", [
+    badId, { id: badId, buyerId: user.id, sellerId: "seller", status: "accepted" },
+  ]);
+  const invalid = await notification("invalid-room", { relatedRequestId: badId });
+  await db.exec("alter table alpha_exchange.whatsapp_deliveries add constraint must_not_dispatch check (status <> 'awaiting_receipt')");
+  try {
+    expect(await deliverWhatsAppNotification(invalid)).toBe("suppressed");
+  } finally {
+    await db.exec("alter table alpha_exchange.whatsapp_deliveries drop constraint must_not_dispatch");
+  }
+  expect(await rows()).toMatchObject([{ status: "suppressed", provider_message_id: null }]);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("suppresses the claim when sender readiness closes during canonical revalidation", async () => {
+  const notice = await notification("closed-gate");
+  const pool = state.pool as { query: (sql: string, params?: unknown[]) => Promise<unknown> };
+  const originalPoolQuery = pool.query;
+  let contextReads = 0;
+  const query = vi.spyOn(pool, "query").mockImplementation(async (sql, params) => {
+    const result = await originalPoolQuery(sql, params);
+    if (sql.includes("select notification.payload as notification_payload") && ++contextReads === 2) {
+      vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED", "false");
+    }
+    return result;
+  });
+  try {
+    expect(await deliverWhatsAppNotification(notice)).toBe("suppressed");
+    expect(contextReads).toBe(2);
+    expect(query.mock.calls.some(([sql]) => /set status = 'awaiting_receipt'/.test(sql))).toBe(false);
+    expect(await rows()).toMatchObject([{ status: "suppressed", provider_message_id: null }]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    query.mockRestore();
+  }
+});
+
+it.each(["delivered", "failed"] as const)("reports a signed %s receipt that precedes the HTTP acknowledgement", async (status) => {
   const first = await notification("early");
   send.mockImplementationOnce(async (_url, options) => {
     const token = JSON.parse(String(options?.body)).biz_opaque_callback_data;
     expect(token).toEqual(expect.any(String));
-    expect((await receipt("wamid.early", "delivered", token)).status).toBe(204);
+    expect((await receipt("wamid.early", status, token)).status).toBe(204);
     return Response.json({ messages: [{ id: "wamid.early" }] });
   });
-  await deliverWhatsAppNotification(first);
-  expect(await rows()).toMatchObject([{ status: "delivered", provider_message_id: "wamid.early", delivered_at: expect.any(Date) }]);
+  expect(await deliverWhatsAppNotification(first)).toBe(status);
+  const failed = status === "failed";
+  expect(await rows()).toMatchObject([{ status, provider_message_id: "wamid.early", delivered_at: failed ? null : expect.any(Date) }]);
+  expect(logEvent).toHaveBeenCalledWith(failed ? "warn" : "info", expect.objectContaining({
+    event: "whatsapp_notification_delivery", outcome: failed ? "failed" : "success",
+    reason: failed ? "provider_failed" : undefined, metadata: expect.objectContaining({ status }),
+  }));
+  expect((await runWhatsAppDeliverySweep()).claimed).toBe(0);
   expect(send).toHaveBeenCalledTimes(1);
 });
 
@@ -152,7 +240,7 @@ it("commits duplicate uncorrelated receipts in the inbox until the send response
     expect(inbox.rows).toEqual([{ status: "delivered" }, { status: "sent" }]);
     return Response.json({ messages: [{ id: "wamid.inbox" }] });
   });
-  await deliverWhatsAppNotification(pending);
+  expect(await deliverWhatsAppNotification(pending)).toBe("delivered");
   expect(await rows()).toMatchObject([{ status: "delivered", provider_message_id: "wamid.inbox" }]);
   expect((await db.query("select 1 from alpha_exchange.whatsapp_meta_receipts")).rows).toEqual([]);
   expect(send).toHaveBeenCalledTimes(1);
@@ -230,16 +318,21 @@ it.each(["sent", "delivered", "read", "failed"] as const)(
   },
 );
 
-it.each(["delivered", "failed", "awaiting_receipt"] as const)(
-  "counts the %s outcome once when a recovery send loses its HTTP response",
-  async (status) => {
-    const item = await notification("sweep-ambiguity");
+it.each([
+  ["delivered", "lost"], ["failed", "lost"], ["awaiting_receipt", "lost"],
+  ["delivered", "accepted"], ["failed", "accepted"], ["delivered", "rejected"],
+] as const)(
+  "counts the %s outcome once when the recovery send's HTTP response is %s",
+  async (status, response) => {
+    const item = await notification("sweep-outcome");
     send.mockImplementationOnce(async (_url, options) => {
       if (status !== "awaiting_receipt") {
         const token = JSON.parse(String(options?.body)).biz_opaque_callback_data;
         await receipt("wamid.sweep", status, token);
       }
-      throw new Error("simulated ambiguous transport result");
+      if (response === "lost") throw new Error("simulated ambiguous transport result");
+      if (response === "rejected") return Response.json({ error: { code: 130429 } }, { status: 429 });
+      return Response.json({ messages: [{ id: "wamid.sweep" }] });
     });
 
     expect(await runWhatsAppDeliverySweep()).toMatchObject({
