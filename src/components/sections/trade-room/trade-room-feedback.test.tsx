@@ -134,6 +134,39 @@ describe("guided action viewport geometry", () => {
     }
   });
 
+  it.each([310, 700])("reveals the chat input above the fixed footer with %spx of content above it", height => {
+    viewport();
+    render(<section id="chat" tabIndex={-1}><textarea data-testid="trade-chat-composer" /><div data-testid="trade-chat-tools" /></section>);
+    const card = document.getElementById("chat")!;
+    const input = screen.getByTestId("trade-chat-composer");
+    geometry(card, 400, height + 200);
+    geometry(input, 400 + height, 48);
+    geometry(screen.getByTestId("trade-chat-tools"), 456 + height, 44);
+    act(() => revealTradeRoomDeepLinkTarget(card));
+    const scroll = vi.mocked(window.scrollTo).mock.calls.at(-1)?.[0] as unknown as ScrollToOptions;
+    expect(input.getBoundingClientRect().bottom - (scroll.top! - window.scrollY)).toBeLessThanOrEqual(736);
+    expect(screen.getByTestId("trade-chat-tools").getBoundingClientRect().bottom - (scroll.top! - window.scrollY)).toBeLessThanOrEqual(736);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("adjusts only the focused composer when the phone keyboard covers it", async () => {
+    const visual = Object.assign(new EventTarget(), { height: 390, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", visual);
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(room("Bank Transfer", "accepted"))));
+    render(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const field = await screen.findByTestId("trade-chat-composer");
+    geometry(field, 500, 48);
+    visual.dispatchEvent(new Event("resize"));
+    expect(scroll).not.toHaveBeenCalled();
+    field.focus();
+    visual.dispatchEvent(new Event("resize"));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 222, behavior: "instant" });
+    visual.height = 844;
+    visual.dispatchEvent(new Event("resize"));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
   it("does not move a wallet and primary action already visible between the header and mobile footer", () => {
     const card = viewport();
     geometry(card, 180, 400);
@@ -788,6 +821,31 @@ describe("participant chat position during stream updates", () => {
     act(() => stream.snapshot({ ...secondUpdate, messages: [...secondUpdate.messages, message("third-incoming", seller)] }));
     expect(panel.scrollTop).toBe(0);
     expect(screen.getByRole("button", { name: "New messages — show" })).toBeTruthy();
+  });
+
+  it("keeps a single delivered message when the stream confirms a send and its POST fails", async () => {
+    mockChatGeometry();
+    const { current, panel, stream } = await openChat();
+    const ack = deferredResponse();
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/messages") || init?.method !== "POST") return Response.json(current);
+      posts.push(JSON.parse(String(init.body)).clientMessageId);
+      return ack.promise;
+    }));
+    const input = screen.getByTestId<HTMLTextAreaElement>("trade-chat-composer");
+    fireEvent.change(input, { target: { value: "On the way" } });
+    fireEvent.click(screen.getByTestId("trade-chat-send"));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const confirmed = { ...message("stream-confirmed"), message: "On the way", clientMessageId: posts[0] };
+    act(() => stream.snapshot({ ...current, messages: [...current.messages, confirmed] }));
+    expect(panel.querySelector('[data-trade-message-id="stream-confirmed"]')).not.toBeNull();
+    fireEvent.change(input, { target: { value: "Next draft" } });
+    await act(async () => ack.resolve(Response.json({}, { status: 503 })));
+    expect(posts).toHaveLength(1);
+    expect(input.value).toBe("Next draft");
+    expect(screen.queryByTestId("trade-chat-error")).toBeNull();
+    expect(within(panel).getAllByText("On the way")).toHaveLength(1);
   });
 
   it("follows the participant's own reply while reading earlier messages", async () => {
@@ -2113,13 +2171,17 @@ describe("Face-to-Face wallet sharing", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", Object.create(navigator, { onLine: { value: true }, clipboard: { value: { writeText } } }));
     render(<TradeRoomPage locale="en" requestId={current.request.id} actor={actor} />);
-    const network = await screen.findByLabelText("Wallet network");
-    const draft = screen.getByPlaceholderText("Type a message...") as HTMLTextAreaElement;
+    const draft = await screen.findByTestId<HTMLTextAreaElement>("trade-chat-composer");
+    expect(screen.queryByLabelText("Wallet network")).toBeNull();
     const addresses = ["0x" + "12".repeat(20), "0x" + "a3".repeat(20)];
     for (const [index, address] of addresses.entries()) {
-      fireEvent.click(screen.getByRole("button", { name: "Add wallet address" }));
+      fireEvent.click(screen.getByRole("button", { name: "Wallet" }));
+      expect(document.activeElement).toBe(draft);
+      expect(screen.getByTestId<HTMLButtonElement>("trade-chat-send").disabled).toBe(true);
       fireEvent.change(draft, { target: { value: draft.value + address } });
-      if (index === 0) fireEvent.change(network, { target: { value: "BEP20" } });
+      if (index === 0) fireEvent.change(screen.getByLabelText("Wallet network"), { target: { value: "BEP20" } });
+      expect(screen.queryByLabelText("Wallet network")).toBeNull();
+      expect(screen.getByText(/This trade settles on TRC20/)).toBeTruthy();
       expect(draft.value).toBe("BEP20: " + address);
       fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
       await waitFor(() => expect(document.querySelector(`[data-trade-message-id="wallet-${index + 1}"]`)).not.toBeNull());
@@ -2130,5 +2192,68 @@ describe("Face-to-Face wallet sharing", () => {
     fireEvent.click(within(replacement).getByRole("button", { name: "Copy address" }));
     expect(await within(replacement).findByText("Copied")).toBeTruthy();
     expect(writeText).toHaveBeenCalledWith(addresses[1]);
+  });
+});
+
+describe("compact chat tools", () => {
+  it.each([
+    ["Bank Transfer", false, false, true],
+    ["Bank Transfer", true, false, true],
+    ["Cardless ATM Withdrawal", false, false, false],
+    ["Face-to-Face", false, true, false],
+  ] as const)("shows one wallet action in %s (Wise %s) and keeps method permissions", async (method, wise, meeting, attachments) => {
+    const current = room(method, "accepted");
+    if (wise) Object.assign(current.request, { bankTransferProvider: "wise", currency: "USD" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    const tools = within(await screen.findByTestId("trade-chat-tools"));
+    const draft = screen.getByTestId<HTMLTextAreaElement>("trade-chat-composer");
+    const send = screen.getByTestId<HTMLButtonElement>("trade-chat-send");
+    expect(tools.getAllByRole("button", { name: "Wallet" })).toHaveLength(1);
+    expect(tools.queryByRole("combobox")).toBeNull();
+    expect(tools.queryByText("Network only")).toBeNull();
+    expect(Boolean(tools.queryByTestId("trade-location-composer"))).toBe(meeting);
+    expect(Boolean(tools.queryByLabelText("Choose chat image"))).toBe(attachments);
+    fireEvent.click(tools.getByText("Wallet"));
+    expect(draft.value).toBe("TRC20: ");
+    expect(send.disabled).toBe(true);
+    expect(Boolean(tools.queryByLabelText("Wallet network"))).toBe(meeting);
+    if (meeting) fireEvent.change(tools.getByLabelText("Wallet network"), { target: { value: "SOL" } });
+    fireEvent.click(tools.getByText("Network only"));
+    expect(draft.value).toBe(meeting ? "SOL" : "TRC20");
+    expect(send.disabled).toBe(false);
+    fireEvent.change(draft, { target: { value: "Keep my draft" } });
+    expect(tools.queryByText("Wallet")).toBeNull();
+    expect(tools.getByText("Copy")).toBeTruthy();
+    expect(screen.queryByText(/This trade settles on/)).toBeNull();
+  });
+
+  it.each(["en", "ar", "he"] as const)("can cancel an empty wallet without posting in %s", async language => {
+    navigation.search.set("roomLanguage", language);
+    const current = { ...room("Face-to-Face", "accepted"), canViewPrivateIdentity: true };
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>().mockImplementation(async () => Response.json(current));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    fireEvent.click(await screen.findByTestId("trade-chat-wallet"));
+    const input = screen.getByTestId<HTMLTextAreaElement>("trade-chat-composer");
+    fireEvent.submit(input.form!);
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/messages"))).toBe(false);
+    fireEvent.click(within(screen.getByTestId("trade-chat-tools")).getByRole("button", { name: /^(Cancel|إلغاء|ביטול)$/ }));
+    expect(input.value).toBe("");
+    expect(screen.getByTestId("trade-chat-wallet")).toBeTruthy();
+    expect(screen.queryByTestId("trade-chat-error")).toBeNull();
+  });
+
+  it.each(["Bank Transfer", "Cardless ATM Withdrawal"])("only renders a copyable wallet for the agreed network on %s", async method => {
+    const current = room(method, "accepted");
+    const address = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
+    const texts = ["TRC20: " + address, "BEP20: 0x" + "12".repeat(20)];
+    texts.forEach((text, i) => current.messages.push({ id: "shared-" + i, kind: "user", message: text, senderUserId: seller.id,
+      senderRole: seller.role, purchaseRequestId: current.request.id, createdAt: current.request.createdAt, readByUserIds: [seller.id] }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    const messages = within(await screen.findByTestId("trade-chat-messages"));
+    expect(messages.getByText(address).getAttribute("dir")).toBe("ltr");
+    expect(messages.getAllByRole("button", { name: "Copy address" })).toHaveLength(1);
   });
 });
