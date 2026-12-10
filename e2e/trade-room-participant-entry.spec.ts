@@ -99,7 +99,10 @@ for (const locale of ["en", "ar"] as const) {
     const history = ([
       ["declined", "request_declined"], ["cancelled", "trade_cancelled"], ["completed", "trade_completed"],
     ] as const).map(([status, event], i) => ({ trade: participantTrade(`${prefix}${status}`, 9922 + i, buyer.id, status), event }));
-    const pending = participantTrade(`${prefix}offer`, 9925, buyer.id, "pending");
+    // The listing lifecycle fixture can rotate the seller ID behind the same login.
+    const seller = db.users.find(user => user.email === process.env.E2E_SELLER_EMAIL);
+    expect(seller).toBeDefined();
+    const pending = { ...participantTrade(`${prefix}offer`, 9925, buyer.id, "pending"), sellerId: seller!.id };
     db.purchaseRequests.push(active, unrelated, ...history.map(({ trade }) => trade), pending);
     await writeFixture(page.request, db);
 
