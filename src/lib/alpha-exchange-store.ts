@@ -13275,6 +13275,7 @@ export async function postTradeRoomMessage(input: {
       relatedHref: `${requestDetailsHref(canonicalRequest.id)}#chat`,
       actionLabel: "Open Trade Room", actionHref: `${requestDetailsHref(canonicalRequest.id)}#chat`,
       reason: "trade_room_message", eventKey: `trade-message:${nextMessage.id}:owner`, forceInApp: true, deferRealtime: true,
+      whatsappEvent: "trade_room_message",
     }) : null;
     committed = {
       ownerNotificationPublication,

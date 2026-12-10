@@ -31,6 +31,7 @@ import { OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH } from "@alpha-traders/contracts";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { encryptCardlessCredential } from "@/lib/cardless-credential-crypto";
 import { subscribeRealtimeEvents } from "@/lib/realtime";
+import { classifyWhatsAppNotification } from "@/lib/whatsapp-notifications";
 
 let stopRealtimeObservation: (() => void) | undefined;
 
@@ -310,13 +311,22 @@ describe("Trade Room participant communication", () => {
     const result = await postTradeRoomMessage(input);
     expect(result.message.senderRole).toBe("owner");
     expect(result.message.senderUserId).toBe("owner-1");
-    expect(snapshot().notifications.map(n => n.userId).sort()).toEqual([BUYER_ID, SELLER_ID].sort());
+    const notifications = structuredClone(snapshot().notifications);
+    expect(notifications.map(notice => notice.userId).sort()).toEqual([BUYER_ID, SELLER_ID]);
+    expect(new Set(notifications.map(notice => notice.id)).size).toBe(2);
+    for (const notice of notifications) {
+      expect(classifyWhatsAppNotification(notice), notice.userId).toBe("trade_room_message");
+      expect(notice.whatsappEventKey).toMatch(/^wae-[0-9a-f-]{36}$/i);
+      expect(JSON.stringify(notice)).not.toContain(input.message);
+    }
+    expect(notifications[0].whatsappEventKey).not.toBe(notifications[1].whatsappEventKey);
     const after = snapshot().purchaseRequests[0];
     expect(after.status).toBe(before.status);
     expect(after.usdtAmount).toBe(before.usdtAmount);
 
     expect((await postTradeRoomMessage(input)).created).toBe(false);
-    expect(snapshot().notifications).toHaveLength(2);
+    expect(snapshot().notifications).toEqual(notifications);
+    expect(snapshot().purchaseRequests[0].messages).toHaveLength(1);
   });
 
   it("persists a Buyer message with one generic, recipient-only Seller notification", async () => {
