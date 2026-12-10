@@ -31,7 +31,7 @@ import { currencyText, moneyText } from "@/components/ui/currency-text";
 import { ACTION_FEEDBACK_REVEALED, ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useActionDialog } from "@/components/ui/use-action-dialog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, BellRing, CheckCircle2, ChevronDown, Clock3, Copy, LoaderCircle, MessageCircle, Paperclip, ShieldCheck, Upload } from "lucide-react";
+import { AlertTriangle, BellRing, CheckCircle2, ChevronDown, Clock3, Copy, LoaderCircle, MessageCircle, Paperclip, SendHorizontal, ShieldCheck, Upload, Wallet, X } from "lucide-react";
 import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import { Link, useRouter } from "@/i18n/navigation";
@@ -1371,11 +1371,16 @@ export function revealTradeRoomDeepLinkTarget(target: HTMLElement) {
   const actionCard = target.id === "action-required" ? target
     : target.dataset.testid === "trade-action-feedback" ? target.closest<HTMLElement>("#action-required") : null;
   const primary = actionCard?.querySelector<HTMLElement>('[data-testid="trade-primary-action"]')?.getBoundingClientRect();
-  const visibleBottom = Math.max(rect.top + Math.min(rect.height, 160), primary?.bottom ?? 0);
+  // A chat title can be visible while the input is still behind the mobile footer.
+  const composer = target.id === "chat" ? target.querySelector<HTMLElement>('[data-testid="trade-chat-composer"]')?.getBoundingClientRect() : null;
+  const tools = composer ? target.querySelector<HTMLElement>('[data-testid="trade-chat-tools"]')?.getBoundingClientRect() : null;
+  const chatBottom = Math.max(composer?.bottom ?? 0, tools ? Math.min(tools.bottom, tools.top + 48) : 0);
+  const visibleBottom = Math.max(rect.top + Math.min(rect.height, 160), primary?.bottom ?? 0, chatBottom);
   let anchorTop = actionCard?.getBoundingClientRect().top ?? rect.top;
   if (visibleBottom - anchorTop > unobstructedBottom - desiredTop - 24) {
     const context = actionCard?.querySelector<HTMLElement>('[data-testid="trade-current-wallet"], [data-testid="trade-current-withdrawal"], #cardless-withdrawal-details');
     if (context) anchorTop = context.getBoundingClientRect().top;
+    if (composer) anchorTop = chatBottom - (unobstructedBottom - desiredTop - 24);
   }
   if (anchorTop < desiredTop || visibleBottom > unobstructedBottom - 24) {
     window.scrollTo({ top: Math.max(0, window.scrollY + anchorTop - desiredTop), behavior: "auto" });
@@ -1549,6 +1554,7 @@ function TradeRoomPageSession({
   const buyerEvidenceInputRef = useRef<HTMLInputElement | null>(null);
   const sellerEvidenceInputRef = useRef<HTMLInputElement | null>(null);
   const chatImageInputRef = useRef<HTMLInputElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const reviewCommentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const chatScrollExtentRef = useRef<number | null>(null);
@@ -2130,8 +2136,14 @@ function TradeRoomPageSession({
   const requestPaymentMethodLabel = `${paymentMethodDisplayLabel(requestPaymentMethod, isAr, roomLocale)}${request?.bankTransferProvider === "wise" ? " · Wise · USD" : ""}`;
   const isFaceToFaceTrade = isFaceToFacePaymentMethod(requestPaymentMethod);
   const selectedChatNetwork = isFaceToFaceTrade && walletChoice && walletChoice.room === request?.id ? walletChoice.network : request?.network;
-  const walletDraftPrefix = isFaceToFaceTrade ? CHAT_WALLET_NETWORKS.find(network => chatDraft.toUpperCase().startsWith(network + ":")) : undefined;
-  const chatNetwork = walletDraftPrefix ?? selectedChatNetwork;
+  const trimmedDraft = chatDraft.trim();
+  const walletDraftPrefix = CHAT_WALLET_NETWORKS.find(network => trimmedDraft.slice(0, network.length + 1).toUpperCase() === network + ":");
+  const emptyWallet = Boolean(walletDraftPrefix && trimmedDraft.length === walletDraftPrefix.length + 1);
+  const chatNetwork = isFaceToFaceTrade && walletDraftPrefix ? walletDraftPrefix : selectedChatNetwork;
+  const isDifferentChatNetwork = isFaceToFaceTrade && chatNetwork !== request?.network
+    && (walletDraftPrefix !== undefined || trimmedDraft.toUpperCase() === chatNetwork);
+  const canEditChatNetwork = isFaceToFaceTrade && walletDraftPrefix
+    && (emptyWallet || Boolean(tradeWalletShareError(trimmedDraft, walletDraftPrefix, roomLocale)));
   const isCashTrade = isCashTradePaymentMethod(requestPaymentMethod);
   const requestBankNamesLabel = request?.bankName ? bankSelectionDisplayLabel(request.bankName, isAr ? "ar" : "en") : "";
   const sellerEvidenceRequired = request ? isSellerEvidenceRequiredForPaymentMethod(requestPaymentMethod) : false;
@@ -2559,7 +2571,7 @@ function TradeRoomPageSession({
     const attachment = location ? null : chatImage;
     const message = location ? "" : chatDraft.trim();
     const walletError = tradeWalletShareError(message, chatWalletNetwork(message, currentRoom.request.network, isFaceToFacePaymentMethod(currentRoom.request.paymentMethod)), roomLocale);
-    if (walletError && !currentRoom.canViewPrivateIdentity) { setChatErrorMessage(walletError); return false; }
+    if (walletError && (emptyWallet || !currentRoom.canViewPrivateIdentity)) { setChatErrorMessage(walletError); return false; }
     if (!message && !attachment && !location) return false;
     if (attachment && isCashTradePaymentMethod(currentRoom.request.paymentMethod)) {
       setChatErrorMessage(roomText(roomLocale, isAr ? "لا تقبل صفقات النقد صور المحادثة أو إثباتات الدفع." : "Cash trades do not accept chat photos or payment evidence.", "Cash trades do not accept chat photos or payment evidence."));
@@ -2604,7 +2616,7 @@ function TradeRoomPageSession({
     roomRef.current = optimisticRoom;
     writeTradeRoomCache(requestId, actor.id, optimisticRoom);
     setRoom(optimisticRoom);
-    if (!location) setChatDraft("");
+    if (!location) { setChatDraft(""); setChatNotice(null); }
     setChatErrorMessage(null);
     setChatBusy(true);
     try {
@@ -2620,7 +2632,12 @@ function TradeRoomPageSession({
       let response: Response | null = null;
       let payload: TradeRoomChatPostPayload | null = null;
       let lastNetworkError: unknown = null;
+      // A stream snapshot may confirm the exact send before its HTTP response arrives.
+      // Never turn a delivered message into a failed draft or overwrite newer read receipts.
+      const fromStream = () => roomRef.current?.messages.find(candidate =>
+        confirmsChatMessage(candidate, currentRoom.request.id, actor.id, clientMessageId));
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (attempt > 0 && fromStream()) break;
         response = null;
         payload = null;
         const controller = new AbortController();
@@ -2655,7 +2672,8 @@ function TradeRoomPageSession({
           if (attempt === 0) continue;
         }
       }
-      if (!response) {
+      const streamed = fromStream();
+      if (!streamed && !response) {
         throw new Error(
           roomText(roomLocale, isAr
             ? "تعذر تأكيد استلام الرسالة. تمت إعادة النص إلى مربع الكتابة؛ حاول مرة أخرى."
@@ -2663,7 +2681,7 @@ function TradeRoomPageSession({
           { cause: lastNetworkError },
         );
       }
-      if (!response.ok) {
+      if (!streamed && !response?.ok) {
         throw new Error(readTradeRoomChatError(payload, isAr, roomLocale));
       }
       // Keep the same client id across uncertain retries, but retire it as soon
@@ -2676,7 +2694,7 @@ function TradeRoomPageSession({
         setChatImage(null);
         if (chatImageInputRef.current) chatImageInputRef.current.value = "";
       }
-      const confirmedMessage = payload?.message;
+      const confirmedMessage = streamed ?? payload?.message;
       if (confirmedMessage) {
         const confirmedRoom = roomRef.current;
         if (confirmedRoom) {
@@ -2708,7 +2726,7 @@ function TradeRoomPageSession({
       chatMessageInFlightRef.current = false;
       setChatBusy(false);
     }
-  }, [actor.id, actor.role, chatDraft, chatImage, isAr, refreshCanonicalSession, requestId, room, setChatErrorMessage, roomLocale, analytics]);
+  }, [actor.id, actor.role, chatDraft, chatImage, emptyWallet, isAr, refreshCanonicalSession, requestId, room, setChatErrorMessage, roomLocale, analytics]);
 
   const handleCopyChatDraft = useCallback(async () => {
     if (!chatDraft) return;
@@ -3268,6 +3286,107 @@ function TradeRoomPageSession({
     if (chatErrorMessage) setChatErrorMessage(null);
   }, [chatErrorMessage, setChatErrorMessage]);
 
+  // Mobile keyboards shrink the visual viewport without always resizing the layout.
+  // Only correct a covered composer, and only while this input has focus.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport?.addEventListener) return;
+    const keepInputVisible = () => {
+      const field = chatInputRef.current;
+      if (!field || document.activeElement !== field || viewport.scale !== 1) return;
+      const bottom = viewport.offsetTop + viewport.height;
+      const nav = document.querySelector<HTMLElement>('[data-testid="trade-room-mobile-navigation"]')?.getBoundingClientRect();
+      const available = nav?.height ? Math.min(bottom, nav.top) : bottom;
+      const rect = field.getBoundingClientRect();
+      const delta = Math.min(rect.top - viewport.offsetTop - 8, rect.bottom + 64 - available);
+      if (delta > 0) window.scrollBy({ top: delta, behavior: "instant" });
+    };
+    viewport.addEventListener("resize", keepInputVisible);
+    return () => viewport.removeEventListener("resize", keepInputVisible);
+  }, []);
+
+  function updateWalletDraft(value: string) {
+    setChatDraft(value);
+    setChatNotice(null);
+    setChatErrorMessage(null);
+    chatInputRef.current?.focus();
+  }
+
+  // Avoid reformatting the full transcript on every keystroke or countdown tick.
+  const chatBubbles = useMemo(() => {
+    if (!room || !request || showSuccessScreen) return null;
+    return room.messages.length ? (
+      room.messages.map((message) => {
+        const ownMessage = message.senderUserId === actor.id;
+        const messageBody = message.credentialKind === "cardless_code"
+          ? localizeCardlessWithdrawalMessage(message.message, roomLocale)
+          : message.location ? (isAr ? "تمت مشاركة نقطة اللقاء." : TRADE_LOCATION_MESSAGE) : message.message || (roomText(roomLocale, isAr ? "صورة مرفقة" : "Image attachment", "Image attachment"));
+        const wallet = message.kind === "user" && !message.deletedAt && !message.credentialKind && !message.location
+          ? readChatWallet(messageBody, request.network) : null;
+        const sharedWallet = isFaceToFaceTrade || wallet?.network === request.network ? wallet : null;
+        const localizedSystemMessage = message.kind === "system"
+          ? localizeTradeRoomSystemMessage(messageBody, roomLocale)
+          : null;
+        return (
+          <div
+            key={message.id}
+            className={`alpha-chat-bubble min-w-0 rounded-xl px-2.5 py-2 text-sm shadow-sm [overflow-wrap:anywhere] ${
+              message.kind === "system"
+                ? "mx-auto border border-[#6CAEFF]/20 bg-[#6CAEFF]/[0.07] text-[#D1D5DB]"
+                : message.senderRole === "owner"
+                  ? "max-w-[94%] border border-red-400/50 bg-red-950/40 text-red-100"
+                : ownMessage
+                  ? "ms-auto w-fit max-w-[94%] border border-[#C9A227]/40 bg-[#C9A227]/15 text-white"
+                  : "w-fit max-w-[94%] border border-white/10 bg-black/40 text-[#E5E7EB]"
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {message.kind === "system" ? <BellRing className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#93C5FD]" aria-hidden="true" /> : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-start justify-between gap-x-2">
+                  <TradeChatMessageLabel message={message} context={room} actorId={actor.id} locale={locale} canViewPrivateIdentity={room.canViewPrivateIdentity === true} />
+                  <time dateTime={message.createdAt} className="shrink-0 text-[11px] tabular-nums text-[#9CA3AF]">{new Date(message.createdAt).toLocaleTimeString(dateLocale, { hour: "2-digit", minute: "2-digit" })}</time>
+                </div>
+                {localizedSystemMessage && !localizedSystemMessage.matched ? <p className="mb-1 text-xs text-[#9CA3AF]">{roomText(roomLocale, isAr ? "نص السجل الأصلي" : "Original recorded message", "Original recorded message")}</p> : null}
+                {sharedWallet ? <TradeChatWalletCard wallet={sharedWallet} settlement={request.network} isAr={isAr} messageId={message.id} /> : <div
+                  data-trade-message-id={message.id}
+                  lang={localizedSystemMessage?.matched ? roomLocale : undefined}
+                  dir={localizedSystemMessage?.dir ?? "auto"}
+                  className={`trade-chat-text whitespace-pre-wrap break-words ${message.kind === "system" && /commission|عمول/i.test(messageBody) ? "commission-notice" : ""}`}
+                >
+                  {message.credentialKind === "cardless_code"
+                    ? request.status === "payment_sent" && (isSeller || isActorBuyer)
+                      ? isSeller && guidance?.block === null
+                        ? <button type="button" className="min-h-11 text-start text-[#F5D77B] underline underline-offset-4" onClick={() => actionRequiredRef.current && revealTradeRoomDeepLinkTarget(actionRequiredRef.current)}>{roomText(roomLocale, isAr ? "تفاصيل السحب المرسلة" : "Submitted withdrawal details", "Submitted withdrawal details")} →</button>
+                        : <ProtectedWithdrawalDetails message={message.message} />
+                      : localizeCardlessWithdrawalMessage("Cardless withdrawal details hidden at this stage", roomLocale)
+                    : localizedSystemMessage
+                    ? localizedSystemMessage.segments.map((segment, index) => (
+                        segment.isolate
+                          ? <bdi key={`${message.id}-segment-${index}`} dir="auto">{currencyText(segment.value)}</bdi>
+                          : <span key={`${message.id}-segment-${index}`}>{currencyText(segment.value)}</span>
+                      ))
+                    : currencyText(messageBody)}
+                </div>}
+                {message.location && !message.deletedAt ? <TradeLocationCard location={message.location} isAr={isAr} /> : null}
+                {message.imageUrl ? (
+                  <a href={message.imageUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block overflow-hidden rounded-xl border border-white/10">
+                    <Image src={message.imageUrl} alt={message.imageName ?? "chat attachment"} width={640} height={480} className="h-auto w-full object-cover" />
+                  </a>
+                ) : null}
+                {message.kind === "user" ? <div className="mt-1 flex justify-end text-[11px] text-[#9CA3AF]">
+                  <TradeChatMessageStatus message={message} parties={request} locale={locale} />
+                </div> : null}
+              </div>
+            </div>
+          </div>
+        );
+      })
+    ) : (
+      <p className="text-sm text-[#9CA3AF]">{roomText(roomLocale, isAr ? "لا توجد رسائل بعد." : "No messages yet.", "No messages yet.")}</p>
+    );
+  }, [room, request, showSuccessScreen, actor.id, roomLocale, isAr, dateLocale, isFaceToFaceTrade, locale, isSeller, isActorBuyer, guidance?.block]);
+
   if (isLoading) {
     return (
       <main className="min-h-screen bg-[#050505] px-4 py-6 text-white md:px-6">
@@ -3708,7 +3827,7 @@ function TradeRoomPageSession({
         {showSuccessScreen && request.completionReceipt ? <TradeReceiptPanel receipt={request.completionReceipt} requestId={request.id} locale={isAr ? "ar" : "en"} /> : null}
         {showSuccessScreen ? <CompletedTradeHistory request={request} messages={room.messages} locale={isAr ? "ar" : "en"} /> : null}
 
-        {!showSuccessScreen ? <div data-testid="trade-room-workspace" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+        {!showSuccessScreen ? <div data-testid="trade-room-workspace" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(340px,36%)] lg:items-start">
           <div className="min-w-0 space-y-3">
             <Card id="action-required" ref={actionRequiredRef} tabIndex={-1} className="scroll-mt-28 border-white/10 bg-[#0B0B0B]/90">
               {hasPendingTradeTerms ? <div className="px-4 pt-4 sm:px-5 sm:pt-5">{tradeTerms}</div> : null}
@@ -4020,16 +4139,16 @@ function TradeRoomPageSession({
           </div>
 
           <div className="min-w-0 lg:sticky lg:top-20 lg:col-start-2 lg:row-start-1 lg:row-span-2">
-            <Card id="chat" ref={chatSectionRef} tabIndex={-1} className="border-white/10 bg-[#0B0B0B]/90">
+            <Card id="chat" ref={chatSectionRef} tabIndex={-1} className="min-w-0 scroll-mt-20 border-white/10 bg-[#0B0B0B]/90">
               <CardHeader className="flex flex-row flex-wrap items-center gap-2 space-y-0 p-3 pb-2">
                 <CardTitle className="flex items-center gap-2 text-lg"><MessageCircle className="h-4 w-4 text-[#C9A227]" />{roomText(roomLocale, isAr ? "الدردشة المباشرة" : "Live Chat", "Live Chat")}</CardTitle>
-                <Button type="button" variant="exchange-secondary" size="sm" onClick={() => actionRequiredRef.current && revealTradeRoomDeepLinkTarget(actionRequiredRef.current)}>{roomText(roomLocale, isAr ? "الخطوة الحالية" : "Current step", "Current step")}</Button>
+                <Button type="button" variant="exchange-secondary" size="sm" className="ms-auto hidden min-h-11 px-3 lg:inline-flex" onClick={() => actionRequiredRef.current && revealTradeRoomDeepLinkTarget(actionRequiredRef.current)}>{roomText(roomLocale, isAr ? "الخطوة الحالية" : "Current step", "Current step")}</Button>
                 {pokeAvailable ? (
-                  <div className="w-full sm:w-auto">
+                  <div className="ms-auto min-w-0">
                     <Button
                       type="button"
                       variant="exchange-secondary"
-                      className="min-h-11 h-auto w-full whitespace-normal py-2 sm:w-auto"
+                      className="h-auto min-h-11 whitespace-normal px-3 py-2 text-sm"
                       disabled={!canSendPoke}
                       onClick={() => void handlePoke()}
                     >
@@ -4065,79 +4184,9 @@ function TradeRoomPageSession({
                   role="region"
                   aria-label={roomText(roomLocale, isAr ? "رسائل الدردشة" : "Chat messages", "Chat messages")}
                   tabIndex={0}
-                  className="h-[clamp(144px,24dvh,240px)] min-h-0 space-y-2 overflow-y-auto overscroll-y-contain rounded-2xl border border-white/10 bg-black/30 p-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A227]"
+                  className="h-[clamp(216px,min(48svh,100svh_-_350px),560px)] min-h-0 space-y-2 overflow-y-auto overscroll-y-contain rounded-2xl border border-white/10 bg-black/30 p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A227]"
                 >
-                  {room.messages.length ? (
-                    room.messages.map((message) => {
-                      const ownMessage = message.senderUserId === actor.id;
-                      const messageBody = message.credentialKind === "cardless_code"
-                        ? localizeCardlessWithdrawalMessage(message.message, roomLocale)
-                        : message.location ? (isAr ? "تمت مشاركة نقطة اللقاء." : TRADE_LOCATION_MESSAGE) : message.message || (roomText(roomLocale, isAr ? "صورة مرفقة" : "Image attachment", "Image attachment"));
-                      const sharedWallet = isFaceToFaceTrade && message.kind === "user" && !message.deletedAt && !message.credentialKind && !message.location
-                        ? readChatWallet(messageBody, request.network) : null;
-                      const localizedSystemMessage = message.kind === "system"
-                        ? localizeTradeRoomSystemMessage(messageBody, roomLocale)
-                        : null;
-                      return (
-                        <div
-                          key={message.id}
-                          className={`alpha-chat-bubble max-w-[92%] rounded-2xl px-3 py-2 text-sm shadow-sm ${
-                            message.kind === "system"
-                              ? "mx-auto border border-[#6CAEFF]/30 bg-[#6CAEFF]/10 text-[#D1D5DB]"
-                              : message.senderRole === "owner"
-                                ? "border border-red-400/50 bg-red-950/40 text-red-100"
-                              : ownMessage
-                                ? "ml-auto border border-[#C9A227]/40 bg-[#C9A227]/15 text-white"
-                                : "border border-white/10 bg-black/40 text-[#E5E7EB]"
-                          }`}
-                        >
-                          <div className="flex items-start gap-2">
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/30 text-xs font-semibold">
-                              {message.kind === "system"
-                                ? <BellRing className="h-4 w-4 text-[#93C5FD]" aria-hidden="true" />
-                                : <span aria-hidden="true">AT</span>}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <TradeChatMessageLabel message={message} context={room} actorId={actor.id} locale={locale} canViewPrivateIdentity={room.canViewPrivateIdentity === true} />
-                              {localizedSystemMessage && !localizedSystemMessage.matched ? <p className="mb-1 text-xs text-[#9CA3AF]">{roomText(roomLocale, isAr ? "نص السجل الأصلي" : "Original recorded message", "Original recorded message")}</p> : null}
-                              {sharedWallet ? <TradeChatWalletCard wallet={sharedWallet} settlement={request.network} isAr={isAr} messageId={message.id} /> : <div
-                                data-trade-message-id={message.id}
-                                lang={localizedSystemMessage?.matched ? roomLocale : undefined}
-                                dir={localizedSystemMessage?.dir ?? "auto"}
-                                className={`trade-chat-text whitespace-pre-wrap break-words ${message.kind === "system" && /commission|عمول/i.test(messageBody) ? "commission-notice" : ""}`}
-                              >
-                                {message.credentialKind === "cardless_code"
-                                  ? request.status === "payment_sent" && (isSeller || isActorBuyer)
-                                    ? isSeller && guidance?.block === null
-                                      ? <button type="button" className="min-h-11 text-start text-[#F5D77B] underline underline-offset-4" onClick={() => actionRequiredRef.current && revealTradeRoomDeepLinkTarget(actionRequiredRef.current)}>{roomText(roomLocale, isAr ? "تفاصيل السحب المرسلة" : "Submitted withdrawal details", "Submitted withdrawal details")} →</button>
-                                      : <ProtectedWithdrawalDetails message={message.message} />
-                                    : localizeCardlessWithdrawalMessage("Cardless withdrawal details hidden at this stage", roomLocale)
-                                  : localizedSystemMessage
-                                  ? localizedSystemMessage.segments.map((segment, index) => (
-                                      segment.isolate
-                                        ? <bdi key={`${message.id}-segment-${index}`} dir="auto">{currencyText(segment.value)}</bdi>
-                                        : <span key={`${message.id}-segment-${index}`}>{currencyText(segment.value)}</span>
-                                    ))
-                                  : currencyText(messageBody)}
-                              </div>}
-                              {message.location && !message.deletedAt ? <TradeLocationCard location={message.location} isAr={isAr} /> : null}
-                              {message.imageUrl ? (
-                                <a href={message.imageUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block overflow-hidden rounded-xl border border-white/10">
-                                  <Image src={message.imageUrl} alt={message.imageName ?? "chat attachment"} width={640} height={480} className="h-auto w-full object-cover" />
-                                </a>
-                              ) : null}
-                              <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
-                                <span>{new Date(message.createdAt).toLocaleTimeString(dateLocale, { hour: "2-digit", minute: "2-digit" })}</span>
-                                <TradeChatMessageStatus message={message} parties={request} locale={locale} />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <p className="text-sm text-[#9CA3AF]">{roomText(roomLocale, isAr ? "لا توجد رسائل بعد." : "No messages yet.", "No messages yet.")}</p>
-                  )}
+                  {chatBubbles}
                 </div>
                 {hasUnreadChatMessages ? (
                   <Button
@@ -4158,64 +4207,121 @@ function TradeRoomPageSession({
                 {!isTradeChatOpen(request) ? <p role="status" className="rounded-xl border border-white/10 p-3 text-sm text-gray-300">{request.status === "pending"
                   ? (roomText(roomLocale, isAr ? "بتفتح المحادثة بعد قبول العرض." : "Chat opens when the offer is accepted.", "Chat opens when the offer is accepted."))
                   : (roomText(roomLocale, isAr ? "محادثة هذه الصفقة مغلقة." : "This trade chat is closed.", "This trade chat is closed."))}</p> : (
-                <form className="relative z-10 space-y-2 border-t border-white/10 pt-2 pb-[env(safe-area-inset-bottom)]" onSubmit={handleSendMessage}>
+                <form className="relative z-10 space-y-2" onSubmit={handleSendMessage}>
                   <div className="flex items-end gap-2">
-                  <Textarea
-                    data-testid="trade-chat-composer"
-                    value={chatDraft}
-                    dir="auto"
-                    aria-label={roomText(roomLocale, isAr ? "رسالة الصفقة" : "Trade message", "Trade message")}
-                    onChange={(event) => { setChatNotice(null); handleChatDraftChange(event); }}
-                    placeholder={roomText(roomLocale, isAr ? "اكتب رسالة..." : "Type a message...", "Type a message...")}
-                    maxLength={isOwnerChat ? OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH : TRADE_CHAT_MESSAGE_MAX_LENGTH}
-                    className="trade-chat-input min-h-[56px] min-w-0 flex-1 resize-none"
-                    aria-invalid={Boolean(chatErrorMessage)}
-                    aria-describedby={chatErrorMessage ? "trade-chat-error trade-chat-safety" : "trade-chat-safety"}
-                  />
-                    <Button variant="exchange" type="submit" data-testid="trade-chat-send" className="h-auto min-h-14 max-w-28 shrink-0 whitespace-normal rounded-xl px-3 py-2 text-base" disabled={chatBusy || (!chatDraft.trim() && !chatImage)}>
-                      {chatBusy ? (
-                        <span className="inline-flex items-center gap-2"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{roomText(roomLocale, isAr ? "جاري الإرسال..." : "Sending...", "Sending...")}</span>
-                      ) : (roomText(roomLocale, isAr ? "إرسال الرسالة" : "Send Message", "Send Message"))}
+                    <Textarea
+                      ref={chatInputRef}
+                      rows={1}
+                      autoCapitalize={walletDraftPrefix ? "none" : "sentences"}
+                      autoCorrect={walletDraftPrefix ? "off" : "on"}
+                      spellCheck={walletDraftPrefix ? false : undefined}
+                      data-testid="trade-chat-composer"
+                      value={chatDraft}
+                      dir="auto"
+                      aria-label={roomText(roomLocale, isAr ? "رسالة الصفقة" : "Trade message", "Trade message")}
+                      onChange={(event) => { setChatNotice(null); handleChatDraftChange(event); }}
+                      placeholder={roomText(roomLocale, isAr ? "اكتب رسالة..." : "Type a message...", "Type a message...")}
+                      maxLength={isOwnerChat ? OWNER_TRADE_CHAT_MESSAGE_MAX_LENGTH : TRADE_CHAT_MESSAGE_MAX_LENGTH}
+                      className="trade-chat-input min-h-12 max-h-32 min-w-0 flex-1 resize-none overflow-y-auto py-3 text-base leading-6 [field-sizing:content]"
+                      aria-invalid={Boolean(chatErrorMessage)}
+                      aria-describedby={chatErrorMessage ? "trade-chat-error trade-chat-safety" : "trade-chat-safety"}
+                    />
+                    <Button variant="exchange" type="submit" size="icon" data-testid="trade-chat-send"
+                      className="size-12 shrink-0 rounded-xl md:size-12"
+                      aria-label={chatBusy ? roomText(roomLocale, isAr ? "جاري الإرسال..." : "Sending...", "Sending...") : roomText(roomLocale, isAr ? "إرسال الرسالة" : "Send Message", "Send Message")}
+                      aria-busy={chatBusy}
+                      disabled={chatBusy || emptyWallet || (!trimmedDraft && !chatImage)}>
+                      {chatBusy ? <LoaderCircle className="size-5 animate-spin" aria-hidden="true" /> : <SendHorizontal aria-hidden="true" className="size-5 rtl:-scale-x-100" />}
                     </Button>
                   </div>
-                  {canShareTradeLocation(request) && (actor.id === request.buyerId || actor.id === request.sellerId) ? (
-                    <TradeLocationComposer key={request.id} isAr={isAr} disabled={chatBusy || actionBusy}
-                      onSend={location => handleSendMessage(undefined, location)} />
-                  ) : null}
-                  <div className="flex flex-wrap gap-2">
-                    {isFaceToFaceTrade ? <label className="flex items-center gap-2 text-sm">
-                      {roomLocale === "he" ? "רשת הארנק" : isAr ? "شبكة المحفظة" : "Wallet network"}
-                      <select className="exchange-select min-h-11 rounded-lg bg-neutral-900 px-2" value={chatNetwork} disabled={chatBusy}
+                  <div className="flex flex-wrap items-center gap-2 [&_button>span]:inline-flex [&_button>span]:items-center [&_button>span]:gap-2" data-testid="trade-chat-tools">
+                    {!trimmedDraft ? (
+                      <Button type="button" size="sm" variant="exchange-secondary" className="h-11 min-h-11 rounded-xl px-3" disabled={chatBusy}
+                        data-testid="trade-chat-wallet" onClick={() => updateWalletDraft((chatNetwork ?? request.network) + ": ")}>
+                        <Wallet className="size-4" aria-hidden="true" />
+                        {roomLocale === "he" ? "ארנק" : isAr ? "المحفظة" : "Wallet"}
+                      </Button>
+                    ) : null}
+                    {canEditChatNetwork && walletDraftPrefix ? (
+                      <select dir="ltr" aria-label={roomLocale === "he" ? "רשת הארנק" : isAr ? "شبكة المحفظة" : "Wallet network"}
+                        className="exchange-select min-h-11 max-w-full rounded-xl border border-white/15 bg-neutral-900 px-2 text-base" value={walletDraftPrefix} disabled={chatBusy}
                         onChange={event => {
                           const network = CHAT_WALLET_NETWORKS.find(item => item === event.target.value);
                           if (!network) return;
                           setWalletChoice({ room: request.id, network });
-                          if (walletDraftPrefix) setChatDraft(network + chatDraft.slice(walletDraftPrefix.length));
-                          setChatErrorMessage(null);
+                          updateWalletDraft(network + chatDraft.trimStart().slice(walletDraftPrefix.length));
                         }}>
                         {CHAT_WALLET_NETWORKS.map(network => <option key={network}>{network}</option>)}
                       </select>
-                    </label> : null}
-                    <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 px-2" disabled={chatBusy || Boolean(chatDraft.trim())} onClick={() => setChatDraft(chatNetwork ?? request.network)}>{roomText(roomLocale, isAr ? "إضافة الشبكة" : "Add network", "Add network")} · {chatNetwork}</Button>
-                    <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 px-2" disabled={chatBusy || Boolean(chatDraft.trim())} onClick={event => {
-                      setChatDraft(chatNetwork + ": ");
-                      event.currentTarget.form?.querySelector("textarea")?.focus();
-                    }}>{isFaceToFaceTrade && <span aria-hidden="true" className="me-1">👛</span>}{roomText(roomLocale, isAr ? "إضافة عنوان محفظة" : "Add wallet address", "Add wallet address")}</Button>
-                    <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2" disabled={!chatDraft} onClick={() => void handleCopyChatDraft()}>
-                      {roomText(roomLocale, isAr ? "نسخ" : "Copy", "Copy")}
-                    </Button>
+                    ) : null}
+                    {emptyWallet ? (
+                      <>
+                        <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 rounded-xl px-2" disabled={chatBusy}
+                          onClick={() => updateWalletDraft(chatNetwork ?? request.network)}>
+                          {roomLocale === "he" ? "רשת בלבד" : isAr ? "الشبكة فقط" : "Network only"}
+                        </Button>
+                        <Button type="button" size="icon" variant="ghost" className="min-h-11 min-w-11" disabled={chatBusy}
+                          aria-label={roomText(roomLocale, isAr ? "إلغاء" : "Cancel", "Cancel")} onClick={() => updateWalletDraft("")}>
+                          <X className="size-5" aria-hidden="true" />
+                        </Button>
+                      </>
+                    ) : trimmedDraft ? (
+                      <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2" onClick={() => void handleCopyChatDraft()}>
+                        <Copy className="size-4" aria-hidden="true" />{roomText(roomLocale, isAr ? "نسخ" : "Copy", "Copy")}
+                      </Button>
+                    ) : null}
+                    {canShareTradeLocation(request) && (actor.id === request.buyerId || actor.id === request.sellerId) ? (
+                      <div className="min-w-0 has-[section]:w-full">
+                        <TradeLocationComposer key={request.id} isAr={isAr} disabled={chatBusy || actionBusy}
+                          onSend={location => handleSendMessage(undefined, location)} />
+                      </div>
+                    ) : null}
+                    {!isCashTrade ? (
+                      <>
+                        <Input
+                          ref={chatImageInputRef}
+                          type="file"
+                          tabIndex={-1}
+                          accept="image/png,image/jpeg,image/webp"
+                          disabled={chatBusy}
+                          className="sr-only"
+                          aria-label={roomText(roomLocale, isAr ? "اختيار صورة للمحادثة" : "Choose chat image", "Choose chat image")}
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0];
+                            if (file) setChatImage(file);
+                          }}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button type="button" size="sm" variant="exchange-secondary" className="h-11 min-h-11 rounded-xl px-3" disabled={chatBusy} onClick={() => chatImageInputRef.current?.click()}>
+                            <Paperclip className="h-4 w-4" aria-hidden="true" />
+                            {chatImage ? (roomText(roomLocale, isAr ? "تغيير الصورة" : "Change Image", "Change Image")) : (roomText(roomLocale, isAr ? "إرفاق صورة" : "Attach Image", "Attach Image"))}
+                          </Button>
+                          {chatImage ? (
+                            <Button type="button" size="sm" variant="ghost" disabled={chatBusy} onClick={() => {
+                              setChatImage(null);
+                              if (chatImageInputRef.current) chatImageInputRef.current.value = "";
+                            }}>
+                              {roomText(roomLocale, isAr ? "إزالة" : "Remove", "Remove")}
+                            </Button>
+                          ) : null}
+                        </div>
+                        {chatImage ? <p className="min-w-0 break-all text-xs text-[#D1D5DB]"><bdi dir="ltr">{currencyText(chatImage.name)}</bdi></p> : null}
+                      </>
+                    ) : null}
                   </div>
-                  {isFaceToFaceTrade && chatNetwork !== request.network ? <p className="text-xs text-amber-200">
+                  {isDifferentChatNetwork ? <p className="text-xs text-amber-200">
                     {roomLocale === "he" ? `רשת העסקה היא ${request.network}. שיתוף כתובת בצ׳אט אינו משנה את רשת ההעברה.` : isAr ? `شبكة الصفقة هي ${request.network}. مشاركة عنوان في الشات لا تغيّر شبكة التحويل.` : `This trade settles on ${request.network}. Sharing an address in chat does not change the transfer network.`}
                   </p> : null}
-                  {chatDraft.startsWith(chatNetwork + ":") ? <p className="text-xs text-gray-300">{roomText(roomLocale, isAr ? "ألصق عنوان المحفظة بعد اسم الشبكة، ثم أرسل الرسالة." : "Paste the wallet address after the network, then send your message.", "Paste the wallet address after the network, then send your message.")}</p> : null}
+                  {emptyWallet ? <p className="text-xs text-gray-300">{roomText(roomLocale, isAr ? "ألصق عنوان المحفظة بعد اسم الشبكة، ثم أرسل الرسالة." : "Paste the wallet address after the network, then send your message.", "Paste the wallet address after the network, then send your message.")}</p> : null}
 
-                  <p id="trade-chat-safety" className="flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-100">
+                  <p id="trade-chat-safety" className="flex items-start gap-2 border-t border-white/10 pt-2 text-xs leading-relaxed text-amber-100">
                     <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      {isOwnerChat ? (roomText(roomLocale, isAr ? "يمكن للمالك مشاركة أرقام الهاتف وتفاصيل واتساب والروابط. تبقى بيانات السحب ضمن الإجراء المحمي." : "Owner messages can include phone numbers, WhatsApp details, and links. Withdrawal credentials still use the protected action.", "Owner messages can include phone numbers, WhatsApp details, and links. Withdrawal credentials still use the protected action.")) : roomText(roomLocale, isAr
-                        ? "لحمايتك، أبقِ المحادثة هنا. لا يمكن إرسال أرقام الهاتف أو البريد الإلكتروني أو WhatsApp أو بيانات التواصل الخارجية."
-                        : "For your security, keep the conversation here. Phone numbers, email, WhatsApp, and other external contact details cannot be sent.", "For your security, keep the conversation here. Phone numbers, email, WhatsApp, and other external contact details cannot be sent.")}
+                      {isOwnerChat
+                        ? isCashTrade ? null : (roomLocale === "he" ? "לא שולחים פרטי משיכה בצ׳אט." : isAr ? "لا ترسل بيانات السحب في المحادثة." : "Keep withdrawal credentials out of chat.")
+                        : roomText(roomLocale, isAr ? "خلي المحادثة هنا ولا تشارك بيانات التواصل." : "Keep contact details private. Chat inside this trade.", "Keep contact details private. Chat inside this trade.")}
+                      {isCardlessAtmTrade ? (roomLocale === "he" ? " פרטי משיכה רק בשלב המוגן. אין לשלוח תמונות או קבלות." : isAr ? " بيانات السحب في الخطوة المحمية فقط، دون صور أو إيصالات." : " Use the protected step for withdrawal details. No photos or receipts.") : null}
+                      {isFaceToFaceTrade ? (roomLocale === "he" ? " מאשרים תשלום במזומן בשלב המוגן. אין לשלוח תמונות או קבלות." : isAr ? " أكّد الدفع النقدي في الخطوة المحمية دون صور أو إيصالات." : " Confirm cash payments in the protected step. No photos or receipts.") : null}
                     </span>
                   </p>
                   {chatErrorMessage ? (
@@ -4224,40 +4330,6 @@ function TradeRoomPageSession({
                       <span>{currencyText(chatErrorMessage)}</span>
                     </ActionFeedback>
                   ) : null}
-                  {!isCashTrade ? (
-                    <>
-                      <Input
-                        ref={chatImageInputRef}
-                        type="file"
-                        tabIndex={-1}
-                        accept="image/png,image/jpeg,image/webp"
-                        disabled={chatBusy}
-                        className="sr-only"
-                        aria-label={roomText(roomLocale, isAr ? "اختيار صورة للمحادثة" : "Choose chat image", "Choose chat image")}
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          if (file) setChatImage(file);
-                        }}
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button type="button" size="sm" variant="exchange-secondary" disabled={chatBusy} onClick={() => chatImageInputRef.current?.click()}>
-                          <Paperclip className="h-4 w-4" aria-hidden="true" />
-                          {chatImage ? (roomText(roomLocale, isAr ? "تغيير الصورة" : "Change Image", "Change Image")) : (roomText(roomLocale, isAr ? "إرفاق صورة" : "Attach Image", "Attach Image"))}
-                        </Button>
-                        {chatImage ? (
-                          <Button type="button" size="sm" variant="ghost" disabled={chatBusy} onClick={() => {
-                            setChatImage(null);
-                            if (chatImageInputRef.current) chatImageInputRef.current.value = "";
-                          }}>
-                            {roomText(roomLocale, isAr ? "إزالة" : "Remove", "Remove")}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {chatImage ? <p className="break-all text-xs text-[#D1D5DB]"><bdi dir="ltr">{currencyText(chatImage.name)}</bdi></p> : null}
-                    </>
-                  ) : (
-                    <p className="text-xs text-[#FDE68A]">{roomText(roomLocale, isAr ? "لا صور أو إثباتات دفع في صفقات النقد؛ استخدم خطوات التأكيد المحمية أعلاه." : "No photos or payment evidence are accepted for cash trades; use the protected confirmation steps above.", "No photos or payment evidence are accepted for cash trades; use the protected confirmation steps above.")}</p>
-                  )}
                   {chatNotice ? <p role="status" className="text-xs text-emerald-300">{currencyText(chatNotice)}</p> : null}
 
                 </form>

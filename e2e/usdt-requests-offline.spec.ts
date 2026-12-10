@@ -354,7 +354,8 @@ test("a seller counters 3.20 to 3.40, all ILS totals update, and wallet sharing 
     await browserErrorAudit.navigate(sellerPage, () => sellerPage.reload(), tradeRoomNavigationFeeds(baseURL!, "seller", acceptedPurchase));
     for (const [side, shareWallet] of [[buyerPage, true], [sellerPage, false]] as const) {
       const form = side.locator("#chat form");
-      await form.getByRole("button", { name: shareWallet ? "Add wallet address" : /Add network/ }).click();
+      await form.getByRole("button", { name: "Wallet", exact: true }).click();
+      if (!shareWallet) await form.getByRole("button", { name: "Network only" }).click();
       const draft = form.locator("textarea");
       await expect(draft).toHaveValue(shareWallet ? "TRC20: " : "TRC20");
       if (shareWallet) await draft.fill("TRC20: " + wallet);
