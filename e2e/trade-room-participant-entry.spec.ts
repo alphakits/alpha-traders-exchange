@@ -14,10 +14,18 @@ async function writeFixture(api: APIRequestContext, db: AlphaExchangeDb) {
   expect((await api.put("/api/testing/alpha-exchange-state", { headers, data: db })).ok()).toBe(true);
 }
 
-function participantTrade(id: string, displayNumber: number, buyerId: string, status: PurchaseRequest["status"]): PurchaseRequest {
+function fixtureSeller(db: AlphaExchangeDb) {
+  // Listing lifecycle scenarios can rotate the seller ID behind this login.
+  const email = process.env.E2E_SELLER_EMAIL;
+  const seller = db.users.find(user => email && user.email === email);
+  expect(seller, "Configured E2E seller must exist in the current fixture").toBeDefined();
+  return seller!;
+}
+
+function participantTrade(id: string, displayNumber: number, buyerId: string, sellerId: string, status: PurchaseRequest["status"]): PurchaseRequest {
   const now = new Date().toISOString();
   return {
-    id, tradeId: `${id}-trade`, displayNumber, buyerId, sellerId: "e2e-global-seller",
+    id, tradeId: `${id}-trade`, displayNumber, buyerId, sellerId,
     listingId: "e2e-global-seller-listing", buyerName: "Private participant", usdtAmount: "250", fiatAmount: "900",
     currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", status, timeline: [],
     createdAt: now, updatedAt: now,
@@ -33,6 +41,17 @@ async function openWhatsAppLink(page: Page, locale: "en" | "ar", requestId: stri
   const button = new URL(`https://www.alphatraders.co.il/${locale}/login?redirectTo=${suffix}`);
   // Exercise the button's exact path and encoding against the loopback platform.
   await page.goto(button.pathname + button.search);
+}
+
+async function checkSellerSafetyDuringEntry(page: Page, sellerId: string, enterAndCheckFocus: () => Promise<void>) {
+  const endpoint = new URL(`/api/alpha-exchange/user-blocks/${encodeURIComponent(sellerId)}`, page.url()).href;
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.url() === endpoint && candidate.request().method() === "GET"
+      && candidate.frame() === page.mainFrame(), { timeout: 20_000 }),
+    enterAndCheckFocus(),
+  ]);
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ blocked: false });
 }
 
 test.afterEach(async ({ request }) => {
@@ -52,9 +71,10 @@ for (const role of ["GUEST", "STUDENT"] as const) {
       const participant = db.users.find(user => user.email === email)!;
       expect(participant.role).toBe(role.toLowerCase());
       const requestId = `${prefix}${role.toLowerCase()}`;
-      const ownTrade = participantTrade(requestId, 9917, participant.id, "accepted");
+      const seller = fixtureSeller(db);
+      const ownTrade = participantTrade(requestId, 9917, participant.id, seller.id, "accepted");
       db.purchaseRequests = db.purchaseRequests.filter(trade => !trade.id.startsWith(prefix));
-      db.purchaseRequests.push(ownTrade, { ...ownTrade, id: `${prefix}unrelated`, tradeId: `${prefix}unrelated-trade`, displayNumber: 9918, buyerId: "e2e-global-admin" });
+      db.purchaseRequests.push(ownTrade, participantTrade(`${prefix}unrelated`, 9918, "e2e-global-admin", seller.id, "accepted"));
       await writeFixture(page.request, db);
       const login = await page.request.post("/api/auth/login", {
         headers: { "x-forwarded-for": "198.51.100.97" },
@@ -94,15 +114,13 @@ for (const locale of ["en", "ar"] as const) {
     expect(email).toMatch(/@example\.test$/);
     const db = await readFixture(page.request);
     const buyer = db.users.find(user => user.email === email)!;
-    const active = participantTrade(`${prefix}chat`, 9920, buyer.id, "accepted");
-    const unrelated = participantTrade(`${prefix}other`, 9921, "e2e-global-admin", "accepted");
+    const seller = fixtureSeller(db);
+    const active = participantTrade(`${prefix}chat`, 9920, buyer.id, seller.id, "accepted");
+    const unrelated = participantTrade(`${prefix}other`, 9921, "e2e-global-admin", seller.id, "accepted");
     const history = ([
       ["declined", "request_declined"], ["cancelled", "trade_cancelled"], ["completed", "trade_completed"],
-    ] as const).map(([status, event], i) => ({ trade: participantTrade(`${prefix}${status}`, 9922 + i, buyer.id, status), event }));
-    // The listing lifecycle fixture can rotate the seller ID behind the same login.
-    const seller = db.users.find(user => user.email === process.env.E2E_SELLER_EMAIL);
-    expect(seller).toBeDefined();
-    const pending = { ...participantTrade(`${prefix}offer`, 9925, buyer.id, "pending"), sellerId: seller!.id };
+    ] as const).map(([status, event], i) => ({ trade: participantTrade(`${prefix}${status}`, 9922 + i, buyer.id, seller.id, status), event }));
+    const pending = participantTrade(`${prefix}offer`, 9925, buyer.id, seller.id, "pending");
     db.purchaseRequests.push(active, unrelated, ...history.map(({ trade }) => trade), pending);
     await writeFixture(page.request, db);
 
@@ -116,14 +134,18 @@ for (const locale of ["en", "ar"] as const) {
     expect(login.searchParams.get("redirectTo")).toBe(chat);
     await form.locator('input[name="email"]').fill(email);
     await form.locator('input[name="password"]').fill(process.env.E2E_GUEST_PASSWORD!);
-    await form.locator('button[type="submit"]').click();
-    await expect(page).toHaveURL(new URL(chat, baseURL).href);
-    await expect(page.getByTestId("trade-room-summary")).toContainText("009920");
-    await expect(page.locator("#chat")).toBeFocused();
+    await checkSellerSafetyDuringEntry(page, seller.id, async () => {
+      await form.locator('button[type="submit"]').click();
+      await expect(page).toHaveURL(new URL(chat, baseURL).href);
+      await expect(page.getByTestId("trade-room-summary")).toContainText("009920");
+      await expect(page.locator("#chat")).toBeFocused();
+    });
 
-    await openWhatsAppLink(page, locale, active.id, "trade_room_message");
-    await expect(page).toHaveURL(new URL(chat, baseURL).href);
-    await expect(page.locator("#chat")).toBeFocused();
+    await checkSellerSafetyDuringEntry(page, seller.id, async () => {
+      await openWhatsAppLink(page, locale, active.id, "trade_room_message");
+      await expect(page).toHaveURL(new URL(chat, baseURL).href);
+      await expect(page.locator("#chat")).toBeFocused();
+    });
     for (const { trade, event } of history) {
       const target = `/${locale}/trade-room/${trade.id}`;
       await openWhatsAppLink(page, locale, trade.id, event);
