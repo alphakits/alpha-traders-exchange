@@ -569,9 +569,26 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await buyerPage.reload(); await expect(buyerPage.getByTestId("trade-room-summary")).toBeVisible();
     await buyerPage.evaluate(() => window.scrollTo(0, 0));
     await buyerPage.screenshot({ path: testInfo.outputPath("trade-room-desktop.png"), fullPage: true });
-    await sellerPage.bringToFront();
-    // The seller must load the same pending purchase and notification preferences.
-    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(`/en/trade-room/${tradeId}`),
+    // The seller's demand page refreshes on focus and while visible. Let it
+    // discover the accepted offer before following the room it actually shows.
+    const demandUrl = new URL(`${root}/${demandId}`, baseURL).href;
+    const [sellerRead] = await Promise.all([
+      sellerPage.waitForRequest(request => request.method() === "GET" && request.url() === demandUrl
+        && request.frame() === sellerPage.mainFrame()),
+      sellerPage.bringToFront(),
+    ]);
+    const sellerResponse = await sellerRead.response();
+    expect(sellerResponse?.status()).toBe(200);
+    expect(await sellerResponse!.json()).toMatchObject({
+      actorId: stored.purchaseRequests[0].sellerId,
+      requests: [{ id: demandId, isMine: false, state: "matched", purchaseRequestId: tradeId,
+        offers: [{ id: expectedOfferId, isMine: true, state: "accepted" }] }],
+    });
+    const roomLink = sellerPage.getByTestId("request-card").getByRole("link", { name: "Open Trade Room", exact: true });
+    await expect(roomLink).toBeVisible();
+    const roomUrl = await roomLink.evaluate(link => (link as HTMLAnchorElement).href);
+    expect(roomUrl).toBe(new URL(`/en/trade-room/${tradeId}`, baseURL).href);
+    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(roomUrl),
       tradeRoomNavigationFeeds(baseURL!, "seller", stored.purchaseRequests[0]));
     await expect(sellerPage.getByTestId("trade-room-summary")).toBeVisible();
     const accepted = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${tradeId}`, { data: { status: "accepted", safetyAcknowledged: true } });
