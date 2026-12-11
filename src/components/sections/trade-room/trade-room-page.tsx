@@ -1851,8 +1851,11 @@ function TradeRoomPageSession({
     if (reviewCommentError || (!hasNewFeedback && isEditing())) { markHandled(); return; }
     const userInteractionEvents = ["pointerdown", "keydown", "focusin", "wheel", "touchstart", ACTION_FEEDBACK_REVEALED];
     let frame = 0;
+    let stopped = false;
+    let retriedFocus = false;
     let observer: MutationObserver | undefined;
     const stop = () => {
+      stopped = true;
       window.cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener("focus", reveal);
@@ -1860,6 +1863,7 @@ function TradeRoomPageSession({
       document.removeEventListener("visibilitychange", reveal);
     };
     const yieldToUser = (event?: Event) => {
+      if (stopped) return;
       // A root focus restoration or our own focus() does not select a different control.
       if (event?.type === "focusin" && (!(event.target instanceof Element) || event.target === document.documentElement
         || event.target === document.body || event.target === targetRef.current)) return;
@@ -1867,22 +1871,33 @@ function TradeRoomPageSession({
       stop();
     };
     const reveal = () => {
-      if (document.visibilityState !== "visible") return;
+      if (stopped || document.visibilityState !== "visible") return;
       const element = targetRef.current;
       // Focus may have changed since this frame was queued, including through
       // keyboard or assistive input without a pointer event. Keep that editor.
       if (isEditing()) { yieldToUser(); return; }
       if (element?.isConnected) {
         revealTradeRoomDeepLinkTarget(element);
+        // focus() can synchronously hand control to another element and call stop().
+        if (stopped) return;
         if (document.activeElement === element && document.hasFocus()) {
           markHandled();
           stop();
+          return;
+        }
+        // An active document can briefly refuse focus while restoring its fragment.
+        if (!retriedFocus && element === targetRef.current && element.isConnected
+          && document.visibilityState === "visible" && document.hasFocus()) {
+          retriedFocus = true;
+          window.cancelAnimationFrame(frame);
+          frame = window.requestAnimationFrame(reveal);
           return;
         }
       }
       // Retry a deferred or replaced section when React attaches its current node.
       if (!observer) {
         observer = new MutationObserver(changes => {
+          if (stopped) return;
           const current = targetRef.current;
           if (current?.isConnected && changes.some(change => Array.from(change.addedNodes).some(node => node.contains(current)))) reveal();
         });

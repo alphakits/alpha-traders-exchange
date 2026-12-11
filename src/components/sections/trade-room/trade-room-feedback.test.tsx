@@ -969,33 +969,55 @@ describe("canonical chat entry focus", () => {
     expect(document.activeElement).toBe(document.getElementById("chat"));
   });
 
-  it.each(["before the frame", "after the frame", "initially absent"] as const)("focuses the current React chat card (%s)", async timing => {
+  function replaceableChat(initialRevision: number | null) {
     const Card = cardComponents.Card;
-    let revision: number | null = timing === "initially absent" ? null : 0;
+    let revision = initialRevision;
     const ReplaceableCard = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Card>>((props, ref) => (
       props.id === "chat" && revision === null ? null : <Card key={props.id === "chat" ? revision : 0} {...props} ref={ref} />
     ));
     ReplaceableCard.displayName = "ReplaceableCard";
     const cardExport: { readonly Card: object } = cardComponents;
     vi.spyOn(cardExport, "Card", "get").mockReturnValue(ReplaceableCard);
+    return (nextRevision: number | null) => { revision = nextRevision; };
+  }
+
+  it.each(["before the frame", "after the frame", "initially absent"] as const)("focuses the current React chat card (%s)", async timing => {
+    const setRevision = replaceableChat(timing === "initially absent" ? null : 0);
     const page = await openRoom();
     const oldChat = document.getElementById("chat");
     const rerender = () => page.rerender(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
     if (timing === "after the frame") {
-      revision = null;
+      setRevision(null);
       rerender();
     }
     if (timing !== "before the frame") {
       expect(document.getElementById("chat")).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
     }
-    revision = 1;
+    setRevision(1);
     rerender();
     expect(oldChat?.isConnected ?? false).toBe(false);
     const newChat = document.getElementById("chat")!;
     expect(newChat.isConnected).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(32); });
     expect(document.activeElement).toBe(newChat);
+  });
+
+  it("preserves synchronous focus redirection to a button when React later replaces chat", async () => {
+    const setRevision = replaceableChat(0);
+    const page = await openRoom();
+    const oldChat = document.getElementById("chat")!;
+    const button = within(screen.getByTestId("trade-room-summary")).getByRole("button", { name: "Chat" });
+    oldChat.addEventListener("focus", () => button.focus(), { once: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(button);
+    setRevision(1);
+    page.rerender(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const newChat = document.getElementById("chat")!;
+    expect(oldChat.isConnected).toBe(false);
+    expect(newChat.isConnected).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(button);
   });
 
   it.each(["refused focus", "inactive document"] as const)("keeps a chat entry pending after %s", async reason => {

@@ -57,7 +57,7 @@ describe("Trade Room guidance while composing a message", () => {
       pendingFrames.clear();
       for (const callback of callbacks) callback(performance.now());
     });
-    return { draft, flushFrames };
+    return { draft, flushFrames, pendingFrames };
   }
 
   it("yields to chat focus acquired after automatic guidance was scheduled", async () => {
@@ -72,11 +72,20 @@ describe("Trade Room guidance while composing a message", () => {
     expect((screen.getByRole("button", { name: "Send Message" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("reveals the linked chat after neutral body focusin while the guidance frame is queued", async () => {
-    const previousUrl = window.location.href;
-    mocks.search.set("action", "open-trade");
-    window.history.replaceState(null, "", "/en/trade-room/request-1?action=open-trade#chat");
-    try {
+  describe("protected chat link", () => {
+    let previousUrl: string;
+    beforeEach(() => {
+      previousUrl = window.location.href;
+      mocks.search.set("action", "open-trade");
+      window.history.replaceState(null, "", "/en/trade-room/request-1?action=open-trade#chat");
+    });
+    afterEach(() => {
+      mocks.search.delete("action");
+      window.history.replaceState(null, "", previousUrl);
+      vi.restoreAllMocks();
+    });
+
+    it("reveals the linked chat after neutral body focusin while the guidance frame is queued", async () => {
       const { flushFrames } = await renderRoomWithQueuedGuidance();
       const chat = document.getElementById("chat");
       expect(chat?.isConnected).toBe(true);
@@ -84,10 +93,47 @@ describe("Trade Room guidance while composing a message", () => {
       fireEvent.focusIn(document.body);
       await flushFrames();
       expect(document.activeElement).toBe(chat);
-    } finally {
-      mocks.search.delete("action");
-      window.history.replaceState(null, "", previousUrl);
+    });
+
+    async function refuseFirstChatFocus() {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const frames = await renderRoomWithQueuedGuidance();
+      const chat = document.getElementById("chat")!;
+      expect(chat.isConnected).toBe(true);
+      expect(document.visibilityState).toBe("visible");
+      const focus = vi.spyOn(chat, "focus").mockImplementationOnce(() => {});
+      await frames.flushFrames();
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(document.body);
+      expect(frames.pendingFrames.size).toBe(1);
+      return { ...frames, chat, focus };
     }
+
+    it("recovers from silent focus refusal on the next frame without another event", async () => {
+      const { chat, focus, flushFrames, pendingFrames } = await refuseFirstChatFocus();
+      await flushFrames();
+      expect(focus).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(chat);
+      expect(pendingFrames.size).toBe(0);
+    });
+
+    it("stops scheduling frames after repeated silent focus refusal", async () => {
+      const { focus, flushFrames, pendingFrames } = await refuseFirstChatFocus();
+      focus.mockImplementation(() => {});
+      await flushFrames();
+      expect(focus).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(document.body);
+      expect(pendingFrames.size).toBe(0);
+    });
+
+    it("cancels the silent focus refusal retry when the editor takes focus", async () => {
+      const { draft, focus, flushFrames, pendingFrames } = await refuseFirstChatFocus();
+      draft.focus();
+      expect(pendingFrames.size).toBe(0);
+      await flushFrames();
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(draft);
+    });
   });
 });
 
