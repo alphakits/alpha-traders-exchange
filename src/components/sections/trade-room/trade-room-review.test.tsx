@@ -37,7 +37,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("Trade Room guidance while composing a message", () => {
-  it("yields to chat focus acquired after automatic guidance was scheduled", async () => {
+  async function renderRoomWithQueuedGuidance() {
     const pendingFrames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -52,18 +52,42 @@ describe("Trade Room guidance while composing a message", () => {
     render(<TradeRoomPage locale="en" requestId="request-1" actor={{ id: "buyer-1", role: "buyer", fullName: "Buyer" }} />);
     const draft = await screen.findByPlaceholderText("Type a message...") as HTMLTextAreaElement;
     await waitFor(() => expect(pendingFrames.size).toBeGreaterThan(0));
-    // Programmatic focus, keyboard navigation, and assistive input need not
-    // emit pointerdown or keydown before the queued animation frame runs.
-    draft.focus();
-    fireEvent.change(draft, { target: { value: "Keep my message and cursor" } });
-    await act(async () => {
+    const flushFrames = () => act(async () => {
       const callbacks = [...pendingFrames.values()];
       pendingFrames.clear();
       for (const callback of callbacks) callback(performance.now());
     });
+    return { draft, flushFrames };
+  }
+
+  it("yields to chat focus acquired after automatic guidance was scheduled", async () => {
+    const { draft, flushFrames } = await renderRoomWithQueuedGuidance();
+    // Programmatic focus, keyboard navigation, and assistive input need not
+    // emit pointerdown or keydown before the queued animation frame runs.
+    draft.focus();
+    fireEvent.change(draft, { target: { value: "Keep my message and cursor" } });
+    await flushFrames();
     expect(document.activeElement).toBe(draft);
     expect(draft.value).toBe("Keep my message and cursor");
     expect((screen.getByRole("button", { name: "Send Message" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("reveals the linked chat after neutral body focusin while the guidance frame is queued", async () => {
+    const previousUrl = window.location.href;
+    mocks.search.set("action", "open-trade");
+    window.history.replaceState(null, "", "/en/trade-room/request-1?action=open-trade#chat");
+    try {
+      const { flushFrames } = await renderRoomWithQueuedGuidance();
+      const chat = document.getElementById("chat");
+      expect(chat?.isConnected).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.focusIn(document.body);
+      await flushFrames();
+      expect(document.activeElement).toBe(chat);
+    } finally {
+      mocks.search.delete("action");
+      window.history.replaceState(null, "", previousUrl);
+    }
   });
 });
 

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, webcrypto } from "node:crypto";
+import { forwardRef, type ComponentPropsWithoutRef } from "react";
+import * as cardComponents from "@/components/ui/card";
 const navigation = vi.hoisted(() => ({ push: vi.fn(), search: new URLSearchParams() }));
 vi.mock("next/image", () => ({ default: () => null }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => navigation.search }));
@@ -937,6 +939,91 @@ it("waits for the canonical room when a hash restorer starts before the room mou
   await act(async () => response.resolve(Response.json(room("Bank Transfer", "accepted"))));
   await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
   expect(document.activeElement?.id).toBe("action-required");
+});
+
+describe("canonical chat entry focus", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    navigation.search = new URLSearchParams("action=open-trade");
+    window.history.replaceState(null, "", "/en/trade-room/feedback-request?action=open-trade#chat");
+  });
+
+  async function openRoom() {
+    const current = room("Bank Transfer", "accepted");
+    writeTradeRoomCache(current.request.id, buyer.id, current);
+    const canonical = deferredResponse();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)).mockImplementationOnce(() => canonical.promise));
+    const page = render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    expect(screen.getByTestId("trade-room-summary")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { canonical.resolve(Response.json(current)); });
+    return page;
+  }
+
+  it.each(["document", "html"] as const)("honors the pending chat link after %s focus restoration", async root => {
+    await openRoom();
+    const target = root === "document" ? document : document.documentElement;
+    target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(document.getElementById("chat"));
+  });
+
+  it.each(["before the frame", "after the frame", "initially absent"] as const)("focuses the current React chat card (%s)", async timing => {
+    const Card = cardComponents.Card;
+    let revision: number | null = timing === "initially absent" ? null : 0;
+    const ReplaceableCard = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Card>>((props, ref) => (
+      props.id === "chat" && revision === null ? null : <Card key={props.id === "chat" ? revision : 0} {...props} ref={ref} />
+    ));
+    ReplaceableCard.displayName = "ReplaceableCard";
+    const cardExport: { readonly Card: object } = cardComponents;
+    vi.spyOn(cardExport, "Card", "get").mockReturnValue(ReplaceableCard);
+    const page = await openRoom();
+    const oldChat = document.getElementById("chat");
+    const rerender = () => page.rerender(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    if (timing === "after the frame") {
+      revision = null;
+      rerender();
+    }
+    if (timing !== "before the frame") {
+      expect(document.getElementById("chat")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    }
+    revision = 1;
+    rerender();
+    expect(oldChat?.isConnected ?? false).toBe(false);
+    const newChat = document.getElementById("chat")!;
+    expect(newChat.isConnected).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(newChat);
+  });
+
+  it.each(["refused focus", "inactive document"] as const)("keeps a chat entry pending after %s", async reason => {
+    await openRoom();
+    const chat = document.getElementById("chat")!;
+    const hasFocus = vi.spyOn(document, "hasFocus");
+    if (reason === "refused focus") vi.spyOn(chat, "focus").mockImplementationOnce(() => {});
+    else hasFocus.mockReturnValue(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement === chat && document.hasFocus()).toBe(false);
+    // WebKit can retain element focus while the document itself is inactive.
+    chat.blur();
+    hasFocus.mockRestore();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(document.activeElement).toBe(chat);
+  });
+
+  it.each(["Tab", "pointer", "editor", "assistive focus"] as const)("yields a pending chat link to newer %s interaction", async interaction => {
+    await openRoom();
+    const button = within(screen.getByTestId("trade-room-summary")).getByRole("button", { name: "Chat" });
+    if (interaction === "Tab") fireEvent.keyDown(document.body, { key: "Tab" });
+    else if (interaction === "pointer") fireEvent.pointerDown(button);
+    else if (interaction === "editor") screen.getByPlaceholderText("Type a message...").focus();
+    else button.focus();
+    const chosen = document.activeElement;
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(chosen);
+  });
 });
 
 it("honors repeated explicit chat navigation and yields to newer typing", async () => {

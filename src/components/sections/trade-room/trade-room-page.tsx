@@ -1833,11 +1833,10 @@ function TradeRoomPageSession({
     const target = resolveTradeRoomGuidanceTarget({ priorState: lastGuidedTradeStateRef.current, currentState, status: deepLinkRequestStatus, action, hash });
     const marker = `${currentState}:${action ?? ""}:${hash ?? ""}:${requestedSection?.revision ?? 0}`;
     if (!hasNewFeedback && lastDeepLinkHandledRef.current === marker) return;
-    const resolvedRef = hasNewFeedback ? actionFeedbackRef.current
-      : target === "status-banner" ? statusBannerRef.current
-        : target === "action-required" ? actionRequiredRef.current
-          : target === "evidence" ? evidenceSectionRef.current : chatSectionRef.current;
-    if (!resolvedRef) return;
+    const targetRef = hasNewFeedback ? actionFeedbackRef
+      : target === "status-banner" ? statusBannerRef
+        : target === "action-required" ? actionRequiredRef
+          : target === "evidence" ? evidenceSectionRef : chatSectionRef;
     const markHandled = () => {
       lastDeepLinkHandledRef.current = marker;
       lastGuidedTradeStateRef.current = currentState;
@@ -1852,22 +1851,46 @@ function TradeRoomPageSession({
     if (reviewCommentError || (!hasNewFeedback && isEditing())) { markHandled(); return; }
     const userInteractionEvents = ["pointerdown", "keydown", "focusin", "wheel", "touchstart", ACTION_FEEDBACK_REVEALED];
     let frame = 0;
+    let observer: MutationObserver | undefined;
     const stop = () => {
       window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("focus", reveal);
       for (const event of userInteractionEvents) window.removeEventListener(event, yieldToUser, true);
       document.removeEventListener("visibilitychange", reveal);
     };
-    const yieldToUser = () => { markHandled(); stop(); };
-    const reveal = () => {
-      if (!resolvedRef.isConnected || document.visibilityState !== "visible") return;
-      // Focus may have changed since this frame was queued, including through
-      // keyboard or assistive input without a pointer event. Keep that editor.
-      if (isEditing()) { yieldToUser(); return; }
-      revealTradeRoomDeepLinkTarget(resolvedRef);
+    const yieldToUser = (event?: Event) => {
+      // A root focus restoration or our own focus() does not select a different control.
+      if (event?.type === "focusin" && (!(event.target instanceof Element) || event.target === document.documentElement
+        || event.target === document.body || event.target === targetRef.current)) return;
       markHandled();
       stop();
     };
+    const reveal = () => {
+      if (document.visibilityState !== "visible") return;
+      const element = targetRef.current;
+      // Focus may have changed since this frame was queued, including through
+      // keyboard or assistive input without a pointer event. Keep that editor.
+      if (isEditing()) { yieldToUser(); return; }
+      if (element?.isConnected) {
+        revealTradeRoomDeepLinkTarget(element);
+        if (document.activeElement === element && document.hasFocus()) {
+          markHandled();
+          stop();
+          return;
+        }
+      }
+      // Retry a deferred or replaced section when React attaches its current node.
+      if (!observer) {
+        observer = new MutationObserver(changes => {
+          const current = targetRef.current;
+          if (current?.isConnected && changes.some(change => Array.from(change.addedNodes).some(node => node.contains(current)))) reveal();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+    };
     frame = window.requestAnimationFrame(reveal);
+    window.addEventListener("focus", reveal);
     document.addEventListener("visibilitychange", reveal);
     for (const event of userInteractionEvents) window.addEventListener(event, yieldToUser, true);
     return stop;
