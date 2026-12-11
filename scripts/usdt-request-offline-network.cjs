@@ -119,9 +119,26 @@ if (!globalThis.__alphaUsdtOfflineNetworkGuard) {
     return originalEmit.call(this, event, ...args);
   };
 
+  // The market ribbon requests one ordered basket of public 24h tickers.
+  // Match its exact GET and keep every other external request blocked.
+  const tickerPrices = {
+    BTCUSDT: "90000", ETHUSDT: "3000", BNBUSDT: "600", XRPUSDT: "1.50",
+    SOLUSDT: "100", TRXUSDT: "0.20", HYPEUSDT: "30", ZECUSDT: "40",
+    DOGEUSDT: "0.10", LINKUSDT: "15", ADAUSDT: "0.40", XLMUSDT: "0.20",
+    BCHUSDT: "400", NEARUSDT: "2", LTCUSDT: "80",
+  };
+  const tickerUrl = new URL("https://data-api.binance.vision/api/v3/ticker/24hr");
+  tickerUrl.searchParams.set("symbols", JSON.stringify(Object.keys(tickerPrices)));
+
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.href === tickerUrl.href && (init?.method ?? input?.method ?? "GET").toUpperCase() === "GET") {
+      const closeTime = Date.now();
+      return Response.json(Object.entries(tickerPrices).map(([symbol, lastPrice]) => ({
+        symbol, lastPrice, priceChangePercent: "0", closeTime,
+      })));
+    }
     if (url.href === "https://usdt-offline.invalid/quote") {
       const quote = quoteScenarios && fs.existsSync(quoteFile)
         ? JSON.parse(fs.readFileSync(quoteFile, "utf8")) : { price: 3.30, mode: "live" };

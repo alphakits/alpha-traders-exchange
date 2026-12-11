@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, webcrypto } from "node:crypto";
+import { forwardRef, type ComponentPropsWithoutRef } from "react";
+import * as cardComponents from "@/components/ui/card";
 const navigation = vi.hoisted(() => ({ push: vi.fn(), search: new URLSearchParams() }));
 vi.mock("next/image", () => ({ default: () => null }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => navigation.search }));
@@ -407,6 +409,45 @@ describe("Smart Trade Room safety and language integration", () => {
     expect(total.textContent).not.toContain("Full amount to pay the seller");
     expect(total.textContent).not.toContain("Pay this total once");
     expect(total.textContent).toContain("Do not pay again");
+  });
+
+  it.each([
+    { actor: buyer, locale: "en" as const },
+    { actor: seller, locale: "ar" as const },
+  ])("shows the saved request after admin listing closure for the $actor.role in $locale", async ({ actor, locale }) => {
+    const current = room("Bank Transfer", "declined");
+    Object.assign(current.request, {
+      priceMode: "buyer_offer", pricePerUsdt: "3.20", listingPriceAtRequest: "3.40",
+      termsProposal: { id: "seller-counter", kind: "counter_offer", status: "pending", pricePerUsdt: "3.30",
+        usdtAmount: "100", fiatAmount: "330.00", createdAt: current.request.createdAt },
+      timeline: [{ id: "listing-closure", type: "price_offer_declined", actorRole: "admin", actorUserId: "admin",
+        message: "Request declined because an admin closed the listing", createdAt: current.request.updatedAt }],
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale={locale} requestId={current.request.id} actor={actor} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    const banner = document.getElementById("status-banner")!;
+    expect(total.textContent).toContain("320.00");
+    expect(total.textContent).not.toContain("330.00");
+    expect(banner.textContent).toContain(locale === "ar" ? "تم رفض الطلب" : "Request declined");
+    expect(banner.textContent).not.toMatch(/review the proposed|waiting for the buyer to review|راجع شروط الصفقة المقترحة|بانتظار موافقة المشتري على الشروط/i);
+    expect(screen.queryByTestId("trade-amount-action")).toBeNull();
+    expect(document.body.textContent).toContain(locale === "ar" ? "تم رفض عرض السعر" : "Request declined because an admin closed the listing");
+    expect(document.body.textContent).not.toMatch(/Seller Rejected the Trade Request|رفض البائع (طلب الصفقة|عرض السعر)/);
+  });
+
+  it.each(["usdt_sent", "cancelled", "review_open", "completed", "locked"] as const)("shows pending partial-delivery terms only while the request is live at %s", async status => {
+    const current = room("Face-to-Face (Meet in Person)", status);
+    Object.assign(current.request, {
+      pricePerUsdt: "3.20", termsProposal: { id: "reported-delivery", kind: "amount_correction", status: "pending",
+        pricePerUsdt: "3.20", usdtAmount: "60", fiatAmount: "192.00", createdAt: current.request.createdAt,
+        partialDelivery: { originalUsdtAmount: "100", originalFiatAmount: "320.00", currency: "ILS" } },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)));
+    render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    const total = await screen.findByTestId("inclusive-payment-total");
+    expect(total.textContent).toContain(status === "usdt_sent" ? "192.00" : "320.00");
+    expect(Boolean(screen.queryByTestId("actual-delivery"))).toBe(status === "usdt_sent");
   });
 
   it("pauses payment instructions everywhere, including the amount summary and expanded step details", async () => {
@@ -898,6 +939,113 @@ it("waits for the canonical room when a hash restorer starts before the room mou
   await act(async () => response.resolve(Response.json(room("Bank Transfer", "accepted"))));
   await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
   expect(document.activeElement?.id).toBe("action-required");
+});
+
+describe("canonical chat entry focus", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    navigation.search = new URLSearchParams("action=open-trade");
+    window.history.replaceState(null, "", "/en/trade-room/feedback-request?action=open-trade#chat");
+  });
+
+  async function openRoom() {
+    const current = room("Bank Transfer", "accepted");
+    writeTradeRoomCache(current.request.id, buyer.id, current);
+    const canonical = deferredResponse();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(current)).mockImplementationOnce(() => canonical.promise));
+    const page = render(<TradeRoomPage locale="en" requestId={current.request.id} actor={buyer} />);
+    expect(screen.getByTestId("trade-room-summary")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { canonical.resolve(Response.json(current)); });
+    return page;
+  }
+
+  it.each(["document", "html"] as const)("honors the pending chat link after %s focus restoration", async root => {
+    await openRoom();
+    const target = root === "document" ? document : document.documentElement;
+    target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(document.getElementById("chat"));
+  });
+
+  function replaceableChat(initialRevision: number | null) {
+    const Card = cardComponents.Card;
+    let revision = initialRevision;
+    const ReplaceableCard = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Card>>((props, ref) => (
+      props.id === "chat" && revision === null ? null : <Card key={props.id === "chat" ? revision : 0} {...props} ref={ref} />
+    ));
+    ReplaceableCard.displayName = "ReplaceableCard";
+    const cardExport: { readonly Card: object } = cardComponents;
+    vi.spyOn(cardExport, "Card", "get").mockReturnValue(ReplaceableCard);
+    return (nextRevision: number | null) => { revision = nextRevision; };
+  }
+
+  it.each(["before the frame", "after the frame", "initially absent"] as const)("focuses the current React chat card (%s)", async timing => {
+    const setRevision = replaceableChat(timing === "initially absent" ? null : 0);
+    const page = await openRoom();
+    const oldChat = document.getElementById("chat");
+    const rerender = () => page.rerender(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    if (timing === "after the frame") {
+      setRevision(null);
+      rerender();
+    }
+    if (timing !== "before the frame") {
+      expect(document.getElementById("chat")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    }
+    setRevision(1);
+    rerender();
+    expect(oldChat?.isConnected ?? false).toBe(false);
+    const newChat = document.getElementById("chat")!;
+    expect(newChat.isConnected).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(newChat);
+  });
+
+  it("preserves synchronous focus redirection to a button when React later replaces chat", async () => {
+    const setRevision = replaceableChat(0);
+    const page = await openRoom();
+    const oldChat = document.getElementById("chat")!;
+    const button = within(screen.getByTestId("trade-room-summary")).getByRole("button", { name: "Chat" });
+    oldChat.addEventListener("focus", () => button.focus(), { once: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(button);
+    setRevision(1);
+    page.rerender(<TradeRoomPage locale="en" requestId="feedback-request" actor={buyer} />);
+    const newChat = document.getElementById("chat")!;
+    expect(oldChat.isConnected).toBe(false);
+    expect(newChat.isConnected).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(button);
+  });
+
+  it.each(["refused focus", "inactive document"] as const)("keeps a chat entry pending after %s", async reason => {
+    await openRoom();
+    const chat = document.getElementById("chat")!;
+    const hasFocus = vi.spyOn(document, "hasFocus");
+    if (reason === "refused focus") vi.spyOn(chat, "focus").mockImplementationOnce(() => {});
+    else hasFocus.mockReturnValue(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement === chat && document.hasFocus()).toBe(false);
+    // WebKit can retain element focus while the document itself is inactive.
+    chat.blur();
+    hasFocus.mockRestore();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(document.activeElement).toBe(chat);
+  });
+
+  it.each(["Tab", "pointer", "editor", "assistive focus"] as const)("yields a pending chat link to newer %s interaction", async interaction => {
+    await openRoom();
+    const button = within(screen.getByTestId("trade-room-summary")).getByRole("button", { name: "Chat" });
+    if (interaction === "Tab") fireEvent.keyDown(document.body, { key: "Tab" });
+    else if (interaction === "pointer") fireEvent.pointerDown(button);
+    else if (interaction === "editor") screen.getByPlaceholderText("Type a message...").focus();
+    else button.focus();
+    const chosen = document.activeElement;
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(document.activeElement).toBe(chosen);
+  });
 });
 
 it("honors repeated explicit chat navigation and yields to newer typing", async () => {

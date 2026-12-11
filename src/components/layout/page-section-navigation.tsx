@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { cancelPageSectionNavigation, consumePageSectionNavigationRequest, isPageSectionNavigationFocus, pageSectionId, preparePageSectionNavigation, revealPageSection } from "@/lib/page-section-navigation";
 
@@ -9,6 +9,23 @@ export function PageSectionNavigation() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const search = searchParams?.toString() ?? "";
+
+  const restoredListingIntent = useRef(false);
+
+  useLayoutEffect(() => {
+    restoredListingIntent.current = false;
+    if (!/^\/(en|ar)\/usdt-exchange$/.test(pathname)) return;
+    let current = true;
+    // Let destination layout effects and deliberate focus settle in this commit.
+    // A matching explicit click can reveal its form without waiting for paint.
+    queueMicrotask(() => {
+      if (!current || window.location.pathname !== pathname || window.location.hash !== "#create-listing") return;
+      if (!consumePageSectionNavigationRequest()) return;
+      restoredListingIntent.current = true;
+      revealPageSection("create-listing");
+    });
+    return () => { current = false; };
+  }, [pathname, search]);
 
   useEffect(() => {
     let frame: number | undefined;
@@ -37,6 +54,7 @@ export function PageSectionNavigation() {
         revealPageSection(requestedSection);
         return;
       }
+      if (restoredListingIntent.current) return;
       // Hydration can finish after the user has already focused a tab or field.
       // Initial URL restoration must yield; explicit links/history still work.
       const active = document.activeElement;

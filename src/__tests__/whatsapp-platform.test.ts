@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { tradeRoomButtonEvidence } from "./fixtures/whatsapp-trade-room-button";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -27,6 +28,8 @@ import {
 } from "../lib/whatsapp-platform";
 
 const ENVIRONMENT_KEYS = [
+  "ALPHA_EXCHANGE_WHATSAPP_PROVIDER",
+  "META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT",
   "ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED",
   "ALPHA_EXCHANGE_WHATSAPP_AUTH_SEND_ENABLED",
   "ALPHA_EXCHANGE_WHATSAPP_AUTH_TEMPLATE_APPROVED",
@@ -209,6 +212,100 @@ describe("Meta WhatsApp fixed notification templates", () => {
     expect(normalizeWhatsAppE164("0541234567")).toBeNull();
     expect(normalizeWhatsAppE164("+0123456789")).toBeNull();
     expect(normalizeWhatsAppE164("+123")).toBeNull();
+  });
+});
+
+describe("Meta Trade Room URL button transport", () => {
+  const requestId = "req-3672570c-423f-4300-ad36-e14c4bbc0c06";
+  const chat = { event: "trade_room_message", locale: "ar", to: "+15551234567" } as const;
+
+  function configureUrlButton() {
+    setReadyEnvironment();
+    process.env.META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT = JSON.stringify(
+      tradeRoomButtonEvidence(process.env.META_WHATSAPP_WABA_ID!),
+    );
+  }
+
+  it("puts only the localized return target in button zero and retains receipt correlation on retry", async () => {
+    configureUrlButton();
+    expect(getWhatsAppCloudReadiness()).toMatchObject({ readyToSend: true, tradeRoomButtonMode: "url_button" });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 4 } }, 429))
+      .mockResolvedValueOnce(jsonResponse({ messages: [{ id: "wamid.test" }] }, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const dispatchToken = "16e5214a-06fc-4b7a-8e47-60bd72dfbb8b";
+    const result = await sendWhatsAppTemplateWithRetry({
+      ...chat, tradeRoomContext: { requestId }, dispatchToken, retryDelayMs: 0,
+    });
+    expect(result).toMatchObject({ ok: true, status: "accepted", attempts: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(init.body)).toEqual({
+        messaging_product: "whatsapp", recipient_type: "individual", to: "15551234567", type: "template",
+        biz_opaque_callback_data: dispatchToken,
+        template: {
+          name: "alpha_trade_room_message", language: { code: "ar" },
+          components: [{
+            type: "button", sub_type: "url", index: "0",
+            parameters: [{ type: "text", text: encodeURIComponent(`/ar/trade-room/${requestId}?action=open-trade#chat`) }],
+          }],
+        },
+      });
+    }
+  });
+
+  it("suppresses a trade POST when the button lacks a valid canonical destination or locale", async () => {
+    configureUrlButton();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    for (const input of [
+      chat, { ...chat, tradeRoomContext: { requestId: "//outside.example" } },
+      { ...chat, tradeRoomContext: { requestId }, locale: "he" as "en" },
+    ]) {
+      expect(await sendWhatsAppTemplateWithRetry(input)).toMatchObject({
+        ok: false, retryable: false, reason: "invalid_event", attempts: 1,
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the absent-contract payload buttonless even with canonical context", async () => {
+    setReadyEnvironment();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ messages: [{ id: "wamid.test" }] }, 200));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(getWhatsAppCloudReadiness().tradeRoomButtonMode).toBe("buttonless");
+    await sendWhatsAppTemplate({ ...chat, tradeRoomContext: { requestId } });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(buildWhatsAppTemplatePayload(chat));
+  });
+
+  it("fails closed for malformed contracts, missing evidence and unsupported provider configurations", async () => {
+    configureUrlButton();
+    const contract = process.env.META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT!;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    for (const [value, provider] of [["", "meta"], ["{}", "meta"], [contract, "twilio"]]) {
+      process.env.META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT = value;
+      process.env.ALPHA_EXCHANGE_WHATSAPP_PROVIDER = provider;
+      expect(getWhatsAppCloudReadiness()).toMatchObject({
+        tradeRoomButtonMode: "invalid", readyToSend: false,
+        missingRequirements: expect.arrayContaining(["trade_room_url_button_contract"]),
+      });
+      expect(await sendWhatsAppTemplate({ ...chat, tradeRoomContext: { requestId } })).toMatchObject({
+        ok: false, reason: "not_ready", retryable: false,
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("retains the independent authentication wire format when the trade contract is invalid", async () => {
+    setReadyEnvironment({ META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT: "not-json" });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ messages: [{ id: "wamid.otp" }] }, 200));
+    vi.stubGlobal("fetch", fetchMock);
+    const input = { to: chat.to, locale: chat.locale, code: "482901" };
+    expect(getWhatsAppAuthenticationReadiness().readyToSend).toBe(true);
+    expect(await sendWhatsAppAuthenticationCode(input)).toMatchObject({ ok: true, status: "accepted" });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(buildWhatsAppAuthenticationTemplatePayload(input));
   });
 });
 

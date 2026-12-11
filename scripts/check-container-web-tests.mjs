@@ -45,6 +45,7 @@ export function assertContainerTestInputs(exists = existsSync) {
     ".dockerignore", "Dockerfile.vercel.dockerignore", "Dockerfile.vercel.containerignore", "railway.json", "vercel.json",
     ".github/workflows/reliability-shield.yml",
     "supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql",
+    "supabase/optional-migrations/20261210233000_alpha_exchange_whatsapp_meta_dispatch.sql",
   ]) assert.ok(exists(input), `Required unit-test build input is absent: ${input}`);
 }
 
