@@ -26,7 +26,7 @@ it.each(["monitor", "tor-only", "vpn-tor", "enforce"])("requires the selected Ip
 });
 it("rejects an unknown provider instead of silently selecting another service", () => {
   vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "ipregsitry");
-  expect(validateEnv().errors).toContain("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, or temporary-blocklists.");
+  expect(validateEnv().errors).toContain("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, temporary-blocklists, or refreshed-blocklists.");
 });
 it("rejects exposing the Ipregistry credential to browsers", () => {
   vi.stubEnv("NEXT_PUBLIC_IPREGISTRY_API_KEY", "synthetic-not-a-real-key");

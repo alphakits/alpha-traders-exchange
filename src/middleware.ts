@@ -1,5 +1,5 @@
 import createMiddleware from "next-intl/middleware";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextFetchEvent } from "next/server";
 import { routing } from "@/i18n/routing";
 import { LOCALE_CHOICE_COOKIE } from "@/i18n/locale-preference";
 import { AUTH_COOKIE_NAME, AUTH_VERIFIED_COOKIE_NAME } from "@/lib/auth-constants";
@@ -50,7 +50,7 @@ function rejectUntrustedApiMutation() {
   );
 }
 
-export default async function middleware(request: Parameters<typeof intlMiddleware>[0]) {
+export default async function middleware(request: Parameters<typeof intlMiddleware>[0], event?: NextFetchEvent) {
   const { pathname } = request.nextUrl;
   const isApiRoute = pathname.startsWith("/api/");
 
@@ -68,11 +68,11 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
     ) {
       return rejectUntrustedApiMutation();
     }
-    const networkDenied = await enforceNetworkAccess(request);
+    const networkDenied = await enforceNetworkAccess(request, event);
     return networkDenied ?? NextResponse.next();
   }
 
-  const networkDenied = await enforceNetworkAccess(request);
+  const networkDenied = await enforceNetworkAccess(request, event);
   if (networkDenied) return networkDenied;
 
   // The bilingual recovery page is a root route, outside the locale layout.

@@ -169,14 +169,14 @@ export function validateEnv(): { warnings: string[]; errors: string[] } {
 
   const networkMode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   const networkProvider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (!["proxycheck", "ipregistry", "temporary-blocklists"].includes(networkProvider)) {
-    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, or temporary-blocklists.");
+  if (!["proxycheck", "ipregistry", "temporary-blocklists", "refreshed-blocklists"].includes(networkProvider)) {
+    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, temporary-blocklists, or refreshed-blocklists.");
   }
   if (!["off", "monitor", "tor-only", "vpn-tor", "enforce"].includes(networkMode)) {
     errors.push("ALPHA_NETWORK_ACCESS_MODE must be off, monitor, tor-only, vpn-tor, or enforce.");
   } else if (networkMode !== "off") {
-    if (networkProvider === "temporary-blocklists" && networkMode !== "vpn-tor") {
-      errors.push("Temporary blocklists require vpn-tor mode.");
+    if ((networkProvider === "temporary-blocklists" || networkProvider === "refreshed-blocklists") && networkMode !== "vpn-tor") {
+      errors.push("Blocklists require vpn-tor mode.");
     }
     const temporaryExpiry = process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT;
     if (networkProvider === "temporary-blocklists" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(temporaryExpiry ?? "")) {

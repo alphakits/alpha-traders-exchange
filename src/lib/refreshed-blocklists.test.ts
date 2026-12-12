@@ -1,0 +1,158 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { VPN4, VPN6, TOR4, TOR6 } from "./temporary-network-snapshot";
+
+const HOUR = 3600000;
+const deadline = Date.parse("2026-12-13T10:00:00Z");
+const sha = "a".repeat(40);
+const source = { vpn: VPN4, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 };
+const feed = vi.fn(async (url: string, _args?: RequestInit): Promise<Response> => {
+  if (url.includes("/commits?")) return Response.json([{ sha, commit: { committer: { date: new Date(source.date).toISOString() } } }]);
+  if (!url.startsWith("https://raw.githubusercontent.com/") || !url.includes("/" + sha + "/")) throw Error("Unexpected source");
+  if (url.endsWith("/meta.json")) return Response.json({ generated: source.date / 1000, status: source.status,
+    counts: { ipv4: TOR4.trim().split("\n").length, ipv6: TOR6.trim().split("\n").length } });
+  if (url.endsWith("ipv4.txt")) return new Response(source.vpn);
+  if (url.endsWith("ipv6.txt")) return new Response(VPN6);
+  if (url.endsWith("exits.ipv4")) return new Response(TOR4);
+  if (url.endsWith("exits.ipv6")) return new Response(source.tor);
+  throw Error("Unknown source");
+});
+beforeEach(() => {
+  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(deadline);
+  vi.stubGlobal("fetch", feed); feed.mockClear();
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "refreshed-blocklists");
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "vpn-tor");
+  vi.stubEnv("ALPHA_TEMPORARY_SCREENING_EXPIRES_AT", "2026-12-13T10:00:00Z");
+  vi.stubEnv("RAILWAY_PROJECT_ID", "test"); vi.stubEnv("RAILWAY_ENVIRONMENT_ID", "test");
+  vi.stubEnv("ALPHA_TRUSTED_INGRESS", "railway-public");
+  for (const method of ["error", "warn", "info", "log"] as const) vi.spyOn(console, method).mockImplementation(() => {});
+  Object.assign(source, { vpn: VPN4, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 });
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const request = (ip = "8.8.8.8") => new NextRequest("https://www.alphatraders.co.il/ar/usdt-exchange", {
+  headers: { "x-real-ip": ip, cookie: "dummy=session-test" },
+});
+it("checks ordinary, VPN and exit addresses after the old cutoff with a single bounded refresh", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const results = await Promise.all(["8.8.8.8", VPN4.split("/")[0], VPN6.split("/")[0], TOR4.split("\n")[0], TOR6.split("\n")[0]]
+    .map(ip => enforceNetworkAccess(request(ip))));
+  expect(results.map(r => r?.status ?? 200)).toEqual([200,403,403,403,403]);
+  expect(feed).toHaveBeenCalledTimes(7);
+  for (const [url, options] of feed.mock.calls) {
+    expect(new URL(url).hostname).toMatch(/^(api\.github\.com|raw\.githubusercontent\.com)$/);
+    expect(options).toMatchObject({ redirect: "error", credentials: "omit", cache: "no-store" });
+    expect(JSON.stringify([url,options])).not.toMatch(/8\.8\.8\.8|session-test|x-real-ip/i);
+  }
+  expect((await enforceNetworkAccess(request("127.0.0.1")))?.status).toBe(503);
+});
+it("warms in the background without delaying the bundled decision", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const tasks: Promise<void>[] = [];
+  vi.setSystemTime(deadline - 5 * 60_000);
+  expect(await enforceNetworkAccess(request(), { waitUntil: t => tasks.push(t) })).toBeNull();
+  expect(tasks).toHaveLength(1);
+  await Promise.all(tasks);
+  vi.setSystemTime(deadline);
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  expect(feed).toHaveBeenCalledTimes(7);
+});
+it.each(["error", "old", "future", "short", "malformed", "wide", "oversize", "incomplete", "redirect", "offline"])(
+  "blocks without a valid local copy when the upstream response is %s", async kind => {
+    const { enforceNetworkAccess } = await import("./network-access");
+    if (kind === "error") source.status = "error";
+    if (kind === "old") source.date = deadline - 48 * HOUR;
+    if (kind === "future") source.date = deadline + HOUR;
+    if (kind === "short") source.vpn = "8.8.8.8/32";
+    if (kind === "malformed") source.vpn += "bad\n";
+    if (kind === "wide") source.vpn += "8.0.0.0/8\n";
+    if (kind === "oversize") source.vpn = "x".repeat(450001);
+    if (kind === "incomplete") source.tor = TOR6.split("\n").slice(1).join("\n");
+    if (kind === "redirect") feed.mockResolvedValueOnce(new Response("", {status:302}));
+    if (kind === "offline") feed.mockRejectedValueOnce(Error("offline"));
+    expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+    const calls = feed.mock.calls.length;
+    expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+    expect(feed.mock.calls.length).toBe(calls);
+  });
+it("retains a verified copy across failed refreshes, expires it and recovers on fresh data", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const tasks: Promise<void>[] = [];
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  source.status = "error"; vi.setSystemTime(deadline + 2 * HOUR);
+  expect(await enforceNetworkAccess(request(), { waitUntil: t => tasks.push(t) })).toBeNull();
+  await Promise.all(tasks);
+  expect((await enforceNetworkAccess(request(TOR4.split("\n")[0])))?.status).toBe(403);
+  vi.setSystemTime(deadline + 31 * HOUR);
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  source.status = "ok"; source.date = deadline + 31 * HOUR;
+  vi.setSystemTime(deadline + 32 * HOUR);
+  expect(await enforceNetworkAccess(request())).toBeNull();
+});
+it("never extends the 48 hour ceiling on repeated identical data", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  source.date = deadline - 47 * HOUR;
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  vi.setSystemTime(deadline + HOUR);
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+});
+it("does not enable refresh for the old temporary provider", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER","temporary-blocklists");
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  expect(feed).not.toHaveBeenCalled();
+});
+it("checks for new data at expiry even when the last refresh was less than an hour ago", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  source.date = deadline - 48 * HOUR + 300_000;
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  vi.setSystemTime(deadline + 300_000);
+  source.date = deadline;
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  expect(feed.mock.calls.length).toBe(14);
+});
+it("recovers quickly from a failed cold start and shares requests", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  feed.mockRejectedValueOnce(Error("temporary outage"));
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  vi.setSystemTime(deadline + 11000);
+  expect(await enforceNetworkAccess(request())).toBeNull();
+});
+it("aborts stalled fetches without accepting an unchecked connection", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  feed.mockImplementationOnce(async (_url, init) => new Promise<Response>((_ok, fail) => {
+    init?.signal?.addEventListener("abort", () => fail(Error("aborted")), { once: true });
+  }));
+  const outcome = enforceNetworkAccess(request());
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect((await outcome)?.status).toBe(503);
+  expect(feed.mock.calls.length).toBe(2);
+});
+it("requires VPN and Tor mode for refreshed lists", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "tor-only");
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  expect(feed).not.toHaveBeenCalled();
+});
+it("does not replace a current list with an older revision", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const tasks: Promise<void>[] = [];
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  vi.setSystemTime(deadline + 2 * HOUR);
+  source.date -= HOUR;
+  source.vpn += "8.8.8.8/32\n";
+  expect(await enforceNetworkAccess(request(), { waitUntil: t => tasks.push(t) })).toBeNull();
+  await Promise.all(tasks);
+  expect(await enforceNetworkAccess(request())).toBeNull();
+});
+it("adopts validated newer data and enforces the updated decision", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const tasks: Promise<void>[] = [];
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  vi.setSystemTime(deadline + 2 * HOUR);
+  source.date = deadline + HOUR;
+  source.vpn += "8.8.8.8/32\n";
+  expect(await enforceNetworkAccess(request(), { waitUntil: t => tasks.push(t) })).toBeNull();
+  await Promise.all(tasks);
+  expect((await enforceNetworkAccess(request()))?.status).toBe(403);
+});

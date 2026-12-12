@@ -1,4 +1,5 @@
 import "server-only";
+import { screenRefreshedNetwork } from "@/lib/refreshed-blocklists";
 import { NextRequest, NextResponse } from "next/server";
 import { isPublicClientIp, normalizeClientIp, resolveClientIp } from "@/lib/client-ip";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
@@ -325,7 +326,7 @@ function networkRejection(request: NextRequest, verdict: Exclude<NetworkVerdict,
   });
 }
 
-export async function enforceNetworkAccess(request: NextRequest): Promise<NextResponse | null> {
+export async function enforceNetworkAccess(request: NextRequest, event?: { waitUntil(task: Promise<void>): void }): Promise<NextResponse | null> {
   const mode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   if (mode === "off") return null;
   // Only the production worker may reach this machine-only readiness handler.
@@ -341,10 +342,13 @@ export async function enforceNetworkAccess(request: NextRequest): Promise<NextRe
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;
   if (mode !== "monitor" && mode !== "enforce" && mode !== "tor-only" && mode !== "vpn-tor") return networkRejection(request, "unavailable");
   const provider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (provider === "temporary-blocklists") {
+  if (provider === "temporary-blocklists" || provider === "refreshed-blocklists") {
     // The fallback implements exactly VPN/Tor screening, not any other mode.
     if (mode !== "vpn-tor") return networkRejection(request, "unavailable");
-    const flags = await screenTemporaryNetwork(resolveClientIp(request.headers), fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT));
+    const address = resolveClientIp(request.headers);
+    const flags = provider === "refreshed-blocklists"
+      ? await screenRefreshedNetwork(address, event)
+      : await screenTemporaryNetwork(address, fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT));
     if (!flags) return networkRejection(request, "unavailable");
     if (!flags.tor && !flags.vpn) return null;
     const assessment: NetworkAssessment = {
