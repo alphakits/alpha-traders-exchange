@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isPublicClientIp, normalizeClientIp, resolveClientIp } from "@/lib/client-ip";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
 import { logEvent } from "@/lib/structured-logging";
+import { fallbackExpiry, screenTemporaryNetwork } from "@/lib/temporary-network-blocklists";
 
 type NetworkVerdict = "clear" | "restricted" | "unavailable";
 type NetworkProvider = "proxycheck" | "ipregistry";
@@ -340,6 +341,17 @@ export async function enforceNetworkAccess(request: NextRequest): Promise<NextRe
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;
   if (mode !== "monitor" && mode !== "enforce" && mode !== "tor-only" && mode !== "vpn-tor") return networkRejection(request, "unavailable");
   const provider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
+  if (provider === "temporary-blocklists") {
+    // The fallback implements exactly VPN/Tor screening, not any other mode.
+    if (mode !== "vpn-tor") return networkRejection(request, "unavailable");
+    const flags = await screenTemporaryNetwork(resolveClientIp(request.headers), fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT));
+    if (!flags) return networkRejection(request, "unavailable");
+    if (!flags.tor && !flags.vpn) return null;
+    const assessment: NetworkAssessment = {
+      verdict: "restricted", ...flags, proxy: null, detectedTypes: flags.tor ? ["tor"] : ["vpn"],
+    };
+    return networkRejection(request, "restricted", { ...assessment, reference: crypto.randomUUID() });
+  }
   if (provider !== "proxycheck" && provider !== "ipregistry") return networkRejection(request, "unavailable");
   const apiKey = (provider === "ipregistry" ? process.env.IPREGISTRY_API_KEY : process.env.PROXYCHECK_API_KEY)?.trim();
   const ip = resolveClientIp(request.headers);
