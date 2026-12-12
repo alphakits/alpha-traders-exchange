@@ -169,12 +169,19 @@ export function validateEnv(): { warnings: string[]; errors: string[] } {
 
   const networkMode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   const networkProvider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (!["proxycheck", "ipregistry"].includes(networkProvider)) {
-    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck or ipregistry.");
+  if (!["proxycheck", "ipregistry", "temporary-blocklists"].includes(networkProvider)) {
+    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, or temporary-blocklists.");
   }
   if (!["off", "monitor", "tor-only", "vpn-tor", "enforce"].includes(networkMode)) {
     errors.push("ALPHA_NETWORK_ACCESS_MODE must be off, monitor, tor-only, vpn-tor, or enforce.");
   } else if (networkMode !== "off") {
+    if (networkProvider === "temporary-blocklists" && networkMode !== "vpn-tor") {
+      errors.push("Temporary blocklists require vpn-tor mode.");
+    }
+    const temporaryExpiry = process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT;
+    if (networkProvider === "temporary-blocklists" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(temporaryExpiry ?? "")) {
+      errors.push("Temporary blocklists require a UTC expiry timestamp.");
+    }
     if (networkProvider === "proxycheck" && !process.env.PROXYCHECK_API_KEY?.trim()) {
       errors.push("PROXYCHECK_API_KEY is required when network access checks are enabled.");
     }
