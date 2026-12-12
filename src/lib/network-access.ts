@@ -5,7 +5,7 @@ import { resolveSupportedRequestLocale } from "@/lib/request-locale";
 import { logEvent } from "@/lib/structured-logging";
 
 type NetworkVerdict = "clear" | "restricted" | "unavailable";
-type NetworkProvider = "proxycheck" | "ipregistry";
+type NetworkProvider = "proxycheck" | "ipregistry" | "ipapi";
 type NetworkRestriction = "vpn" | "proxy" | "tor" | "private_relay";
 type NetworkAssessment = {
   verdict: NetworkVerdict;
@@ -27,16 +27,18 @@ const CAPACITY_LOG_INTERVAL_MS = 5 * 60_000;
 let activeConfiguration = "";
 let capacityLog: { level: "available" | "low" | "critical" | "empty"; at: number } | null = null;
 
-function observeIpregistryCapacity(response: Response, configuration: string) {
+function observeProviderCapacity(response: Response, configuration: string, provider: "ipregistry" | "ipapi") {
   // Capacity is operational metadata. Never include the lookup URL, IP, key,
   // response body, or request headers in this event.
   if (activeConfiguration !== configuration) return;
-  const raw = response.headers.get("Ipregistry-Credits-Remaining");
-  const remaining = response.status === 402 ? 0
+  const raw = response.headers.get(provider === "ipapi" ? "X-Quota-Remaining" : "Ipregistry-Credits-Remaining");
+  const remaining = (provider === "ipregistry" ? response.status === 402 : response.status === 429 && raw === "0") ? 0
     : raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
   if (remaining === null || !Number.isSafeInteger(remaining) || remaining < 0) return;
+  const critical = provider === "ipapi" ? 100 : 500;
+  const low = provider === "ipapi" ? 300 : 2_000;
   const level = remaining === 0 ? "empty"
-    : remaining <= 500 ? "critical" : remaining <= 2_000 ? "low" : "available";
+    : remaining <= critical ? "critical" : remaining <= low ? "low" : "available";
   const now = Date.now();
   if (capacityLog?.level === level && now - capacityLog.at < CAPACITY_LOG_INTERVAL_MS) return;
   capacityLog = { level, at: now };
@@ -44,7 +46,7 @@ function observeIpregistryCapacity(response: Response, configuration: string) {
     event: "network_provider_capacity",
     outcome: level === "empty" ? "failed" : "success",
     reason: level,
-    metadata: { provider: "ipregistry", creditsRemaining: remaining, mode: process.env.ALPHA_NETWORK_ACCESS_MODE },
+    metadata: { provider, [provider === "ipapi" ? "quotaRemaining" : "creditsRemaining"]: remaining, mode: process.env.ALPHA_NETWORK_ACCESS_MODE },
   });
 }
 
@@ -115,6 +117,18 @@ export function parseIpregistryVerdict(payload: unknown, ip: string): NetworkVer
   return flags.every((flag) => flag === false) ? "clear" : "unavailable";
 }
 
+export function parseIpapiAssessment(payload: unknown, ip: string): NetworkAssessment {
+  const data = record(payload);
+  if (!data || data.error || typeof data.ip !== "string" || normalizeClientIp(data.ip) !== ip) return unavailableAssessment;
+  const { is_vpn: vpn, is_tor: tor, is_proxy: proxy } = data;
+  if (typeof vpn !== "boolean" || typeof tor !== "boolean" || typeof proxy !== "boolean") return unavailableAssessment;
+  const detectedTypes: NetworkRestriction[] = [];
+  if (vpn) detectedTypes.push("vpn");
+  if (tor) detectedTypes.push("tor");
+  if (proxy) detectedTypes.push("proxy");
+  return { verdict: detectedTypes.length ? "restricted" : "clear", vpn, tor, proxy, detectedTypes };
+}
+
 function appliedNetworkVerdict(mode: string, assessment: NetworkAssessment): NetworkVerdict {
   if (mode === "monitor") return "clear";
   if (mode === "tor-only") return assessment.tor === true ? "restricted"
@@ -180,9 +194,24 @@ async function lookupNetwork(ip: string, apiKey: string, provider: NetworkProvid
         cache: "no-store",
         redirect: "error",
       });
-      observeIpregistryCapacity(response, `${provider}\0${apiKey}`);
+      observeProviderCapacity(response, `${provider}\0${apiKey}`, provider);
       if (!response.ok) return unavailableAssessment;
       return observeNetworkClassification(await response.json(), ip, provider);
+    }
+    if (provider === "ipapi") {
+      // Germany-only under the provider's DPA. Send only the public IP,
+      // with a lookup-only key in the authorization header, never in URLs.
+      const url = new URL("https://de.ipapi.is/");
+      url.searchParams.set("q", ip);
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+        signal: controller.signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+      observeProviderCapacity(response, `${provider}\0${apiKey}`, provider);
+      if (!response.ok) return unavailableAssessment;
+      return parseIpapiAssessment(await response.json(), ip);
     }
     const url = new URL("https://proxycheck.io/v3/");
     url.searchParams.set("key", apiKey);
@@ -340,8 +369,10 @@ export async function enforceNetworkAccess(request: NextRequest): Promise<NextRe
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;
   if (mode !== "monitor" && mode !== "enforce" && mode !== "tor-only" && mode !== "vpn-tor") return networkRejection(request, "unavailable");
   const provider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (provider !== "proxycheck" && provider !== "ipregistry") return networkRejection(request, "unavailable");
-  const apiKey = (provider === "ipregistry" ? process.env.IPREGISTRY_API_KEY : process.env.PROXYCHECK_API_KEY)?.trim();
+  if (provider !== "proxycheck" && provider !== "ipregistry" && provider !== "ipapi") return networkRejection(request, "unavailable");
+  const apiKey = (provider === "ipapi" ? process.env.ALPHA_IPAPI_LOOKUP_KEY
+    : provider === "ipregistry" ? process.env.IPREGISTRY_API_KEY : process.env.PROXYCHECK_API_KEY)?.trim();
+  if (provider === "ipapi" && !apiKey?.startsWith("ro_")) return networkRejection(request, "unavailable");
   const ip = resolveClientIp(request.headers);
   const assessment = apiKey && isPublicClientIp(ip)
     ? await cachedNetworkVerdict(ip, apiKey, provider) : unavailableAssessment;
