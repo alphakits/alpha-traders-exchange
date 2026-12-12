@@ -26,9 +26,20 @@ it.each(["monitor", "tor-only", "vpn-tor", "enforce"])("requires the selected Ip
 });
 it("rejects an unknown provider instead of silently selecting another service", () => {
   vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "ipregsitry");
-  expect(validateEnv().errors).toContain("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck or ipregistry.");
+  expect(validateEnv().errors).toContain("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, or ipapi.");
 });
 it("rejects exposing the Ipregistry credential to browsers", () => {
   vi.stubEnv("NEXT_PUBLIC_IPREGISTRY_API_KEY", "synthetic-not-a-real-key");
   expect(validateEnv().errors).toContain("SECURITY: IPREGISTRY_API_KEY must be server-only, never NEXT_PUBLIC.");
+});
+
+it("requires a scoped server-only ipapi key", () => {
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "vpn-tor");
+  vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "ipapi");
+  vi.stubEnv("ALPHA_IPAPI_LOOKUP_KEY", "synthetic-unscoped");
+  expect(validateEnv().errors).toContain("A scoped ALPHA_IPAPI_LOOKUP_KEY is required for ipapi network access checks.");
+  vi.stubEnv("ALPHA_IPAPI_LOOKUP_KEY", "ro_synthetic-only");
+  expect(validateEnv().errors.some((error) => error.includes("ALPHA_IPAPI_LOOKUP_KEY"))).toBe(false);
+  vi.stubEnv("NEXT_PUBLIC_ALPHA_IPAPI_LOOKUP_KEY", "ro_synthetic-only");
+  expect(validateEnv().errors).toContain("SECURITY: ALPHA_IPAPI_LOOKUP_KEY must be server-only, never NEXT_PUBLIC.");
 });
