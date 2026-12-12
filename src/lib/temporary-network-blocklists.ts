@@ -1,22 +1,13 @@
 import "server-only";
 import { normalizeClientIp, isPublicClientIp } from "@/lib/client-ip";
+import { VPN4, VPN6, TOR4, TOR6 } from "./temporary-network-snapshot";
 
 type Range = { start: bigint; end: bigint };
-type Snapshot = { until: number; vpn4: Range[]; vpn6: Range[]; tor: Set<string> };
-const FEEDS = [
-  "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv4.txt",
-  "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv6.txt",
-  "https://check.torproject.org/torbulkexitlist",
-] as const;
-const FRESH_MS = 15 * 60_000;
-const STALE_LIMIT_MS = 2 * 60 * 60_000;
-const RETRY_DELAY_MS = 30_000;
-const MAX_BYTES = 1_048_576;
+type Snapshot = { vpn4: Range[]; vpn6: Range[]; tor: Set<string> };
 const MAX_LINES = 40_000;
-
+const SNAPSHOT_VERIFIED_AT = Date.parse("2026-12-12T14:30:00Z");
+const SNAPSHOT_MAX_AGE_MS = 30 * 60 * 60_000;
 let cached: Snapshot | null = null;
-let pending: Promise<Snapshot | null> | null = null;
-let nextAttempt = 0;
 
 function asNumber(ip: string): bigint {
   if (!ip.includes(":")) return ip.split(".").reduce((n, octet) => (n << BigInt(8)) | BigInt(octet), BigInt(0));
@@ -78,37 +69,11 @@ function parseTor(body: string): Set<string> {
   return ips;
 }
 
-async function download(url: typeof FEEDS[number]): Promise<string> {
-  // Requests fetch only public data: no visitor address, user-agent, cookies,
-  // session fields, secrets or other request headers are forwarded.
-  const response = await fetch(url, { signal: AbortSignal.timeout(3_000), redirect: "error", cache: "no-store" });
-  if (!response.ok || !response.body) throw Error("Network data unavailable");
-  const length = Number(response.headers.get("content-length"));
-  if (length > MAX_BYTES) throw Error("Oversized network data");
-  const reader = response.body.getReader(), decoder = new TextDecoder();
-  let total = 0, content = "";
-  try {
-    for (;;) {
-      const result = await reader.read();
-      if (result.done) break;
-      total += result.value.byteLength;
-      if (total > MAX_BYTES) {
-        void reader.cancel().catch(() => undefined);
-        throw Error("Oversized network data");
-      }
-      content += decoder.decode(result.value, { stream: true });
-    }
-  } finally { reader.releaseLock(); }
-  return content + decoder.decode();
-}
-
-async function refresh(): Promise<Snapshot | null> {
-  try {
-    const [ipv4, ipv6, torRaw] = await Promise.all(FEEDS.map(download));
-    const vpn4 = parseVpnRanges(ipv4, 4), vpn6 = parseVpnRanges(ipv6, 6), tor = parseTor(torRaw);
-    if (vpn4.length < 100 || vpn6.length < 10) throw Error("Incomplete VPN data");
-    return { until: Date.now() + FRESH_MS, vpn4, vpn6, tor };
-  } catch { return null; }
+function loadBundledLists(): Snapshot {
+  const vpn4 = parseVpnRanges(VPN4, 4), vpn6 = parseVpnRanges(VPN6, 6);
+  const tor = parseTor(TOR4 + "\n" + TOR6);
+  if (vpn4.length < 100 || vpn6.length < 10) throw Error("Incomplete VPN data");
+  return { vpn4, vpn6, tor };
 }
 
 export function fallbackExpiry(value: string | undefined): number {
@@ -118,17 +83,10 @@ export function fallbackExpiry(value: string | undefined): number {
 }
 
 export async function screenTemporaryNetwork(ip: string, expiresAt: number) {
-  if (!expiresAt || Date.now() >= expiresAt || !isPublicClientIp(ip)) return null;
-  if ((!cached || Date.now() >= cached.until) && (pending || Date.now() >= nextAttempt)) {
-    if (!pending) {
-      pending = refresh().then((result) => {
-        if (result) cached = result;
-        else nextAttempt = Date.now() + RETRY_DELAY_MS;
-        return result;
-      }).finally(() => { pending = null; });
-    }
-    await pending;
-  }
-  if (!cached || Date.now() >= expiresAt || Date.now() >= cached.until + STALE_LIMIT_MS) return null;
-  return { tor: cached.tor.has(ip), vpn: inVpnRanges(ip.includes(":") ? cached.vpn6 : cached.vpn4, ip) };
+  const now = Date.now();
+  if (!expiresAt || now >= expiresAt || now >= SNAPSHOT_VERIFIED_AT + SNAPSHOT_MAX_AGE_MS || !isPublicClientIp(ip)) return null;
+  try {
+    cached ??= loadBundledLists();
+    return { tor: cached.tor.has(ip), vpn: inVpnRanges(ip.includes(":") ? cached.vpn6 : cached.vpn4, ip) };
+  } catch { return null; }
 }
