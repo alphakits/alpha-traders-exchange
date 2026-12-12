@@ -169,8 +169,8 @@ export function validateEnv(): { warnings: string[]; errors: string[] } {
 
   const networkMode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   const networkProvider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (!["proxycheck", "ipregistry"].includes(networkProvider)) {
-    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck or ipregistry.");
+  if (!["proxycheck", "ipregistry", "ipapi"].includes(networkProvider)) {
+    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, or ipapi.");
   }
   if (!["off", "monitor", "tor-only", "vpn-tor", "enforce"].includes(networkMode)) {
     errors.push("ALPHA_NETWORK_ACCESS_MODE must be off, monitor, tor-only, vpn-tor, or enforce.");
@@ -178,9 +178,15 @@ export function validateEnv(): { warnings: string[]; errors: string[] } {
     if (networkProvider === "proxycheck" && !process.env.PROXYCHECK_API_KEY?.trim()) {
       errors.push("PROXYCHECK_API_KEY is required when network access checks are enabled.");
     }
+    if (networkProvider === "ipapi" && !process.env.ALPHA_IPAPI_LOOKUP_KEY?.trim().startsWith("ro_")) {
+      errors.push("A scoped ALPHA_IPAPI_LOOKUP_KEY is required for ipapi network access checks.");
+    }
     if (networkProvider === "ipregistry" && !process.env.IPREGISTRY_API_KEY?.trim()) {
       errors.push("IPREGISTRY_API_KEY is required when ipregistry network access checks are enabled.");
     }
+  }
+  if (process.env.NEXT_PUBLIC_ALPHA_IPAPI_LOOKUP_KEY) {
+    errors.push("SECURITY: ALPHA_IPAPI_LOOKUP_KEY must be server-only, never NEXT_PUBLIC.");
   }
   if (process.env.NEXT_PUBLIC_PROXYCHECK_API_KEY) {
     errors.push("SECURITY: PROXYCHECK_API_KEY must be server-only, never NEXT_PUBLIC.");
