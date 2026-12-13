@@ -4422,6 +4422,25 @@ export class AlphaExchangeRepository {
 
   }
 
+  /** Fresh, detached input for an idle reminder check. Unknown states stay in
+   * the candidate set because normalization can treat a legacy row as pending. */
+  async loadTradeReminderProbe(): Promise<AlphaExchangeDb | null> {
+    await this.ensureReady();
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return null;
+    const result = await queryReadWithRetry<AggregatedSnapshotRow>(pool, `
+      select
+        (select version::text from alpha_exchange.runtime_meta where singleton = true) as version,
+        coalesce((select json_agg(payload order by sort_index)
+          from alpha_exchange.purchase_requests
+          where coalesce(payload->>'status', '') not in ('completed','locked','review_open','declined','cancelled')
+        ), '[]'::json) as purchase_requests`, undefined, "trade_reminder_probe");
+    const row = result.rows[0];
+    if (!row || row.version == null || !/^\d+$/.test(row.version) || !Number.isSafeInteger(Number(row.version))
+      || !Array.isArray(row.purchase_requests)) return null;
+    return snapshotFromAggregatedRow(row, ["purchase_requests"]);
+  }
+
   /** Detached input for the two scheduled scans only. Settlement still reloads canonical state. */
   async loadCommissionScanSnapshot(): Promise<SnapshotWithVersion> {
     await this.ensureReady();

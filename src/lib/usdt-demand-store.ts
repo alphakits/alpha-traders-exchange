@@ -3,7 +3,7 @@ import { getAlphaExchangeRepository, type SnapshotTableName } from "./alpha-exch
 import { invalidateAlphaExchangeStoreCache, assertBuyerEligibleForDemand, publishCommittedNotifications } from "./alpha-exchange-store";
 import { getMarketSnapshot } from "./market-service";
 import { assertDemandEnabled } from "./usdt-demand-policy";
-import { appendDueDemandExpiryNotifications, changeDemand, createDemand, readDemandWorkspace, respondToDemand, withdrawDemandOffer } from "./usdt-demand-engine";
+import { appendDueDemandExpiryNotifications, changeDemand, createDemand, isDemandExpiryNotificationDue, readDemandWorkspace, respondToDemand, withdrawDemandOffer } from "./usdt-demand-engine";
 import type { AlphaExchangeDb, AlphaExchangeNotification } from "@/types/alpha-exchange";
 import type { MarketSnapshot } from "@/types/market";
 
@@ -67,5 +67,21 @@ export async function withdrawOffer(userId: string, id: string, offerId: string)
   return mutateDemands(db => withdrawDemandOffer(db, userId, id, offerId));
 }
 export async function runDemandExpiryNotifications(): Promise<{ notified: number }> {
+  assertDemandEnabled();
+  // Wait for earlier local changes, then check only the request rows. A positive
+  // or inconclusive result still uses the original locked path and fresh clock.
+  await localQueue;
+  try {
+    const repository = await getAlphaExchangeRepository();
+    const { usdtDemands } = await repository.loadSelectedSnapshot(["usdt_demands"]);
+    const now = Date.now();
+    // The generic reader also returns [] for an absent aggregate column.
+    if (Array.isArray(usdtDemands) && usdtDemands.length > 0
+      && !usdtDemands.some(demand => isDemandExpiryNotificationDue(demand, now))) {
+      return { notified: 0 };
+    }
+  } catch {
+    // A failed probe cannot establish that the queue is empty.
+  }
   return mutateDemands(db => appendDueDemandExpiryNotifications(db));
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest } from "@/types/alpha-exchange";
 
 const mocks = vi.hoisted(() => ({
@@ -164,6 +165,55 @@ describe("automatic hourly Trade Room action reminders", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("counts idle requests without loading the full store or publishing", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const probe = seedDb();
+    probe.users = [];
+    probe.purchaseRequests.push(
+      requestForStatus("pending", { actionReminderState: { stage: "pending", actionStartedAt: STALE,
+        seller: { userId: SELLER_ID, lastSentAt: STALE, reminderCount: 1 } } }),
+      requestForStatus("accepted", { tradeCreatedAt: NOW.toISOString() }),
+    );
+    vi.spyOn(repository, "loadTradeReminderProbe").mockResolvedValue(probe);
+    const read = vi.spyOn(repository, "loadSnapshot");
+    const save = vi.spyOn(repository, "saveSnapshot");
+    expect(await runTradeActionReminders({ now: NOW })).toEqual({
+      activeTradesChecked: 2, notificationsCreated: 0, emailsSent: 0, emailFailures: 0,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+    expect(mocks.scheduleMobilePushDelivery).not.toHaveBeenCalled();
+  });
+
+  it("rechecks a due probe against canonical state before claiming anything", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const probe = seedDb();
+    probe.users = [];
+    probe.purchaseRequests.push(requestForStatus("accepted"));
+    vi.spyOn(repository, "loadTradeReminderProbe").mockResolvedValue(probe);
+    const read = vi.spyOn(repository, "loadSnapshot");
+    currentSnapshot().purchaseRequests.push(requestForStatus("completed"));
+    expect(await runTradeActionReminders({ now: NOW })).toMatchObject({ activeTradesChecked: 0, notificationsCreated: 0 });
+    expect(read).toHaveBeenCalled();
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+  });
+
+  it.each(["positive", "failed", "incomplete"])("keeps critical retries on a %s probe", async mode => {
+    const repository = await getAlphaExchangeRepository();
+    const request = requestForStatus("payment_sent", {
+      actionReminderState: { stage: "payment_sent", actionStartedAt: STALE,
+        seller: { userId: SELLER_ID, lastSentAt: STALE, reminderCount: 1 } },
+    });
+    currentSnapshot().purchaseRequests.push(request);
+    const probe = vi.spyOn(repository, "loadTradeReminderProbe");
+    if (mode === "failed") probe.mockRejectedValue(new Error("probe unavailable"));
+    else probe.mockResolvedValue(mode === "incomplete" ? null : { ...seedDb(), users: [], purchaseRequests: [structuredClone(request)] });
+    expect(await runTradeActionReminders({ now: NOW })).toMatchObject({ notificationsCreated: 1, emailsSent: 1 });
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
   });
 
   it.each([

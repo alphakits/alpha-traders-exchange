@@ -3847,6 +3847,7 @@ type TradeActionReminderEmailDelivery = {
 };
 
 type ClaimedTradeActionReminders = {
+  hasDueRecipient?: true;
   activeTradesChecked: number;
   publications: DeferredNotificationPublication[];
   emailDeliveries: TradeActionReminderEmailDelivery[];
@@ -3855,6 +3856,7 @@ type ClaimedTradeActionReminders = {
 function claimDueTradeActionReminders(
   db: AlphaExchangeDb,
   now: Date,
+  mode: "claim" | "probe" = "claim",
 ): ClaimedTradeActionReminders {
   const nowMs = now.getTime();
   const nowTimestamp = now.toISOString();
@@ -3893,6 +3895,8 @@ function claimDueTradeActionReminders(
         continue;
       }
 
+      // In probe mode no user data is loaded. Stop before any side effects.
+      if (mode === "probe") return { activeTradesChecked, publications, emailDeliveries, hasDueRecipient: true };
       const user = db.users.find((candidate) => candidate.id === recipient.userId);
       if (!user) continue;
       const publication = pushNotification(db, {
@@ -4043,6 +4047,20 @@ export async function runTradeActionReminders(input?: { now?: Date }) {
   const now = input?.now ?? new Date();
   if (!Number.isFinite(now.getTime())) throw new Error("A valid reminder timestamp is required.");
 
+  // Use the same timing and recipient rules as the locked claim. An uncertain
+  // or positive probe always falls through to a fresh canonical read.
+  try {
+    const repository = await getAlphaExchangeRepository();
+    const probe = await repository.loadTradeReminderProbe?.();
+    if (probe && Array.isArray(probe.purchaseRequests)) {
+      const check = claimDueTradeActionReminders(normalizeDb(probe), now, "probe");
+      if (!check.hasDueRecipient) {
+        return { activeTradesChecked: check.activeTradesChecked, notificationsCreated: 0, emailsSent: 0, emailFailures: 0 };
+      }
+    }
+  } catch {
+    // The full read below retains the original error handling and alerting.
+  }
   const db = await readDb({ bypassCache: true });
   let claimed = claimDueTradeActionReminders(db, now);
   if (claimed.publications.length === 0) {

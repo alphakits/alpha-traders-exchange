@@ -195,6 +195,54 @@ describe("Buy Request withdrawal and cancellation push", () => {
 });
 
 describe("Scheduled buyer expiry notices", () => {
+  it("reads only demand rows and avoids locking or saving when nothing is due", async () => {
+    await requestWithOffer();
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    const save = vi.spyOn(repository, "saveSnapshot");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 0 });
+    expect(read).toHaveBeenCalledExactlyOnceWith(["usdt_demands"]);
+    expect(lock).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expectNoPublication();
+  });
+
+  it("rechecks a positive probe against current demand state inside the existing mutation", async () => {
+    await requestWithOffer();
+    const repository = await getAlphaExchangeRepository();
+    const stale = structuredClone(snapshot());
+    makeDue(stale.usdtDemands![0]);
+    vi.spyOn(repository, "loadSelectedSnapshot").mockResolvedValueOnce(stale);
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 0 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(storedDemand().expiryNotifiedRevision).toBeUndefined();
+    expectNoPublication();
+  });
+
+  it.each(["failed", "incomplete", "empty"])("keeps the existing locked sweep after a %s probe", async mode => {
+    await requestWithOffer();
+    makeDue(storedDemand());
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    if (mode === "failed") read.mockRejectedValueOnce(new Error("probe failed"));
+    else read.mockResolvedValueOnce({ ...snapshot(), usdtDemands: mode === "empty" ? [] : undefined });
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 1 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(storedDemand().expiryNotifiedRevision).toBe(storedDemand().revision);
+    expect(scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the feature flag before probing request storage", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    vi.stubEnv("ALPHA_USDT_REQUESTS_ENABLED", "0");
+    await expect(runDemandExpiryNotifications()).rejects.toMatchObject({ code: "FEATURE_UNAVAILABLE" });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("uses the existing 12-hour policy, notifies only the buyer once and leaves all financial/request state unchanged", async () => {
     await requestWithOffer();
     makeDue(storedDemand());

@@ -110,19 +110,22 @@ function statusNotice(db: AlphaExchangeDb, demand: UsdtDemand, actorId: string |
 
 export const DEMAND_EXPIRY_NOTIFICATION_BATCH = 100;
 export const DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+export function isDemandExpiryNotificationDue(demand: UsdtDemand, now: number) {
+  const expiresAt = demandExpiresAtMs(demand);
+  return ["open", "expired"].includes(demand.state) && expiresAt > 0 && expiresAt <= now
+    && expiresAt >= now - DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS
+    && (demand.expiryNotifiedRevision ?? 0) < demand.revision
+    && !demandAcceptedMatch(demand) && !demand.offers.some(offer => offer.state === "accepted");
+}
+
 /** Observe the existing expiry policy without changing request, offer or trade
  * state. The revision marker survives inbox pruning/deletion. The lookback
  * permits delayed cron recovery without alerting historical requests on rollout. */
 export function appendDueDemandExpiryNotifications(db: AlphaExchangeDb, now = Date.now()) {
   let notified = 0;
   let processed = 0;
-  const due = (db.usdtDemands ?? []).filter(demand => {
-    const expiresAt = demandExpiresAtMs(demand);
-    return ["open", "expired"].includes(demand.state) && expiresAt > 0 && expiresAt <= now
-      && expiresAt >= now - DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS
-      && (demand.expiryNotifiedRevision ?? 0) < demand.revision
-      && !demandAcceptedMatch(demand) && !demand.offers.some(offer => offer.state === "accepted");
-  }).sort((a, b) => demandExpiresAtMs(a) - demandExpiresAtMs(b) || a.id.localeCompare(b.id));
+  const due = (db.usdtDemands ?? []).filter(demand => isDemandExpiryNotificationDue(demand, now))
+    .sort((a, b) => demandExpiresAtMs(a) - demandExpiresAtMs(b) || a.id.localeCompare(b.id));
   const existingIds = new Set(db.notifications.map(notification => notification.id));
   for (const demand of due) {
     const existing = existingIds.has(`demand-notice:${demand.id}:${demand.revision}:expired:${demand.requesterId}`);
