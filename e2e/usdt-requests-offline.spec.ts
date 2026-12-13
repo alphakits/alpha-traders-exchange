@@ -682,9 +682,16 @@ test("buyer and seller buyer-rank progress uses completed purchases and stays pr
     expect(buyerView.offers[0].seller).toMatchObject({ completedPurchases: null, buyerProgress: null });
     expect(sellerView.requester).toMatchObject({ completedPurchases: null, buyerProgress: null });
     for (const [page, hiddenCard, ownCard] of [[buyerPage, "offer-card", "request-card"], [sellerPage, "request-card", "offer-card"]] as const) {
-      // WebKit reported the departing market poll during this privacy reload.
-      // Require the new main document to load a valid feed on the fixture port.
-      await browserErrorAudit.navigate(page, () => page.reload(), marketDestinationFeed(baseURL!));
+      // Both market requests can be interrupted when the old page is discarded.
+      // Verify fresh, same-origin data from both feeds on the new document.
+      await browserErrorAudit.navigate(page, () => page.reload(), [
+        marketDestinationFeed(baseURL!),
+        {
+          url: new URL("/api/market/prices", baseURL).href,
+          label: "crypto ticker prices",
+          validateBody: body => parseMarketSnapshot(body)?.stale === false,
+        },
+      ]);
       const hiddenIdentity = page.getByTestId(hiddenCard).getByTestId("request-counterparty-identity");
       await expect(hiddenIdentity.getByRole("progressbar")).toHaveCount(0);
       await expect(hiddenIdentity).not.toContainText(/completed purchases?|عملية شراء مكتملة/);
