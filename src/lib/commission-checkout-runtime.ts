@@ -138,7 +138,7 @@ export async function getCommissionCheckoutRuntime() {
   });
   return { ...workflow,
     async scan(deadline: number) {
-      const snapshot = await repository.loadSelectedSnapshot(["commissions", "audit_logs"]);
+      const snapshot = await repository.loadCommissionScanSnapshot();
       const pending = pendingCommissionCheckouts(snapshot);
       if (!pending.length) return { enabled: true, pendingCheckouts: 0, scanned: 0, verified: 0, errors: 0, complete: true };
       const groups = new Map<CommissionHistoryScope, CommissionCheckout[]>();

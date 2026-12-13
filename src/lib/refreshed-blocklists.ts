@@ -23,10 +23,11 @@ let retryAt = 0;
 let failures = 0;
 
 // Only public, fixed sources. No incoming request data, credentials or redirects.
-async function read(url: string, limit: number, signal: AbortSignal) {
+async function read(url: string, limit: number, signal: AbortSignal, rawApi = false) {
   const response = await fetch(url, {
     signal, redirect: "error", credentials: "omit", cache: "no-store",
-    headers: { "User-Agent": "AlphaTraders-list-refresh/1" },
+    headers: { "User-Agent": "AlphaTraders-list-refresh/1",
+      ...(rawApi ? { Accept: "application/vnd.github.raw+json" } : {}) },
   });
   if (response.status !== 200 || !response.body) throw Error("Source unavailable");
   const reader = response.body.getReader();
@@ -55,9 +56,30 @@ async function revision(repository: typeof VPN | typeof TOR, path: string, signa
   const sha = data?.[0]?.sha;
   if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) throw Error("Invalid revision");
   return {
-    base: "https://raw.githubusercontent.com/" + repository + "/" + sha + "/",
+    repository, sha,
     date: checkTime(Date.parse(data[0].commit.committer.date)),
   };
+}
+
+// Two transports for the same immutable revision. Never fall back to a
+// floating branch, bypass validation, extend a deadline or forward credentials.
+async function download(source: Awaited<ReturnType<typeof revision>>, path: string, limit: number, signal: AbortSignal) {
+  const { repository, sha } = source;
+  const primary = new AbortController();
+  const cancel = () => primary.abort();
+  if (signal.aborted) throw Error("Cancelled");
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 12_000);
+  try {
+    return await read("https://raw.githubusercontent.com/" + repository + "/" + sha + "/" + path, limit, primary.signal);
+  } catch {
+    if (signal.aborted) throw Error("Cancelled");
+    return read("https://api.github.com/repos/" + repository + "/contents/" + path + "?ref=" + sha, limit, signal, true);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+    primary.abort();
+  }
 }
 
 function vpnRanges(raw: string, v: 4 | 6) {
@@ -99,11 +121,11 @@ async function update() {
     const [vpn, tor] = await Promise.all([revision(VPN, "output/vpn", signal), revision(TOR, "meta.json", signal)]);
     phase = "download";
     const [v4, v6, t4, t6, meta] = await Promise.all([
-      read(vpn.base + "output/vpn/ipv4.txt", 450000, signal),
-      read(vpn.base + "output/vpn/ipv6.txt", 100000, signal),
-      read(tor.base + "tor-exits.ipv4", 100000, signal),
-      read(tor.base + "tor-exits.ipv6", 220000, signal),
-      read(tor.base + "meta.json", 32000, signal),
+      download(vpn, "output/vpn/ipv4.txt", 450000, signal),
+      download(vpn, "output/vpn/ipv6.txt", 100000, signal),
+      download(tor, "tor-exits.ipv4", 100000, signal),
+      download(tor, "tor-exits.ipv6", 220000, signal),
+      download(tor, "meta.json", 32000, signal),
     ]);
     phase = "validation";
     const info = JSON.parse(meta);
@@ -120,14 +142,14 @@ async function update() {
     current = candidate;
     failures = 0;
     retryAt = Math.min(until, Date.now() + HOUR);
-    const nearExpiry = until - Date.now() <= 12 * HOUR;
+    const nearExpiry = until - Date.now() <= 24 * HOUR;
     logEvent(nearExpiry ? "warn" : "info", { event: "screening_list_refresh", outcome: "success",
       reason: nearExpiry ? "expires_soon" : "verified", metadata: { validUntil: new Date(until).toISOString() } });
   } catch {
     const now = Date.now();
-    const availableUntil = current && current.until > now ? current.until :
-      fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT);
+    const availableUntil = current && current.until > now ? current.until : 0;
     const backoff = Math.min(300_000, 10_000 * (2 ** Math.min(failures++, 5)));
+    // At startup retry within the rollout window even if an old bundle is present.
     retryAt = availableUntil > now ? Math.min(availableUntil, now + 300_000) : now + backoff;
     logEvent("error", { event: "screening_list_refresh", outcome: "failed", reason: "refresh_unavailable",
       metadata: { phase: signal.aborted ? "timeout" : phase, validUntil: current ? new Date(current.until).toISOString() : null } });
@@ -138,12 +160,25 @@ async function update() {
   }
 }
 
-// Separate opt-in provider. Existing temporary mode and its hard cutoff are unchanged.
-export async function screenRefreshedNetwork(ip: string, event?: Background) {
-  if (!isPublicClientIp(ip)) return null;
+function refreshIfDue(event?: Background) {
   if (!pending && Date.now() >= retryAt) pending = update();
   const task = pending;
   if (task && event) event.waitUntil(task);
+  return task;
+}
+
+// Readiness runs inside the same middleware instance that screens visitors.
+// A temporary boot snapshot alone cannot qualify a new deployment for traffic.
+export async function refreshedScreeningReady(event?: Background) {
+  const task = refreshIfDue(event);
+  if (!current || current.until <= Date.now()) await task;
+  return !!current && current.until > Date.now();
+}
+
+// Separate opt-in provider. Existing temporary mode and its hard cutoff are unchanged.
+export async function screenRefreshedNetwork(ip: string, event?: Background) {
+  if (!isPublicClientIp(ip)) return null;
+  const task = refreshIfDue(event);
   if (!current || current.until <= Date.now()) {
     const bundled = await screenTemporaryNetwork(ip, fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT));
     if (bundled) return bundled;

@@ -4422,6 +4422,30 @@ export class AlphaExchangeRepository {
 
   }
 
+  /** Detached input for the two scheduled scans only. Settlement still reloads canonical state. */
+  async loadCommissionScanSnapshot(): Promise<SnapshotWithVersion> {
+    await this.ensureReady();
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return this.loadSelectedSnapshot(["commissions", "audit_logs"]);
+
+    // Keep every commission and its full event history, including settled receipt
+    // reservations, owner retirements and future commission kinds. No age cutoff.
+    const result = await queryReadWithRetry<AggregatedSnapshotRow>(pool, `
+      select
+        (select version::text from alpha_exchange.runtime_meta where singleton = true) as version,
+        coalesce((select json_agg(payload order by sort_index) from alpha_exchange.commissions), '[]'::json) as commissions,
+        coalesce((select json_agg(payload order by sort_index) from alpha_exchange.audit_logs
+          where left(payload->'newValue'->>'kind', 11) = 'commission_'
+        ), '[]'::json) as audit_logs`, undefined, "commission_scan_snapshot");
+    const row = result.rows[0];
+    // An incomplete read must never appear to be a successful idle scan.
+    if (!row || row.version == null || !/^\d+$/.test(row.version) || !Number.isSafeInteger(Number(row.version))
+      || !Array.isArray(row.commissions) || !Array.isArray(row.audit_logs)) {
+      throw new Error("Commission scan state is unavailable.");
+    }
+    return attachVersion(snapshotFromAggregatedRow(row, ["commissions", "audit_logs"]), Number(row.version));
+  }
+
   /** Fresh validation inputs for the scheduled commission no-work check. */
   async loadCommissionReconciliationProbe(): Promise<SnapshotWithVersion> {
     await this.ensureReady();

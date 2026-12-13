@@ -87,7 +87,7 @@ export async function getCommissionBatchRuntime() {
   });
   return { ...workflow,
     async scanContext() {
-      const snapshot = await repository.loadSelectedSnapshot(["commissions", "audit_logs"]);
+      const snapshot = await repository.loadCommissionScanSnapshot();
       const pending = getPendingCommissionBatches(snapshot);
       return { pending, reserved: getCommissionBatchReceiptReservations(snapshot),
         earliestTimestamp: pending.length ? Math.min(...pending.map(batch => Math.max(...batch.expectedCommissions.map(item => Date.parse(item.createdAt))))) : null };

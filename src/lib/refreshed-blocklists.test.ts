@@ -156,3 +156,46 @@ it("adopts validated newer data and enforces the updated decision", async () => 
   await Promise.all(tasks);
   expect((await enforceNetworkAccess(request()))?.status).toBe(403);
 });
+
+const health = () => new NextRequest("https://www.alphatraders.co.il/api/health");
+it("keeps a new deployment unready when only its emergency bundle is available", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  vi.setSystemTime(deadline - 60_000);
+  feed.mockRejectedValueOnce(Error("offline"));
+  const denied = await enforceNetworkAccess(health());
+  expect(denied?.status).toBe(503);
+  expect(denied?.headers.get("cache-control")).toBe("no-store");
+  expect(await enforceNetworkAccess(request())).toBeNull();
+  vi.advanceTimersByTime(11_000);
+  expect(await enforceNetworkAccess(health())).toBeNull();
+  expect((await enforceNetworkAccess(request(TOR4.split("\n")[0])))?.status).toBe(403);
+});
+it("readiness and entry share one refresh and reject data past its deadline", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  expect(await Promise.all([enforceNetworkAccess(health()),enforceNetworkAccess(request())])).toEqual([null,null]);
+  expect(feed).toHaveBeenCalledTimes(7);
+  source.status = "error";
+  vi.setSystemTime(deadline + 31 * HOUR);
+  expect((await enforceNetworkAccess(health()))?.status).toBe(503);
+  expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+});
+it("uses the same immutable revision through the API on a raw-file outage", async () => {
+  const { enforceNetworkAccess } = await import("./network-access");
+  const original = feed.getMockImplementation()!;
+  try {
+    feed.mockImplementation(async (url, opts) => {
+      if (url.includes("/commits?")) return original(url, opts);
+      if (url.startsWith("https://raw.githubusercontent.com/")) return new Response("",{status:503});
+      if (!url.startsWith("https://api.github.com/repos/") || !url.endsWith("?ref=" + sha)
+          || new Headers(opts?.headers).get("accept") !== "application/vnd.github.raw+json"
+          || opts?.redirect !== "error" || opts?.credentials !== "omit") throw Error("unsafe fallback");
+      return original("https://raw.githubusercontent.com/" + sha + "/" + url.split("/contents/")[1].split("?")[0], opts);
+    });
+    expect(await enforceNetworkAccess(health())).toBeNull();
+    expect(feed).toHaveBeenCalledTimes(12);
+    expect((await enforceNetworkAccess(request(VPN4.split("/")[0])))?.status).toBe(403);
+    source.status = "error";
+    vi.setSystemTime(deadline + 31 * HOUR);
+    expect((await enforceNetworkAccess(health()))?.status).toBe(503);
+  } finally { feed.mockImplementation(original); }
+});

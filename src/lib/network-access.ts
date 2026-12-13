@@ -1,5 +1,5 @@
 import "server-only";
-import { screenRefreshedNetwork } from "@/lib/refreshed-blocklists";
+import { refreshedScreeningReady, screenRefreshedNetwork } from "@/lib/refreshed-blocklists";
 import { NextRequest, NextResponse } from "next/server";
 import { isPublicClientIp, normalizeClientIp, resolveClientIp } from "@/lib/client-ip";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
@@ -338,6 +338,16 @@ export async function enforceNetworkAccess(request: NextRequest, event?: { waitU
       && process.env.RAILWAY_SERVICE_ID === "e995e76b-b2fe-48ff-a7c8-a96b49cc6709") return null;
 
   const pathname = request.nextUrl.pathname.replace(/\/$/, "");
+  // Probe data readiness without sending the monitor's address to a provider.
+  // Never apply interactive screening to authenticated jobs or revocation.
+  if (pathname === "/api/health" && (request.method === "GET" || request.method === "HEAD")
+      && process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() === "refreshed-blocklists") {
+    if (mode !== "vpn-tor" || !(await refreshedScreeningReady(event))) {
+      return NextResponse.json({ status: "degraded", checks: { screening: "unavailable" } },
+        { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "10" } });
+    }
+    return null;
+  }
   if (Object.hasOwn(MACHINE_METHODS, pathname)
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;
   if (mode !== "monitor" && mode !== "enforce" && mode !== "tor-only" && mode !== "vpn-tor") return networkRejection(request, "unavailable");

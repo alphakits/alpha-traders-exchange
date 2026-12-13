@@ -12,6 +12,8 @@ COPY . .
 RUN if [ ! -f railway.json ]; then cp scripts/build-fixtures/railway-worker-config.json railway.json; fi && \
     if [ ! -f railway.web.json ]; then cp scripts/build-fixtures/railway-web-config.json railway.web.json; fi
 RUN npm ci --include=dev
+RUN node --test scripts/test-production-readiness.mjs
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 --no-file-parallelism src/__tests__/commission-scan-snapshot.test.ts
 
 # Exercise trusted ingress, VPN classification and sign-in protection before promotion.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/lib/client-ip.test.ts src/lib/network-access.test.ts src/lib/network-access-env.test.ts src/lib/network-access-ipregistry.test.ts src/lib/temporary-network-blocklists.test.ts src/lib/refreshed-blocklists.test.ts src/__tests__/middleware-network-access.test.ts
@@ -108,6 +110,7 @@ COPY --from=build --chown=node:node /app/packages ./packages
 COPY --from=build --chown=node:node /app/.next ./.next
 COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/scripts/container-origin.cjs /app/scripts/container-server.cjs ./scripts/
+COPY --from=build --chown=node:node /app/scripts/production-readiness.cjs ./scripts/
 COPY --from=build --chown=node:node /app/scripts/container-next-config.cjs ./next.config.js
 # Image optimization writes its ephemeral cache as the unprivileged server.
 RUN mkdir -p .next/cache && chown node:node .next .next/cache

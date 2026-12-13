@@ -14,10 +14,13 @@ async function startContainerServer() {
   const next = require("next");
   let handle;
   let stopping = false;
+  let gate;
+  let stopCertificateWatch;
   const server = createServer((request, response) => {
     if (isContainerHealthRequest(request, expected)) {
-      response.writeHead(stopping ? 503 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      response.end(request.method === "HEAD" ? undefined : JSON.stringify({ status: stopping ? "stopping" : "ok" }));
+      const state = stopping ? "stopping" : expected.privateWorkerIngress && !gate?.ready() ? "starting" : "ok";
+      response.writeHead(state === "ok" ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify({ status: state }));
       return;
     }
     const canonicalRedirect = containerCanonicalRedirect(request, expected);
@@ -47,11 +50,18 @@ async function startContainerServer() {
     server.once("error", reject);
     server.listen(8080, "0.0.0.0", resolve);
   });
+  if (expected.privateWorkerIngress) {
+    const { startReadiness, startCertificateWatch } = require("./production-readiness.cjs");
+    gate = startReadiness(expected.hostname);
+    stopCertificateWatch = startCertificateWatch();
+  }
   console.log("Container Next server ready.");
 
   const stop = async () => {
     if (stopping) return;
     stopping = true;
+    gate?.stop();
+    stopCertificateWatch?.();
     const deadline = setTimeout(() => process.exit(1), 25_000);
     deadline.unref();
     await new Promise(resolve => {
