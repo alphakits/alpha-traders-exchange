@@ -8,7 +8,7 @@ type LogPayload = {
   actorRole?: string;
   targetUserId?: string;
   resourceId?: string;
-  outcome: "success" | "denied" | "failed";
+  outcome: "success" | "denied" | "failed" | "pending";
   reason?: string;
   metadata?: Record<string, unknown>;
 };

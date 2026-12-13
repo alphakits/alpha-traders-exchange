@@ -52,7 +52,8 @@ test("runs the unrestricted configured suite and both named rehearsals without w
 test("refuses a container missing a required release-test input before starting tests", () => {
   assert.doesNotThrow(() => assertContainerTestInputs(() => true));
   for (const required of [".github/workflows/reliability-shield.yml",
-    "supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql"]) {
+    "supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql",
+    "supabase/optional-migrations/20261210233000_alpha_exchange_whatsapp_meta_dispatch.sql"]) {
     assert.throws(() => assertContainerTestInputs((input) => input !== required),
       (error) => error.message === `Required unit-test build input is absent: ${required}`);
   }
@@ -70,6 +71,7 @@ test("both container contexts include only the required GitHub workflow and reta
   ]);
   assert.deepEqual(rules.filter((line) => line.startsWith("!supabase/optional-migrations")), [
     "!supabase/optional-migrations/20260912023000_alpha_exchange_whatsapp_notifications.sql",
+    "!supabase/optional-migrations/20261210233000_alpha_exchange_whatsapp_meta_dispatch.sql",
   ]);
   const lastInclusion = rules.findLastIndex((line) => line.startsWith("!"));
   for (const exclusion of ["**/.env", "**/.env.*", "**/.git", "**/.git/**", "**/.vercel", "**/.vercel/**",

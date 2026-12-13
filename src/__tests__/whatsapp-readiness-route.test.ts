@@ -7,10 +7,12 @@ const mocks = vi.hoisted(() => ({ requireApiAdmin: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/api-auth", () => ({ requireApiAdmin: mocks.requireApiAdmin }));
 
+import { tradeRoomButtonEvidence } from "./fixtures/whatsapp-trade-room-button";
 import { GET } from "@/app/api/alpha-exchange/admin/whatsapp/readiness/route";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_CONSENT_UI_ENABLED", "false");
   vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED", "false");
   vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED", "false");
@@ -45,4 +47,16 @@ describe("WhatsApp readiness route", () => {
     expect(serialized).not.toContain("private-case-reference");
     expect(serialized).not.toMatch(/\b(?:usdt|crypto|amount|wallet|bank|payment|buyer|seller|buy|sell)\b/i);
   });
+  it("previews the configured URL-button shape without disclosing the evidence or declaring live verification", async () => {
+    const evidence = tradeRoomButtonEvidence("123456789");
+    vi.stubEnv("META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT", JSON.stringify(evidence));
+    const result = await (await GET()).json();
+    const en = result.templates.find((row: { event: string }) => row.event === "trade_room_message").simulatedPayloads.en;
+    expect(en.template.components[0].parameters[0].text).toBe(encodeURIComponent("/en/trade-room/preview-request?action=open-trade#chat"));
+    expect(result.provider.tradeRoomButtonMode).toBe("url_button");
+    expect(result.provider.readyToSend).toBe(false);
+    expect(result.endToEndVerified).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(evidence.reference);
+  });
+
 });

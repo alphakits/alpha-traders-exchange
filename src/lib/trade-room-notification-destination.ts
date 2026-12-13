@@ -47,7 +47,7 @@ export function isTradeRoomConversationNotification(
  * message/Poke must open the exact chat section of its own Trade Room, rather
  * than routing a recipient to a generic or currently-required trade action.
  */
-export function getTradeRoomConversationDestination(notification: AlphaExchangeNotification) {
+export function getTradeRoomConversationDestination(notification: Pick<AlphaExchangeNotification, "reason" | "actionHref" | "relatedHref" | "relatedRequestId">) {
   if (!isTradeRoomConversationNotification(notification)) return null;
   const requestId = notification.relatedRequestId?.trim()
     || extractRequestIdFromTradeRoomHref(notification.actionHref)

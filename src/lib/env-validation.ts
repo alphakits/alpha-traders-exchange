@@ -59,6 +59,7 @@ const ENV_VARS: EnvVar[] = [
   { key: "ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", required: false, description: "Phone verification transport: disabled, twilio SMS, or an approved WhatsApp authentication template" },
   { key: "ALPHA_EXCHANGE_WHATSAPP_PROVIDER", required: false, description: "WhatsApp delivery provider: meta (default) or twilio" },
   { key: "TWILIO_WHATSAPP_FROM", required: false, description: "Registered Twilio WhatsApp E.164 sender, optionally prefixed with whatsapp:" },
+  { key: "META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT", required: false, description: "Optional retained approval record matching the WABA and all 16 reviewed Trade Room template variants" },
   { key: "TWILIO_WHATSAPP_CONTENT_SIDS", required: false, description: "JSON mapping enabled WhatsApp template names to approved en and ar Twilio Content SIDs" },
   { key: "ALPHA_EXCHANGE_WHATSAPP_CONSENT_UI_ENABLED", required: false, description: "Expose explicit WhatsApp notification consent controls after Meta policy clearance" },
   { key: "ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED", required: false, description: "Enable approved WhatsApp Utility template delivery through the selected provider" },

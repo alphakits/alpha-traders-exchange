@@ -82,7 +82,7 @@ describe("Meta WhatsApp webhook", () => {
     });
     expect((await POST(request)).status).toBe(204);
     expect(verifySignature).toHaveBeenCalledWith({ rawBody: body, signature: "sha256=valid" });
-    expect(applyStatuses).toHaveBeenCalledWith([{ messageId: "wamid.1", status: "delivered" }]);
+    expect(applyStatuses).toHaveBeenCalledWith([{ messageId: "wamid.1", status: "delivered" }], "meta");
     expect(revokeByPhone).toHaveBeenCalledWith({
       phone: "+972501234567",
       messageId: "wamid.stop",
