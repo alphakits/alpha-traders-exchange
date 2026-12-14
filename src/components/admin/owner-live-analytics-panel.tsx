@@ -6,6 +6,7 @@ import {
   sourceDisplay, type LiveAnalyticsState,
 } from "@/lib/owner-live-analytics";
 import { OwnerVisitorActivity } from "@/components/admin/owner-visitor-activity";
+import { analyticsPageLabel } from "@/lib/owner-visitor-activity";
 import { startOwnerAnalyticsPolling } from "@/lib/owner-live-analytics-poller";
 
 export function OwnerLiveAnalyticsPanel({ locale }: { locale: "ar" | "en" }) {
@@ -46,18 +47,6 @@ export function OwnerLiveAnalyticsPanel({ locale }: { locale: "ar" | "en" }) {
   const sectionPages = sectionPeriod === "today" ? traffic.data?.topPages : traffic.data?.allTimePages;
   const totals = traffic.data?.periods[sectionPeriod];
   const sources = sectionPeriod === "today" ? traffic.data?.sources : traffic.data?.allTimeSources;
-  const sectionLabel = (path: string) => ({
-    "/": t("Home", "الرئيسية"),
-    "/usdt-exchange": "Alpha Exchange",
-    "/prop-firms": t("Prop Firms", "الشركات المموّلة"),
-    "/academy": t("Academy", "الأكاديمية"),
-    "/ict-mentorship": "ICT Mentorship",
-    "/learn-with-mark": t("Learn with Mark", "تعلّم مع مارك"),
-    "/learn-trading-free": t("Free trading course", "دورة التداول المجانية"),
-    "/news": t("News", "الأخبار"),
-    "/community": t("Community", "المجتمع"),
-    "/contact": t("Contact", "التواصل"),
-  } as Record<string, string>)[path] ?? path;
   const statusLabel = (status: string) => status === "ready" ? t("Updated", "محدّث")
     : status === "stale" ? t("Stale — refresh needed", "بيانات قديمة — يلزم التحديث")
       : status === "loading" ? t("Loading", "جارٍ التحميل") : t("Unavailable", "غير متاح");
@@ -157,7 +146,7 @@ export function OwnerLiveAnalyticsPanel({ locale }: { locale: "ar" | "en" }) {
                           <th scope="col" className="py-2 text-end">{t("Total visits", "إجمالي الزيارات")}</th>
                         </tr></thead>
                         <tbody>{sectionPages.map((row) => <tr key={row.path} className="border-b border-white/5">
-                          <th scope="row" className="max-w-40 break-words py-3 text-start font-normal">{sectionLabel(row.path)}</th>
+                          <th scope="row" className="max-w-40 break-words py-3 text-start font-normal">{analyticsPageLabel(row.path, locale)}</th>
                           <td className="px-2 py-3 text-end font-semibold tabular-nums text-white">{displayAnalyticsCount(row.uniqueVisitors)}</td>
                           <td className="py-3 text-end tabular-nums text-[#9CA3AF]">{displayAnalyticsCount(row.views)}</td>
                         </tr>)}</tbody>
@@ -176,8 +165,8 @@ export function OwnerLiveAnalyticsPanel({ locale }: { locale: "ar" | "en" }) {
               </div>
               <OwnerVisitorActivity key={sectionPeriod} period={sectionPeriod} locale={locale} revision={traffic.asOf} />
               <p className="text-xs leading-6 text-[#9CA3AF]">{t(
-                "Unique visitors use the signed-in account across devices, or the saved browser identity for guests. Guest visits are linked only when that browser is associated with one account in the new period. Shared browsers, cleared storage and guests on different devices can limit deduplication. Arabic and English pages belong to the same section. Total visits include repeats; sessions count browser tabs. Daily, 7-day and 30-day counts include activity since the new start only. Privacy settings and blocked tracking can reduce coverage. Referrer groups can overlap; platform labels do not prove device testing.",
-                "يعتمد عدّ الزوار بدون تكرار على الحساب المسجّل عبر الأجهزة، أو هوية المتصفح المحفوظة للضيف. تُربط زيارات الضيف بالحساب فقط عندما يرتبط المتصفح بحساب واحد خلال الفترة الجديدة. المتصفحات المشتركة ومسح التخزين وزيارة الضيف من أجهزة مختلفة قد تحدّ من منع التكرار. الصفحات العربية والإنجليزية تتبع القسم نفسه. إجمالي الزيارات يشمل التكرار؛ والجلسات تحسب علامات التبويب. عدادات اليوم و7 و30 يوم تشمل النشاط من البداية الجديدة فقط. إعدادات الخصوصية وحظر التتبع قد تقللان التغطية، وقد تتداخل مصادر الإحالة؛ وتصنيف المنصة ليس إثباتًا لاختبار الجهاز.",
+                "Unique visitors use the signed-in account across devices, or the saved browser identity for guests. Guest visits are linked only when that browser is associated with one account in the new period. Shared browsers, cleared storage and guests on different devices can limit deduplication. English, Arabic and Hebrew versions of a page count toward the same section. Total visits include repeats. Sessions count browser tabs. Daily, 7-day and 30-day counts include activity since the new start only. Privacy settings and blocked tracking can reduce coverage. Referrer groups can overlap. Platform labels do not prove device testing.",
+                "يعتمد عدّ الزوار بدون تكرار على الحساب المسجّل عبر الأجهزة، أو هوية المتصفح المحفوظة للضيف. تُربط زيارات الضيف بالحساب فقط عندما يرتبط المتصفح بحساب واحد خلال الفترة الجديدة. المتصفحات المشتركة ومسح التخزين وزيارة الضيف من أجهزة مختلفة قد تحدّ من منع التكرار. تُحتسب النسخ العربية والإنجليزية والعبرية للصفحة ضمن القسم نفسه. يشمل إجمالي الزيارات التكرار. تُحسب الجلسات بحسب علامات التبويب. عدادات اليوم و7 و30 يوم تشمل النشاط من البداية الجديدة فقط. إعدادات الخصوصية وحظر التتبع قد تقللان التغطية، وقد تتداخل مصادر الإحالة. تصنيف المنصة ليس إثباتًا لاختبار الجهاز.",
               )}</p>
             </> : null}
           </div>

@@ -29,7 +29,7 @@ export async function readOwnerVisitorDirectory(startedAt: string, period: Visit
   const result = await db.query(`${IDENTIFIED_TRAFFIC}, people as (
     select person_key, min(occurred_at) first_seen, max(occurred_at) last_seen,
       count(distinct coalesce(nullif(regexp_replace(regexp_replace(
-        split_part(split_part(path,'?',1),'#',1),'^/(en|ar)(/|$)','/'),'/+$',''),''),'/')) filter(where event_name='page_view')::int pages,
+        split_part(split_part(path,'?',1),'#',1),'^/(en|ar|he)(/|$)','/'),'/+$',''),''),'/')) filter(where event_name='page_view')::int pages,
       count(*) filter(where event_name='page_view')::int visits,
       count(distinct session_key)::int sessions, array_agg(distinct platform) platforms
     from identified_traffic where ${cutoff} group by person_key

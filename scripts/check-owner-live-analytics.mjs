@@ -278,6 +278,7 @@ function renderPanel(locale, state, open = true) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@/lib/owner-live-analytics": model,
     "@/lib/owner-live-analytics-poller": {},
+    "@/lib/owner-visitor-activity": load("src/lib/owner-visitor-activity.ts"),
     "@/components/admin/owner-visitor-activity": { OwnerVisitorActivity: () => null },
   });
   return component.OwnerLiveAnalyticsPanel({ locale });
@@ -286,6 +287,7 @@ for (const locale of ["en", "ar"]) {
   test(`${locale} panel renders formatted counts, reporting timezone and no financial controls`, () => {
     const text = flatten(renderPanel(locale, { ...model.initialLiveAnalyticsState(), snapshot: snapshot() }));
     assert.match(text, /5,000/); assert.match(text, /Asia\/Jerusalem/);
+    assert.match(text, locale === "en" ? /Guide directory/ : /دليل البداية/);
     assert.match(text, locale === "en" ? /Visitors without duplicates/ : /الزوار بدون تكرار/);
   });
 }

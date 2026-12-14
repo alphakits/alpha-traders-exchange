@@ -101,6 +101,21 @@ describe("unique section visitors using the actual PostgreSQL queries", () => {
     ]);
   });
 
+  it("attributes Hebrew visits to the same guide as English and Arabic, keeping topics separate", async () => {
+    for (const path of ["/en/trading-journal", "/ar/trading-journal/", "/he/trading-journal?src=share#sample", "/he/buy-usdt-israel", "/help-center"]) {
+      await visit({ path });
+    }
+    await visit({ path: "/he/trading-journal", userId: null, visitorKey: "guest", sessionKey: "tab-b" });
+    const report = await readOwnerTrafficAnalytics();
+    expect(report.allTimePages).toEqual([
+      { path: "/trading-journal", uniqueVisitors: 2, views: 4 },
+      { path: "/buy-usdt-israel", uniqueVisitors: 1, views: 1 },
+      { path: "/help-center", uniqueVisitors: 1, views: 1 },
+    ]);
+    expect(report.topPages).toEqual(report.allTimePages);
+    expect(report.pageViewsToday).toBe(6);
+  });
+
   it("retains all-time identity across midnight while daily metrics use Israel's reporting day", async () => {
     await visit();
     await visit({ userId: "old-account", visitorKey: "old-browser" });

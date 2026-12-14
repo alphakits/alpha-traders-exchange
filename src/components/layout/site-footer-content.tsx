@@ -77,6 +77,7 @@ const LEARN_SECTION: FooterSection = {
   items: [
     { href: "/prop-firms", en: "Prop Firm Guides", ar: "دليل الشركات المموّلة", icon: Landmark },
     { href: "/crypto-for-beginners", en: "Crypto for Beginners", ar: "العملات الرقمية للمبتدئين", icon: FileText },
+    { href: "/trading-journal", en: "Trading Journal Template", ar: "نموذج سجل التداول", icon: FileText },
     { href: "/learn-trading-free", en: "Learn Trading for Free", ar: "تعلم التداول مجانًا", icon: GraduationCap },
     { href: "/academy#courses-overview", en: "Trading Courses", ar: "دورات التداول", icon: GraduationCap },
     { href: "/lessons#beginner-guides", en: "Beginner Guides", ar: "أدلة المبتدئين", icon: FileText },

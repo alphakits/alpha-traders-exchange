@@ -6,7 +6,10 @@ import { TrafficAnalyticsTracker } from "@/components/analytics/traffic-analytic
 import { GuideShare } from "@/components/seo/guide-share";
 import { QuoteComparison } from "@/components/seo/quote-comparison";
 import { buttonVariants } from "@/components/ui/button";
-import { GUIDE_SLUGS, type GuideSlug } from "@/lib/israel-guides";
+import { HebrewCourse, hebrewCourseMeta } from "@/components/hebrew-course";
+import { TradingJournalGuide, journalMeta } from "@/components/trading-journal-guide";
+import { HebrewStart, hebrewStartMeta } from "@/components/seo/hebrew-start";
+import { PUBLIC_GUIDE_SLUGS, type GuideSlug } from "@/lib/israel-guides";
 import { buildPageMetadata, serializeJsonLd } from "@/lib/seo";
 import { getSiteUrl } from "@/lib/site-url";
 
@@ -70,11 +73,18 @@ const guides: Record<GuideSlug, Guide> = {
   },
 };
 
+const resources = {
+  start: { ...hebrewStartMeta, label: "התחלה" },
+  "learn-trading-free": { ...hebrewCourseMeta, label: "לימודי מסחר" },
+  "trading-journal": { ...journalMeta.he, label: "יומן מסחר" },
+  ...guides,
+};
+
 async function readGuide({params}: Props) {
   const {guide} = await params;
-  const slug = GUIDE_SLUGS.find(key => key === guide);
+  const slug = PUBLIC_GUIDE_SLUGS.find(key => key === guide);
   if (!slug) notFound();
-  return { slug, ...guides[slug] };
+  return { slug, ...resources[slug] };
 }
 
 export async function generateMetadata(props: Props) {
@@ -84,7 +94,7 @@ export async function generateMetadata(props: Props) {
 }
 
 export default async function HebrewGuide(props: Props) {
-  const {slug, title, description, intro, sections, exercise, next, destination} = await readGuide(props);
+  const {slug, title, description} = await readGuide(props);
   const site = getSiteUrl();
   const url = `${site}/he/${slug}`;
   const schema = {
@@ -98,7 +108,7 @@ export default async function HebrewGuide(props: Props) {
     <TrafficAnalyticsTracker />
     <script type="application/ld+json" dangerouslySetInnerHTML={{__html: serializeJsonLd(schema)}} />
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 py-5">
-      <NextLink prefetch={false} href="/en" dir="ltr" className="flex items-center gap-2 font-semibold">
+      <NextLink prefetch={false} href="/he/start" dir="ltr" className="flex items-center gap-2 font-semibold">
         <Image src="/images/brand/alpha-traders-logo.webp" width={40} height={40} alt="" unoptimized className="rounded-xl" />
         Alpha Traders
       </NextLink>
@@ -107,39 +117,17 @@ export default async function HebrewGuide(props: Props) {
         <NextLink prefetch={false} href={`/ar/${slug}`} lang="ar" hrefLang="ar">العربية</NextLink>
       </div>
     </header>
-    <nav aria-label="מדריכים בעברית" className="flex flex-wrap gap-x-6 text-sm">
-      {GUIDE_SLUGS.map(key => <NextLink prefetch={false} key={key} href={`/he/${key}`} aria-current={key === slug ? "page" : undefined}
-        className="border-b-2 border-transparent py-4 text-gray-200 hover:text-white aria-[current=page]:border-[#D6B453] aria-[current=page]:text-[#F3D889]">
-        {guides[key].label}
+    <nav aria-label="מדריכים בעברית" className="flex flex-wrap gap-x-5 text-sm">
+      {PUBLIC_GUIDE_SLUGS.map(key => <NextLink prefetch={false} key={key} href={`/he/${key}`} aria-current={key === slug ? "page" : undefined}
+        className="border-b-2 border-transparent py-3 text-gray-200 hover:text-white aria-[current=page]:border-[#D6B453] aria-[current=page]:text-[#F3D889]">
+        {resources[key].label}
       </NextLink>)}
     </nav>
     <main className="space-y-8">
-      <div className="space-y-4 pt-6 sm:pt-10">
-        <p className="text-sm font-bold text-[#E6C672]">מדריכי Alpha Traders · ישראל</p>
-        <h1 className="text-balance text-4xl font-bold leading-tight sm:text-5xl">{title}</h1>
-        <p className="max-w-3xl text-lg leading-8 text-gray-200">{intro}</p>
-      </div>
-      {slug !== "crypto-for-beginners" && <QuoteComparison key={slug} locale="he" side={slug === "buy-usdt-israel" ? "buy" : "sell"} />}
-      <div className="space-y-7">
-        {sections.map(([heading, body]) => <section key={heading}>
-          <h2 className="text-xl font-semibold">{heading}</h2>
-          <p className="mt-2 leading-8 text-gray-300">{body}</p>
-        </section>)}
-      </div>
-      <aside className="rounded-2xl border border-[#D6B453]/35 bg-[#17150F] p-5 sm:p-7">
-        <h2 className="text-xl font-semibold text-[#F3D889]">{exercise[0]}</h2>
-        <p className="mt-3 leading-8 text-gray-200">{exercise[1]}</p>
-      </aside>
-      <section className="space-y-4">
-        <h2 className="text-xl font-semibold">{next}</h2>
-        <p className="leading-7 text-gray-300">הממשק זמין באנגלית ובערבית. השימוש בחשבון מיועד לבני 18 ומעלה.
-          {slug === "crypto-for-beginners" ? " לעיון בתוכנית אין צורך בהרשמה. לצפייה בשיעורים נדרש חשבון עם כתובת דוא״ל מאומתת." : " הכניסה לשוק דורשת התחברות ועמידה בדרישות החשבון. אישור מוכר אינו מבטיח עסקה בטוחה."}</p>
-        <div className="flex flex-wrap gap-3">
-          <NextLink prefetch={false} href={`/en/${destination}`} hrefLang="en" className={buttonVariants()}>המשך באנגלית</NextLink>
-          <NextLink prefetch={false} href={`/ar/${destination}`} hrefLang="ar" className={buttonVariants({variant: "secondary"})}>המשך בערבית</NextLink>
-        </div>
-      </section>
-      <GuideShare key={slug} locale="he" slug={slug} title={title} />
+      {slug === "start" ? <HebrewStart />
+        : slug === "learn-trading-free" ? <HebrewCourse />
+        : slug === "trading-journal" ? <TradingJournalGuide locale="he" />
+        : <CryptoGuide slug={slug} />}
     </main>
     <footer className="mt-8 border-t border-white/15 pt-5 text-sm leading-7 text-gray-300">
       <p>התוכן מיועד ללימוד בלבד ואינו ייעוץ השקעות. מסחר בקריפטו כרוך בסיכון להפסד. אין הבטחה לרווח.</p>
@@ -151,4 +139,36 @@ export default async function HebrewGuide(props: Props) {
       </div>
     </footer>
   </div>;
+}
+
+function CryptoGuide({ slug }: { slug: GuideSlug }) {
+  const { title, intro, sections, exercise, next, destination } = guides[slug];
+  return <>
+    <div className="space-y-4 pt-6 sm:pt-10">
+      <p className="text-sm font-bold text-[#E6C672]">מדריכי Alpha Traders · ישראל</p>
+      <h1 className="text-balance text-4xl font-bold leading-tight sm:text-5xl">{title}</h1>
+      <p className="max-w-3xl text-lg leading-8 text-gray-200">{intro}</p>
+    </div>
+    {slug !== "crypto-for-beginners" && <QuoteComparison key={slug} locale="he" side={slug === "buy-usdt-israel" ? "buy" : "sell"} />}
+    <div className="space-y-7">
+      {sections.map(([heading, body]) => <section key={heading}>
+        <h2 className="text-xl font-semibold">{heading}</h2>
+        <p className="mt-2 leading-8 text-gray-300">{body}</p>
+      </section>)}
+    </div>
+    <aside className="rounded-2xl border border-[#D6B453]/35 bg-[#17150F] p-5 sm:p-7">
+      <h2 className="text-xl font-semibold text-[#F3D889]">{exercise[0]}</h2>
+      <p className="mt-3 leading-8 text-gray-200">{exercise[1]}</p>
+    </aside>
+    <section className="space-y-4">
+      <h2 className="text-xl font-semibold">{next}</h2>
+      <p className="leading-7 text-gray-300">הממשק זמין באנגלית ובערבית. השימוש בחשבון מיועד לבני 18 ומעלה.
+        {slug === "crypto-for-beginners" ? " לעיון בתוכנית אין צורך בהרשמה. לצפייה בשיעורים נדרש חשבון עם כתובת דוא״ל מאומתת." : " הכניסה לשוק דורשת התחברות ועמידה בדרישות החשבון. אישור מוכר אינו מבטיח עסקה בטוחה."}</p>
+      <div className="flex flex-wrap gap-3">
+        <NextLink prefetch={false} href={`/en/${destination}`} hrefLang="en" className={buttonVariants()}>המשך באנגלית</NextLink>
+        <NextLink prefetch={false} href={`/ar/${destination}`} hrefLang="ar" className={buttonVariants({variant: "secondary"})}>המשך בערבית</NextLink>
+      </div>
+    </section>
+    <GuideShare key={slug} locale="he" slug={slug} title={title} />
+  </>;
 }

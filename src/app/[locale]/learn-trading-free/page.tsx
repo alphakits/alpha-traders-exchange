@@ -1,3 +1,4 @@
+import NextLink from "next/link";
 import { currencyText } from "@/components/ui/currency-text";
 import { LearningNextStep } from "@/components/academy/learning-next-step";
 import { LearningShareActions } from "@/components/academy/learning-share-actions";
@@ -72,12 +73,33 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
           <FreeCourseEntryLink locale={isAr ? "ar" : "en"} className={buttonVariants({ className: "w-full sm:w-auto" })} />
           <FreeCourseAccessNote locale={isAr ? "ar" : "en"} />
         </div>
+        <NextLink prefetch={false} href="/he/learn-trading-free" hrefLang="he" lang="he" dir="rtl"
+          className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">
+          מבוא בעברית ותרגיל בקריאת נרות
+        </NextLink>
         <p className="text-sm leading-7 text-[#D1D5DB]">{isAr ? "عندك خبرة وبدك تشتغل على التطبيق؟ " : "Already have experience and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isAr ? "تعرّف على ICT Mentorship مع مارك" : "Explore ICT Mentorship with Mark"}</Link></p>
       </div>
-      <div className="grid gap-3 md:grid-cols-2">{topics.map((topic,i)=><div key={topic.title} className="rounded-2xl border border-white/10 bg-[#0B0B0B]/90 p-5"><p className="text-xs text-[#C9A227]">{isAr?`المرحلة ${i+1}`:`Stage ${i+1}`}</p><h2 className="mt-2 font-semibold">{currencyText(topic.title)}</h2><p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{currencyText(topic.description)}</p></div>)}</div>
+      <section className="space-y-3 rounded-3xl border border-[#D6B453]/35 bg-[#17150F] p-5 sm:p-6">
+        <h2 className="text-xl font-semibold">{isAr ? "جرّب قراءة شمعة خلال ساعة" : "Try reading a one-hour candlestick"}</h2>
+        <p className="leading-7 text-gray-200">{isAr
+          ? "في مثال افتراضي، افتتح السعر عند 100 شيكل وأغلق عند 104 شواكل. أعلى سعر خلال الساعة كان 106 شواكل وأدنى سعر كان 98 شيكلًا. كم ارتفع السعر من الافتتاح إلى الإغلاق؟ وهل نعرف أيهما حدث أولًا، القمة أم القاع؟"
+          : "In this fictional example, the price opened at 100 shekels and closed at 104. The high was 106 and the low was 98. How much did the price rise from open to close? Can you tell whether it hit the high or low first?"}</p>
+        <details>
+          <summary className="cursor-pointer py-3 font-semibold text-[#F3D889] underline underline-offset-4">
+            {isAr ? "راجع الإجابة والحساب" : "Check your answer"}
+          </summary>
+          <p className="leading-7 text-gray-200">{isAr
+            ? "يمثّل جسم الشمعة ارتفاعًا قدره 4 شواكل، أي 4٪ من سعر الافتتاح. أما المدى بين طرفي الفتيلين فكان 8 شواكل. لمعرفة ترتيب القمة والقاع نحتاج إلى بيانات أكثر تفصيلًا من تلك الساعة. الشمعة وحدها لا تتنبأ بالساعة التالية."
+            : "The candle body shows a rise of 4 shekels, or 4% of the opening price. The range between the wick tips was 8 shekels. You would need finer price data from that hour to put the high and low in order. This candle alone cannot predict the next hour."}</p>
+        </details>
+        <Link href="/trading-journal" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">
+          {isAr ? "جرّب مراجعة صفقة وحمّل نموذجًا فارغًا لسجلّ التداول" : "Try a sample trade review and download a blank journal"}
+        </Link>
+      </section>
+      <div className="grid gap-3 md:grid-cols-2">{topics.map((topic,i)=><div key={topic.title} className="rounded-2xl border border-white/10 bg-[#0B0B0B]/90 p-5"><p className="text-xs text-[#C9A227]">{isAr?`الموضوع ${i+1}`:`Topic ${i+1}`}</p><h2 className="mt-2 font-semibold">{currencyText(topic.title)}</h2><p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{currencyText(topic.description)}</p></div>)}</div>
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-xl font-semibold">{isAr?"لمن صُمم هذا المسار؟":"Who is this learning path for?"}</h2>
-        <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr?"صُمم للمبتدئين والمتداولين الذين يريدون مراجعة الأساسيات ضمن مسار واضح باللغة العربية أو الإنجليزية. يمكنك استكشاف محتوى الدورة علنًا، لكن الدخول إلى الدروس وحفظ التقدم يتطلب حسابًا وبريدًا إلكترونيًا مؤكدًا.":"It is designed for beginners and traders who want to rebuild their foundations through a clear Arabic or English learning path. You can discover the course publicly, while lesson access and saved progress require an account with a verified email."}</p>
+        <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr?"صُمم للمبتدئين والمتداولين الذين يريدون مراجعة الأساسيات ضمن مسار واضح باللغة العربية أو الإنجليزية. يمكنك الاطّلاع على موضوعات الدورة هنا. يتطلّب الدخول إلى الدروس حسابًا وبريدًا إلكترونيًا مؤكدًا. يُحفَظ تقدّمك في المتصفّح الذي تستخدمه للدراسة.":"It is designed for beginners and traders who want to rebuild their foundations through a clear Arabic or English learning path. You can explore the topics here. Lessons require an account with a verified email. Progress is saved in the browser you use to study."}</p>
       </div>
       <div className="rounded-3xl border border-[#C9A227]/30 bg-[#C9A227]/5 p-6">
         <h2 className="text-xl font-semibold">{isAr?"مجاني لا يعني وعودًا بالربح":"Free does not mean promises of profit"}</h2>

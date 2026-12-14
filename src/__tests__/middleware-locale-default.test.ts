@@ -57,7 +57,7 @@ describe("English default and explicit language choices", () => {
 });
 
 describe("Hebrew guide routing", () => {
-  it.each(["buy-usdt-israel", "sell-usdt-israel", "crypto-for-beginners"])("preserves %s without changing the app language", async slug => {
+  it.each(["start", "learn-trading-free", "trading-journal", "buy-usdt-israel", "sell-usdt-israel", "crypto-for-beginners"])("preserves %s without changing the app language", async slug => {
     const path = `/he/${slug}`;
     const response = await middleware(request(path, `${LOCALE_CHOICE_COOKIE}=ar`));
     expect(response.headers.get("location")).toBeNull();

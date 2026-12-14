@@ -34,6 +34,8 @@ export function PublicGuide({ locale, slug, title, intro, faqs, children }: Guid
     { href: "/buy-usdt-israel", label: isAr ? "شراء USDT بالشيكل" : "Buy USDT with shekels" },
     { href: "/sell-usdt-israel", label: isAr ? "بيع USDT بالشيكل" : "Sell USDT for shekels" },
     { href: "/crypto-for-beginners", label: isAr ? "العملات الرقمية للمبتدئين" : "Crypto for beginners" },
+    { href: "/learn-trading-free", label: isAr ? "تعلّم قراءة الرسم البياني" : "Learn to read a chart" },
+    { href: "/trading-journal", label: isAr ? "نموذج سجل التداول" : "Trading journal template" },
     { href: "/safety-trust", label: isAr ? "الأمان والثقة" : "Safety and trust" },
   ].filter((link) => link.href !== path);
 

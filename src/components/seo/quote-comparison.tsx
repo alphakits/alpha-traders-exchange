@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 type Props = { locale: "he" | "ar" | "en"; side: "buy" | "sell" };
 
@@ -9,6 +9,7 @@ const copy = {
     buy: "Compare the cost of buying USDT",
     sell: "Compare what you keep when selling USDT",
     sample: "These are examples. Replace the numbers with two quotes for the same amount. Calculations stay in your browser.",
+    preview: "This example uses fixed numbers. To enter your own quotes and update the totals, the calculator needs JavaScript.",
     reset: "Reset example",
     quantity: "Amount in USDT",
     quotes: ["Quote A", "Quote B"],
@@ -30,6 +31,7 @@ const copy = {
     buy: "השוואת עלויות לקניית USDT",
     sell: "כמה יישאר אחרי מכירת USDT?",
     sample: "המספרים להמחשה בלבד. אפשר להזין שתי הצעות לאותה כמות ולהשוות ביניהן. החישוב מתבצע בדפדפן בלבד.",
+    preview: "הדוגמה מוצגת עם מספרים קבועים. כדי להזין הצעות משלכם ולעדכן את הסכומים יש להפעיל JavaScript בדפדפן.",
     reset: "חזרה לדוגמה",
     quantity: "כמות ב־USDT",
     quotes: ["הצעה א׳", "הצעה ב׳"],
@@ -51,6 +53,7 @@ const copy = {
     buy: "قارن تكلفة شراء USDT",
     sell: "كم يتبقى لك بعد بيع USDT؟",
     sample: "الأرقام أمثلة فقط. أدخل عرضين للكمية نفسها للمقارنة بينهما. تُجرى الحسابات في متصفحك فقط.",
+    preview: "يعرض هذا المثال أرقامًا ثابتة. لإدخال عروضك وتحديث النتائج يجب تشغيل JavaScript في المتصفح.",
     reset: "استعادة المثال",
     quantity: "الكمية بعملة USDT",
     quotes: ["العرض الأول", "العرض الثاني"],
@@ -93,6 +96,10 @@ export function QuoteComparison({ locale, side }: Props) {
   const buying = side === "buy";
   const example = { quantity: "500", rateA: buying ? "3.60" : "3.62", costA: "12", rateB: buying ? "3.62" : "3.60", costB: "0" };
   const [values, setValues] = useState(example);
+  // Keep the example readable, but never let edited quotes appear alongside
+  // stale totals if hydration is delayed or scripts are blocked.
+  const [ready, setReady] = useState(false);
+  useEffect(() => { setReady(true); }, []);
   const id = useId();
   const quantity = parseValue(values.quantity, false);
   const quotes = (["A", "B"] as const).map(letter => {
@@ -113,7 +120,7 @@ export function QuoteComparison({ locale, side }: Props) {
   function field(key: keyof typeof values, label: string, invalid: boolean) {
     return <label className="block min-w-0 text-sm text-[#D7DCE3]">
       {label}
-      <input type="text" inputMode="decimal" dir="ltr" autoComplete="off" spellCheck={false}
+      <input type="text" inputMode="decimal" dir="ltr" autoComplete="off" spellCheck={false} disabled={!ready}
         className="mt-1 block min-h-11 w-full rounded-xl border border-white/20 bg-black/50 px-3 text-base text-white tabular-nums focus:border-[#E5CA77] aria-invalid:border-rose-400"
         value={values[key]} onChange={event => setValues({ ...values, [key]: event.target.value })}
         aria-invalid={invalid} aria-describedby={invalid ? `${id}-result` : undefined} />
@@ -123,10 +130,10 @@ export function QuoteComparison({ locale, side }: Props) {
   return <section lang={locale} dir={locale === "en" ? "ltr" : "rtl"} aria-labelledby={id}
     className="space-y-4 rounded-3xl border border-[#C9A227]/30 bg-[#101010] p-4 text-white sm:p-6">
     <h2 id={id} className="text-xl font-semibold">{t[side]}</h2>
-    <p className="text-sm leading-6 text-[#D7DCE3]">{t.sample}</p>
+    <p className="text-sm leading-6 text-[#D7DCE3]">{ready ? t.sample : t.preview}</p>
     <div className="flex flex-wrap items-end justify-between gap-2">
       {field("quantity", t.quantity, quantity === null)}
-      <button type="button" className="min-h-11 px-1 text-sm font-medium text-[#E5CA77] underline underline-offset-4"
+      <button type="button" disabled={!ready} className="min-h-11 px-1 text-sm font-medium text-[#E5CA77] underline underline-offset-4 disabled:invisible"
         onClick={() => setValues(example)}>{t.reset}</button>
     </div>
     <div className="grid gap-3 md:grid-cols-2">

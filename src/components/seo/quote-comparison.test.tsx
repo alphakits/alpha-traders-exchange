@@ -1,3 +1,4 @@
+import { renderToString } from "react-dom/server";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { QuoteComparison } from "./quote-comparison";
@@ -79,4 +80,33 @@ describe("public USDT quote comparison", () => {
     expect(summary()).toContain("הצעה ב׳");
     expect(screen.getByRole("link", { name: /באנגלית/ }).getAttribute("href")).toBe("/en/terms#fees");
   });
+});
+
+describe("USDT quote examples", () => {
+  for (const locale of ["en", "ar", "he"] as const) {
+    it.each(["buy", "sell"] as const)(`${locale} %s keeps the example fixed until it can recalculate`, side => {
+      const element = <QuoteComparison locale={locale} side={side} />;
+      const container = document.body.appendChild(document.createElement("div"));
+      container.innerHTML = renderToString(element);
+      const view = within(container);
+      const fields = view.getAllByRole<HTMLInputElement>("textbox");
+      const reset = container.querySelector("button")!;
+      expect(fields).toHaveLength(5);
+      expect(fields.every(field => field.disabled)).toBe(true);
+      expect(reset.disabled).toBe(true);
+      expect(view.getByText(/JavaScript/)).toBeTruthy();
+      expect(view.getByRole("status").textContent).toContain("₪2.00");
+
+      render(element, { container, hydrate: true });
+      expect(fields.every(field => !field.disabled)).toBe(true);
+      expect(reset.disabled).toBe(false);
+      expect(view.queryByText(/JavaScript/)).toBeNull();
+      fireEvent.change(fields[0], { target: { value: locale === "ar" ? "٦٠٠" : "600" } });
+      const total = side === "buy" ? "₪2,172.00" : "₪2,160.00";
+      expect(view.getAllByText(total)).toHaveLength(2);
+      fireEvent.click(reset);
+      expect(fields[0].value).toBe("500");
+      expect(view.getByRole("status").textContent).toContain("₪2.00");
+    });
+  }
 });

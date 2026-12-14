@@ -124,10 +124,11 @@ export async function HomePage({
             <div className="mt-1 flex flex-wrap gap-x-5 text-sm text-[#E5CA77] underline underline-offset-4">
               <Link className="inline-flex min-h-11 items-center" href="/buy-usdt-israel">{isRtl ? "قارن تكلفة شراء USDT" : "Compare USDT costs"}</Link>
               <Link className="inline-flex min-h-11 items-center" href="/sell-usdt-israel">{isRtl ? "دليل البيع" : "Seller guide"}</Link>
+              <Link className="inline-flex min-h-11 items-center" href="/trading-journal">{isRtl ? "نموذج سجل التداول" : "Trading journal template"}</Link>
               <Link className="inline-flex min-h-11 items-center" href="/learn-trading-free">{isRtl ? "دورة مجانية" : "Free trading course"}</Link>
             </div>
           </div>
-          <NextLink prefetch={false} href="/he/crypto-for-beginners" lang="he" dir="rtl" className="text-sm text-[#E5CA77] underline underline-offset-4">קריפטו למתחילים בעברית</NextLink>
+          <NextLink prefetch={false} href="/he/start" hrefLang="he" lang="he" dir="rtl" className="text-sm text-[#E5CA77] underline underline-offset-4">מסחר וקריפטו בעברית</NextLink>
           <Link href="/start" className={cn(buttonVariants({ variant: "secondary" }), "shrink-0")}>
             {isRtl ? "ابدأ من هنا" : "Start Here"}
           </Link>
