@@ -111,7 +111,7 @@ function sellerListing(id: string, sellerId: string, now: string) {
     paymentMethods: ["Bank Transfer"],
     bankAccountId: `bank-${sellerId}`,
     bankName: "Bank Hapoalim",
-    minimumTrade: "100",
+    minimumTrade: "200",
     maximumTrade: "1000",
     expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
     sellerDescription: "QA listing.",

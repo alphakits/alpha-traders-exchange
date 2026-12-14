@@ -75,7 +75,7 @@ async function fixture(api: APIRequestContext) {
   db.marketplaceListings.push({
     id: listingId, sellerId, sellerDisplayName: "Counter Seller", sellerDescription: "Synthetic counter-offer verification", responseTime: "Within 5 minutes", photos: [], originalAmount: "1500", availableAmount: "1500",
     price: "3.40", currency: "ILS", network: "TRC20", paymentMethods: [paymentMethod], paymentMethod, bankName: "Bank Leumi",
-    minimumTrade: "50", maximumTrade: "1500", status: "active", approvalStatus: "approved", createdAt: now, updatedAt: now,
+    minimumTrade: "200", maximumTrade: "1500", status: "active", approvalStatus: "approved", createdAt: now, updatedAt: now,
     expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
   } as MarketplaceListing);
   const saved = await api.put("/api/testing/alpha-exchange-state", { headers: supportHeaders, data: db });
@@ -135,14 +135,14 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     await Promise.all([login(seller.request, f.sellerId, f.password), login(buyer.request, f.buyerId, f.password)]);
     // Create the request through the real API, including private prepared ATM details.
     const created = await buyer.request.post("/api/alpha-exchange/purchase-requests", { data: {
-      listingId: f.listingId, usdtAmount: "92.821782", paymentMethod, bankName: "Bank Leumi",
+      listingId: f.listingId, usdtAmount: "216.584158", paymentMethod, bankName: "Bank Leumi",
       receivingNetwork: "TRC20", buyerReceivingWalletAddress: buyerWallet, feePolicyVersion: "buyer_seller_1pct_v1",
-      priceMode: "buyer_offer", offeredPrice: "3.20", cardlessIlsAmount: "300",
+      priceMode: "buyer_offer", offeredPrice: "3.20", cardlessIlsAmount: "700",
       cardlessWithdrawalCode: "923814", cardlessVerificationKind: "id_number", cardlessVerificationValue: "123456789",
     } });
     expect(created.ok(), await created.text()).toBe(true);
     const { purchase } = await created.json() as { purchase: PurchaseRequest };
-    expect(purchase).toMatchObject({ status: "pending", pricePerUsdt: "3.20", usdtAmount: "92.821782", fiatAmount: "300.00" });
+    expect(purchase).toMatchObject({ status: "pending", pricePerUsdt: "3.20", usdtAmount: "216.584158", fiatAmount: "700.00" });
     const apiPath = `/api/alpha-exchange/purchase-requests/${purchase.id}`;
     const tradePath = `/en/trade-room/${purchase.id}`;
     const sellerFeeds = tradeRoomDestinationFeeds(purchase.id, f.listingId, f.sellerId, f.buyerId, "seller");
@@ -174,20 +174,20 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     }
     await rate.fill("3.40");
     const preview = sellerPage.getByTestId("trade-adjustment-preview");
-    await expect(preview).toContainText("92.821782");
-    await expect(preview).toContainText("318.75");
-    await expect(preview.getByTestId("trade-subtotal")).toContainText("315.59");
-    await expect(preview.getByTestId("trade-buyer-fee")).toContainText("3.16");
+    await expect(preview).toContainText("216.584158");
+    await expect(preview).toContainText("743.75");
+    await expect(preview.getByTestId("trade-subtotal")).toContainText("736.39");
+    await expect(preview.getByTestId("trade-buyer-fee")).toContainText("7.36");
     await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("Draft total — not sent yet");
-    await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("318.75");
+    await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("743.75");
     await expect(preview).toContainText("1%");
     await expect(send).toBeDisabled();
     const incompatibleCash = await seller.request.patch(apiPath, { data: { action: "counter_offer", value: "3.40", expectedUpdatedAt: purchase.updatedAt } });
     expect(incompatibleCash.status()).toBe(409);
-    await sellerPage.getByRole("combobox", { name: "ATM cash amount for counter-offer" }).selectOption("400");
-    await expect(preview).toContainText("116.482236");
-    await expect(preview).toContainText("400.00");
-    await expect(preview.getByTestId("trade-total-commission")).toContainText("2.329644");
+    await sellerPage.getByRole("combobox", { name: "ATM cash amount for counter-offer" }).selectOption("800");
+    await expect(preview).toContainText("232.964473");
+    await expect(preview).toContainText("800.00");
+    await expect(preview.getByTestId("trade-total-commission")).toContainText("4.65929");
     await expect(send).toBeEnabled();
     expect(await sellerPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await sellerPage.screenshot({ path: info.outputPath("atm-counter-offer-en-mobile.png") });
@@ -196,24 +196,24 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     await audit.navigate(sellerPage, () => sellerPage.goto(`/ar/trade-room/${purchase.id}`), sellerFeeds);
     await sellerPage.getByRole("button", { name: "تقديم عرض مقابل", exact: true }).click();
     await sellerPage.getByLabel("السعر المقابل بالشيكل لكل USDT", { exact: true }).fill("3.40");
-    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("318.75");
-    await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("318.75");
-    await sellerPage.getByRole("combobox", { name: "مبلغ رمز السحب للعرض المقابل" }).selectOption("400");
-    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("116.482236");
-    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("400.00");
+    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("743.75");
+    await expect(sellerPage.getByTestId("inclusive-payment-total")).toContainText("743.75");
+    await sellerPage.getByRole("combobox", { name: "مبلغ رمز السحب للعرض المقابل" }).selectOption("800");
+    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("232.964473");
+    await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText("800.00");
     expect(await sellerPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await sellerPage.screenshot({ path: info.outputPath("atm-counter-offer-ar-mobile.png") });
     await audit.navigate(sellerPage, () => sellerPage.goto(tradePath), sellerFeeds);
     await sellerPage.getByRole("button", { name: "Make a counter-offer", exact: true }).click();
     await sellerPage.getByLabel("Counter price in ILS per USDT", { exact: true }).fill("3.40");
-    await sellerPage.getByRole("combobox", { name: "ATM cash amount for counter-offer" }).selectOption("400");
+    await sellerPage.getByRole("combobox", { name: "ATM cash amount for counter-offer" }).selectOption("800");
     const submittedResponse = sellerPage.waitForResponse(response => new URL(response.url()).pathname === apiPath && response.request().method() === "PATCH");
     await sellerPage.getByRole("button", { name: "Send counter-offer", exact: true }).click();
     const submitted = await submittedResponse;
     expect(submitted.ok(), await submitted.text()).toBe(true);
     const proposed = (await submitted.json()).request as PurchaseRequest;
-    expect(proposed).toMatchObject({ status: "pending", usdtAmount: "92.821782", fiatAmount: "300.00", amountAdjustmentCount: 1,
-      termsProposal: { kind: "counter_offer", status: "pending", usdtAmount: "116.482236", fiatAmount: "400.00", pricePerUsdt: "3.40", calculationPolicy: "cardless_selected_cash_v2" } });
+    expect(proposed).toMatchObject({ status: "pending", usdtAmount: "216.584158", fiatAmount: "700.00", amountAdjustmentCount: 1,
+      termsProposal: { kind: "counter_offer", status: "pending", usdtAmount: "232.964473", fiatAmount: "800.00", pricePerUsdt: "3.40", calculationPolicy: "cardless_selected_cash_v2" } });
     await audit.navigate(sellerPage, () => sellerPage.reload(), sellerFeeds);
     await expect(sellerPage.getByRole("button", { name: "Withdraw proposal", exact: true })).toBeVisible();
     const blockedSellerAcceptance = await seller.request.patch(apiPath, { data: { status: "accepted" } });
@@ -223,23 +223,23 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
 
     await audit.navigate(buyerPage, () => buyerPage.goto(tradePath), buyerFeeds);
     const buyerTerms = buyerPage.getByTestId("trade-amount-action");
-    await expect(buyerTerms).toContainText("92.821782");
-    await expect(buyerTerms).toContainText("116.482236");
-    await expect(buyerTerms).toContainText("400.00");
+    await expect(buyerTerms).toContainText("216.584158");
+    await expect(buyerTerms).toContainText("232.964473");
+    await expect(buyerTerms).toContainText("800.00");
     await expect(buyerTerms).toContainText("3.40");
     await expect(buyerPage.getByTestId("inclusive-payment-total")).toContainText("Proposed total — awaiting buyer approval");
-    await expect(buyerPage.getByTestId("inclusive-payment-total")).toContainText("400.00");
+    await expect(buyerPage.getByTestId("inclusive-payment-total")).toContainText("800.00");
     await expect(buyerPage.getByRole("button", { name: "Send & Confirm Withdrawal Details", exact: true })).toHaveCount(0);
     await buyerPage.screenshot({ path: info.outputPath("atm-counter-offer-buyer-desktop.png") });
     const acceptedResponse = buyerPage.waitForResponse(response => new URL(response.url()).pathname === apiPath && response.request().method() === "PATCH");
     await buyerPage.getByRole("button", { name: "Accept these terms", exact: true }).click();
     const accepted = await acceptedResponse;
     expect(accepted.ok(), await accepted.text()).toBe(true);
-    expect((await accepted.json()).request).toMatchObject({ status: "accepted", usdtAmount: "116.482236", fiatAmount: "400.00", pricePerUsdt: "3.40", cardlessCodeAwaitingBuyerConfirmation: false });
+    expect((await accepted.json()).request).toMatchObject({ status: "accepted", usdtAmount: "232.964473", fiatAmount: "800.00", pricePerUsdt: "3.40", cardlessCodeAwaitingBuyerConfirmation: false });
     await audit.navigate(sellerPage, () => sellerPage.reload(), sellerFeeds);
     for (const page of [buyerPage, sellerPage]) {
-      await expect(page.getByTestId("trade-room-summary")).toContainText("116.482236");
-      await expect(page.getByTestId("inclusive-payment-total")).toContainText("400.00");
+      await expect(page.getByTestId("trade-room-summary")).toContainText("232.964473");
+      await expect(page.getByTestId("inclusive-payment-total")).toContainText("800.00");
       await expect(page.getByTestId("inclusive-payment-total")).not.toContainText("awaiting buyer approval");
     }
     await expect(sellerPage.getByTestId("trade-chat-messages")).not.toContainText("923814");
@@ -249,11 +249,11 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     expect(beforePayment.marketplaceListings.find(listing => listing.id === f.listingId)?.availableAmount).toBe("1500");
     expect(beforePayment.commissionRecords.filter(record => record.purchaseRequestId === purchase.id)).toHaveLength(0);
 
-    const wrongCashCode = await buyer.request.patch(apiPath, { data: { action: "submit_cardless_code", withdrawalCode: "943815", verificationKind: "id_number", verificationValue: "123456789", ilsAmount: "300", clientOperationId: randomUUID() } });
+    const wrongCashCode = await buyer.request.patch(apiPath, { data: { action: "submit_cardless_code", withdrawalCode: "943815", verificationKind: "id_number", verificationValue: "123456789", ilsAmount: "700", clientOperationId: randomUUID() } });
     expect(wrongCashCode.status()).toBe(409);
     await buyerPage.getByLabel("1. Withdrawal code", { exact: true }).fill("943815");
     await buyerPage.getByLabel("2. ID number", { exact: true }).fill("123456789");
-    await buyerPage.getByLabel("3. Cash amount of this withdrawal code (ILS)", { exact: true }).fill("400");
+    await buyerPage.getByLabel("3. Cash amount of this withdrawal code (ILS)", { exact: true }).fill("800");
     await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Send & Confirm Withdrawal Details", exact: true }));
     await expect(sellerPage.getByRole("button", { name: "I Collected the ATM Cash", exact: true })).toBeVisible({ timeout: 20_000 });
     await openTradeDetails(sellerPage);
@@ -274,9 +274,9 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     await expect(protectedPayload).toBeVisible();
     const protectedText = await protectedPayload.textContent();
     expect(protectedText).toMatch(/^Cardless withdrawal code: 943815$/m);
-    expect(protectedText).toMatch(/^ILS amount: 400\.00$/m);
+    expect(protectedText).toMatch(/^ILS amount: 800\.00$/m);
     await expect(sellerPage.getByTestId("trade-chat-messages")).not.toContainText("943815");
-    await expect(sellerPage.getByTestId("trade-chat-messages")).toContainText("400.00");
+    await expect(sellerPage.getByTestId("trade-chat-messages")).toContainText("800.00");
     const locked = (await readDb(request)).purchaseRequests.find(trade => trade.id === purchase.id)!;
     const deniedCounter = await seller.request.patch(apiPath, { data: { action: "counter_offer", value: "3.40", expectedUpdatedAt: locked.updatedAt } });
     expect(deniedCounter.status()).toBe(409);
@@ -287,13 +287,13 @@ test("ATM counter-offer recalculates ILS and fees through explicit cash selectio
     const repeatedCompletion = await seller.request.patch(apiPath, { data: { action: "complete_trade", usdtSentConfirmed: true } });
     expect(repeatedCompletion.ok(), await repeatedCompletion.text()).toBe(true);
     const after = await readDb(request);
-    expect(after.purchaseRequests.find(trade => trade.id === purchase.id)).toMatchObject({ status: "review_open", usdtAmount: "116.482236", fiatAmount: "400.00", pricePerUsdt: "3.40", amountAdjustmentCount: 1 });
-    expect(after.marketplaceListings.find(listing => listing.id === f.listingId)?.availableAmount).toBe("1383.517764");
-    expect(after.commissionRecords.filter(record => record.purchaseRequestId === purchase.id)).toEqual([expect.objectContaining({ sellerFeeAmount: 1.164822, buyerFeeCollectedAmount: 1.164822, commissionAmount: 2.329644, grossAmount: 400 })]);
+    expect(after.purchaseRequests.find(trade => trade.id === purchase.id)).toMatchObject({ status: "review_open", usdtAmount: "232.964473", fiatAmount: "800.00", pricePerUsdt: "3.40", amountAdjustmentCount: 1 });
+    expect(after.marketplaceListings.find(listing => listing.id === f.listingId)?.availableAmount).toBe("1267.035527");
+    expect(after.commissionRecords.filter(record => record.purchaseRequestId === purchase.id)).toEqual([expect.objectContaining({ sellerFeeAmount: 2.329645, buyerFeeCollectedAmount: 2.329645, commissionAmount: 4.65929, grossAmount: 800 })]);
     for (const api of [buyer.request, seller.request]) {
       const receipt = await api.get(`${apiPath}/receipt`);
       expect(receipt.ok(), await receipt.text()).toBe(true);
-      expect((await receipt.json()).receipt).toMatchObject({ usdtAmount: "116.482236", fiatAmount: "400.00", pricePerUsdt: "3.40", buyerFeeUsdt: "1.164822", sellerFeeUsdt: "1.164822", totalPlatformFeeUsdt: "2.329644" });
+      expect((await receipt.json()).receipt).toMatchObject({ usdtAmount: "232.964473", fiatAmount: "800.00", pricePerUsdt: "3.40", buyerFeeUsdt: "2.329645", sellerFeeUsdt: "2.329645", totalPlatformFeeUsdt: "4.65929" });
     }
     expect(audit.errors).toEqual([]);
   } finally {

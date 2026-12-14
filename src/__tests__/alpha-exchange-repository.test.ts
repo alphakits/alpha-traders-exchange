@@ -485,7 +485,8 @@ describe("AlphaExchangeRepository", () => {
       if (queryText.includes("request.payload as request_payload")) {
         return Promise.resolve({ rows: [{
           request_payload: requestPayload,
-          listing_payload: { id: "listing-1", sellerId: "seller-1" },
+          listing_payload: { id: "listing-1", sellerId: "seller-1", availableAmount: "1000" },
+          seller_active_count: 3, sibling_reserved_amounts: ["250", "250.000001"],
           viewer_payload: { id: "owner-1", fullName: "Owner", role: "owner" },
           buyer_payload: { id: "buyer-1", fullName: "Buyer" },
           seller_payload: { id: "seller-1", fullName: "Seller" },
@@ -511,7 +512,7 @@ describe("AlphaExchangeRepository", () => {
 
     await expect(repository.loadTradeRoomSnapshot(["purchase-1"], "owner-1")).resolves.toMatchObject({
       purchaseRequests: [{ id: "purchase-1", status: "accepted" }],
-      marketplaceListings: [{ id: "listing-1" }],
+      marketplaceListings: [{ id: "listing-1", sellerActiveTradeCount: 3, availableAmount: "499.999999" }],
       users: [{ id: "buyer-1" }, { id: "seller-1" }, { id: "owner-1", role: "owner" }],
       __runtimeVersion: 42,
     });

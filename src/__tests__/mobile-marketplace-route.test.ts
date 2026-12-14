@@ -136,6 +136,67 @@ describe("GET /api/mobile/v1/marketplace/listings", () => {
     }
   });
 
+  it.each([
+    { status: "active", sellerActiveTradeCount: 3, allowed: false },
+    { status: "active", newRequestBlockReason: "trade_limit", allowed: false },
+    { status: "matched", availableAmount: "499.999999", allowed: false },
+    { status: "matched", availableAmount: "500", allowed: true },
+    { status: "in_trade", availableAmount: "500.000001", allowed: true },
+    { status: "in_trade", newRequestBlockReason: "inventory_reserved", allowed: false },
+  ])("uses the unreserved balance and seller capacity on a direct lookup (%j)", async ({ allowed, ...state }) => {
+    const [listing] = await mocks.getMarketplaceListings();
+    mocks.getMarketplaceListings.mockResolvedValue([{ ...listing, ...state }]);
+    const response = await GET(request("?listingId=listing-1"));
+    const { listings } = await response.json();
+    expect(listings).toHaveLength(1);
+    expect(listings[0].actions).toEqual({ canViewSellerProfile: true, canBuyNow: allowed, canMakeOffer: allowed });
+    expect(listings[0]).not.toHaveProperty("sellerActiveTradeCount");
+    expect(listings[0]).not.toHaveProperty("newRequestBlockReason");
+  });
+
+  it("keeps other methods usable when the remaining ATM stock cannot cover a cash step", async () => {
+    const [listing] = await mocks.getMarketplaceListings();
+    const atm = "Cardless ATM Withdrawal";
+    const terms = { ...listing, price: "3.10", minimumTrade: "420", availableAmount: "420", paymentMethod: atm };
+    mocks.getMarketplaceListings.mockResolvedValue([
+      { ...terms, id: "atm", paymentMethods: [atm] },
+      { ...terms, id: "mixed", paymentMethods: [atm, "Bank Transfer"] },
+    ]);
+    const { listings } = await (await GET(request())).json();
+    expect(listings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "atm", actions: expect.objectContaining({ canBuyNow: false, canMakeOffer: false }) }),
+      expect.objectContaining({ id: "mixed", actions: expect.objectContaining({ canBuyNow: true, canMakeOffer: true }) }),
+    ]));
+  });
+
+  it.each([
+    { count: 0, id: undefined, conflict: undefined },
+    { count: 2, id: undefined, conflict: undefined },
+    { count: 1, id: "request-1", conflict: { reason: "same_seller", requestId: "request-1" } },
+    { count: 3, id: "request-1", conflict: { reason: "same_seller", requestId: "request-1" } },
+    { count: 3, id: undefined, conflict: { reason: "limit" } },
+    { count: 4, id: undefined, conflict: { reason: "limit" } },
+  ])("enforces buyer capacity across all listings from a seller for %o", async ({ count, id, conflict }) => {
+    const [base] = await mocks.getMarketplaceListings();
+    mocks.requireMobileApiUser.mockResolvedValue({ user: { id: "buyer-1" } });
+    mocks.getMarketplaceListings.mockResolvedValue(["listing-1", "listing-2"].map(listingId => ({
+      ...base, id: listingId, viewerBuyerRequestCount: count, viewerBuyerRequestId: id,
+    })));
+    const response = await GET(request("", "token"));
+    const { listings } = await response.json();
+    expect(mocks.getMarketplaceListings).toHaveBeenLastCalledWith(undefined, undefined, "buyer-1");
+    expect(listings).toHaveLength(2);
+    for (const row of listings) {
+      expect(row.actions).toMatchObject({ canBuyNow: !conflict, canMakeOffer: !conflict, canViewSellerProfile: true });
+      expect(row.actions.buyerRequestConflict).toEqual(conflict);
+      expect(row).not.toHaveProperty("viewerBuyerRequestCount");
+      expect(row).not.toHaveProperty("viewerBuyerRequestId");
+    }
+    const guest = await (await GET(request())).json();
+    expect(guest.listings[0].actions).toEqual({ canBuyNow: true, canMakeOffer: true, canViewSellerProfile: true });
+    expect(JSON.stringify(guest.listings)).not.toContain("request-1");
+  });
+
   it("personalizes own-listing actions only after validating an optional device session", async () => {
     const response = await GET(request("", "token"));
     const payload = await response.json();

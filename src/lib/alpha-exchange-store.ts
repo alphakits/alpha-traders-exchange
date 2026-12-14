@@ -12,7 +12,7 @@ import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
 import { buildTradeReceipt } from "@/lib/trade-receipt";
 import { isWisePaymentsEnabled } from "@/lib/wise-payments-capability";
 import { assertDemandActor, assertDemandEnabled, commitDemandMatch, isDemandReservedTrade, parseDemandMatchBinding, validateDemandMatch } from "@/lib/usdt-demand-policy";
-import { isRequestableMarketplaceListing, MAX_SELLER_ACTIVE_TRADES, minimumRequestableListingAmount } from "@/lib/requestable-listing";
+import { getBuyerRequestConflict, isOpenBuyerRequest, isRequestableMarketplaceListing, MAX_BUYER_ACTIVE_REQUESTS, MAX_SELLER_ACTIVE_TRADES, minimumRequestableListingAmount, sellerTradeCapacity } from "@/lib/requestable-listing";
 import { getMarketSnapshot as getDemandMarket } from "@/lib/market-service";
 import { assessedCommissions } from "./assessed-commissions";
 import { materializeCommissionShortfalls } from "./commission-shortfall-ledger";
@@ -47,7 +47,7 @@ import { nextProfileNameChangeAt, ProfileNameCooldownError } from "@/lib/profile
 import { verifyBep20Commission } from "@/lib/bep20-commission-verifier";
 import { isOwnerApprovedSeller } from "@/lib/seller-approval";
 import { hasVerifiedPhone } from "@/lib/verification-bypass";
-import { formatCardlessWithdrawalPayload, cardlessPaymentAmountNotice, getPurchaseMinimumTrade, normalizeCardlessDigits, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, normalizeRegistrationWhatsApp } from "@alpha-traders/contracts";
+import { calculateCardlessUsdtAmount, effectiveListingMinimum, MINIMUM_LISTING_USDT, formatCardlessWithdrawalPayload, cardlessPaymentAmountNotice, normalizeCardlessDigits, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, normalizeRegistrationWhatsApp } from "@alpha-traders/contracts";
 import { appendFileSync, mkdirSync } from "fs";
 import path from "path";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "crypto";
@@ -245,7 +245,7 @@ import { COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON, commissionPaymentDestinatio
 import { commissionNoticeProjector } from "@/lib/commission-notification-visibility";
 import { normalizePreferredLocale } from "@/lib/preferred-locale";
 import { getPriceOfferBounds, normalizeListingPrice, validatePriceOffer } from "@/lib/price-offer";
-import { calculateTradePaymentTotal, calculateBuyerCommissionAmount, calculateSellerCommissionAmount, calculateSellerTotalAlphaDue, calculateLegacySellerCommissionAmount, calculateLegacySellerTotalAlphaDue, COMMISSION_CALCULATION_VERSION, formatCommissionAmount, sumCommissionAmounts, MARKETPLACE_FEE_CUTOVER_VERSION, canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan, subtractTradeAmounts } from "@/lib/trade-amount";
+import { calculateTradePaymentTotal, calculateBuyerCommissionAmount, calculateSellerCommissionAmount, calculateSellerTotalAlphaDue, calculateLegacySellerCommissionAmount, calculateLegacySellerTotalAlphaDue, COMMISSION_CALCULATION_VERSION, formatCommissionAmount, sumCommissionAmounts, MARKETPLACE_FEE_CUTOVER_VERSION, canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan, listingAmountIssue, subtractTradeAmounts } from "@/lib/trade-amount";
 import { purgeMarketplaceSmokeTestSnapshot } from "@/lib/marketplace-smoke-test";
 import { historicalReconciliationHash, isOwnerAttestedHistoricalCompletion, prepareHistoricalTradeReconciliation, type HistoricalTradeReconciliationInput } from "@/lib/historical-trade-reconciliation";
 
@@ -1560,7 +1560,16 @@ function isListingLocked(status: ListingStatus) {
 
 function canListingReceiveRequests(listing: MarketplaceListing) {
   return (listing.status === "active" || isListingLocked(listing.status))
+    && (!listing.expiresAt || Date.parse(listing.expiresAt) > Date.now())
     && (!listing.approvalStatus || listing.approvalStatus === "approved") && toNumber(listing.availableAmount) > 0;
+}
+
+function assertListingHasTradableBalance(listing: MarketplaceListing) {
+  const maximum = canonicalizeTradeAmount(listing.maximumTrade || listing.availableAmount);
+  const available = canonicalizeTradeAmount(listing.availableAmount);
+  if (!available || !maximum || Math.min(Number(available), Number(maximum)) < minimumRequestableListingAmount(listing)) {
+    throw new Error("No amount fits these trade limits and payment methods. Check the balance and limits. ATM withdrawals must fit a ₪100 step including the buyer fee.");
+  }
 }
 
 function isListingPendingApproval(listing: MarketplaceListing) {
@@ -1593,6 +1602,19 @@ function listingUnreservedAmount(db: AlphaExchangeDb, listing: MarketplaceListin
   return remaining;
 }
 
+/** Build once per read, even when a seller has several listings. */
+function listingAvailabilityIndex(db: AlphaExchangeDb, listings: MarketplaceListing[]) {
+  const available = new Map(listings.map(listing => [listing.id, listing.availableAmount]));
+  const active = new Map<string, number>();
+  for (const trade of db.purchaseRequests) {
+    if (!isDemandReservedTrade(trade)) continue;
+    active.set(trade.sellerId, (active.get(trade.sellerId) ?? 0) + 1);
+    const balance = available.get(trade.listingId);
+    if (balance !== undefined) available.set(trade.listingId, subtractTradeAmounts(balance, trade.usdtAmount) ?? "0");
+  }
+  return { available, active };
+}
+
 function sellerRequestableListingCount(db: AlphaExchangeDb, sellerId: string) {
   const now = Date.now();
   const listings = db.marketplaceListings.filter(listing => listing.sellerId === sellerId
@@ -1609,10 +1631,9 @@ function sellerRequestableListingCount(db: AlphaExchangeDb, sellerId: string) {
 }
 
 function assertSellerTradeCapacity(db: AlphaExchangeDb, listing: MarketplaceListing, amount: string, requestId?: string) {
-  const activeCount = db.purchaseRequests.filter(request => request.sellerId === listing.sellerId
-    && request.id !== requestId && isDemandReservedTrade(request)).length;
-  if (activeCount >= MAX_SELLER_ACTIVE_TRADES) throw new TradeBlockedError("SELLER_TRADE_LIMIT", "This seller has 3 active trades. Wait for a trade to finish.", requestId);
-  if (isTradeAmountLessThan(listingUnreservedAmount(db, listing, requestId), amount) !== false) {
+  const capacity = sellerTradeCapacity(db.purchaseRequests, listing.sellerId, listing.id, listing.availableAmount, requestId);
+  if (capacity.atLimit) throw new TradeBlockedError("SELLER_TRADE_LIMIT", "This seller has 3 active trades. Wait for a trade to finish.", requestId);
+  if (isTradeAmountLessThan(capacity.remaining, amount) !== false) {
     throw new TradeBlockedError("listing-amount-unavailable", "This amount is reserved by other active trades. Choose an available amount.", requestId);
   }
 }
@@ -2437,14 +2458,17 @@ function enrichListingsWithSellerData(
   const profileText = isPublicOwnerIdentity(viewer) ? (value?: string) => value ?? "" : identityTextRedactor(identities, true);
   const visibleText = isPublicOwnerIdentity(viewer) ? (value?: string) => value ?? "" : identityTextRedactor([...identities, ...listings.map(listing => ({ role: "approved_seller", ...identities.find(user => user.id === listing.sellerId), id: listing.sellerId, fullName: listing.sellerDisplayName }))], true);
   const usersById = new Map(db.users.map((user) => [user.id, user]));
+  const { available, active } = listingAvailabilityIndex(db, listings);
   return listings.map((listing) => {
     const seller = usersById.get(listing.sellerId);
+    const unreserved = available.get(listing.id) ?? "0";
+    const sellerActiveTradeCount = active.get(listing.sellerId) ?? 0;
     const publicListing: MarketplaceListing = {
       ...(publicAvailability ? publicMarketplaceListing(listing) : listing),
-      availableAmount: publicAvailability ? listingUnreservedAmount(db, listing) : listing.availableAmount,
-      sellerActiveTradeCount: getSellerOpenTradeCount(db, listing.sellerId),
-      newRequestBlockReason: getSellerOpenTradeCount(db, listing.sellerId) >= MAX_SELLER_ACTIVE_TRADES ? "trade_limit"
-        : isTradeAmountLessThan(listingUnreservedAmount(db, listing), String(minimumRequestableListingAmount(listing))) === true ? "inventory_reserved" : undefined,
+      availableAmount: publicAvailability ? unreserved : listing.availableAmount,
+      sellerActiveTradeCount,
+      newRequestBlockReason: sellerActiveTradeCount >= MAX_SELLER_ACTIVE_TRADES ? "trade_limit"
+        : isTradeAmountLessThan(unreserved, String(minimumRequestableListingAmount(listing))) !== false ? "inventory_reserved" : undefined,
       sellerDisplayName: publicAccountName({ id: listing.sellerId, role: "approved_seller" }),
       notes: visibleText(listing.notes),
       sellerDescription: visibleText(listing.sellerDescription),
@@ -9444,7 +9468,25 @@ export async function getMarketplaceListings(
           && !interactionBlockedSellerIds.has(listing.sellerId));
   const snapshots = computeTrustSnapshotMap(db);
   const sortedListings = qualitySortListings(db, rawListings, snapshots);
-  return enrichListingsWithSellerData(await withLiveUserPresence(db), sortedListings, snapshots, viewerUserId, isPublicFeed);
+  const visible = enrichListingsWithSellerData(await withLiveUserPresence(db), sortedListings, snapshots, viewerUserId, isPublicFeed);
+  if (!isPublicFeed) return visible;
+  const viewerRequests = viewerUserId
+    ? db.purchaseRequests.filter(request => request.buyerId === viewerUserId && isOpenBuyerRequest(request))
+    : [];
+  const viewerRequestsBySeller = new Map(viewerRequests.map(request => [request.sellerId, request.id]));
+  // Apply the floor after reservations too. Keep historical listing payloads intact.
+  return visible.flatMap(listing => {
+    const minimumTrade = effectiveListingMinimum(listing.minimumTrade);
+    if (!minimumTrade || isTradeAmountLessThan(listing.availableAmount, minimumTrade) !== false
+      || isTradeAmountLessThan(listing.maximumTrade || listing.availableAmount, minimumTrade) !== false
+      || listing.newRequestBlockReason === "inventory_reserved") return [];
+    const maximumTrade = !listing.maximumTrade || isTradeAmountLessThan(listing.availableAmount, listing.maximumTrade)
+      ? listing.availableAmount : listing.maximumTrade;
+    return [{ ...listing, minimumTrade, maximumTrade, ...(viewerUserId ? {
+      viewerBuyerRequestCount: viewerRequests.length,
+      viewerBuyerRequestId: viewerRequestsBySeller.get(listing.sellerId),
+    } : {}) }];
+  });
 }
 
 // ── Live marketplace pulse (real, privacy-safe public dashboard) ────────────
@@ -9548,8 +9590,11 @@ export async function getMarketplacePulse(dbInput?: AlphaExchangeDb): Promise<Ma
       .filter((record) => record.status === "active")
       .map((record) => record.sellerId),
   );
+  const { available, active } = listingAvailabilityIndex(db, db.marketplaceListings);
   const activeListings: MarketplaceListing[] = db.marketplaceListings.filter((listing) => {
     if (!canListingReceiveRequests(listing)) return false;
+    if ((active.get(listing.sellerId) ?? 0) >= MAX_SELLER_ACTIVE_TRADES) return false;
+    if (!isRequestableMarketplaceListing(listing, available.get(listing.id), nowMs)) return false;
     if (hiddenOrSuspended.has(listing.sellerId)) return false;
     if (blockedByCommission.has(listing.sellerId)) return false;
     if (blockedByEnforcement.has(listing.sellerId)) return false;
@@ -9569,7 +9614,7 @@ export async function getMarketplacePulse(dbInput?: AlphaExchangeDb): Promise<Ma
   const networkCounts = new Map<string, number>();
   const paymentCounts = new Map<string, number>();
   for (const listing of activeListings) {
-    totalUsdtAvailable += toNumber(listing.availableAmount);
+    totalUsdtAvailable += toNumber(available.get(listing.id) ?? "0");
     const network = String(listing.network ?? "");
     if (network) networkCounts.set(network, (networkCounts.get(network) ?? 0) + 1);
     const methods = resolveListingPaymentMethods(listing.paymentMethods, listing.paymentMethod);
@@ -9792,7 +9837,7 @@ async function ensureDevelopmentTesterMarketplaceListing(db: AlphaExchangeDb) {
     paymentMethod: "Bank Transfer",
     paymentMethods: ["Bank Transfer"],
     bankName: "Bank Leumi",
-    minimumTrade: "50",
+    minimumTrade: String(MINIMUM_LISTING_USDT),
     maximumTrade: "250",
     notes: "Development tester listing. Do not buy.",
     sellerDescription: "Development tester listing. Do not buy.",
@@ -9935,13 +9980,13 @@ export async function createMarketplaceListingWithOutcome(input: CreateMarketpla
   if (!canonicalPrice) throw new Error("Price must be a valid amount with no more than six decimal places.");
   await assertListingPriceAtCurrentReference({ price: canonicalPrice, currency: input.currency });
   const canonicalAvailableAmount = canonicalizeTradeAmount(input.availableAmount);
-  const canonicalMinimumTrade = canonicalizeNonNegativeTradeAmount(input.minimumTrade?.trim() || "0");
+  const canonicalMinimumTrade = canonicalizeNonNegativeTradeAmount(input.minimumTrade?.trim() || String(MINIMUM_LISTING_USDT));
   const canonicalMaximumTrade = canonicalizeTradeAmount(input.maximumTrade?.trim() || input.availableAmount);
   if (!canonicalAvailableAmount) throw new Error("Available amount must be a valid positive USDT amount with no more than six decimal places.");
-  if (!canonicalMinimumTrade) throw new Error("Minimum trade must be a valid non-negative USDT amount with no more than six decimal places.");
+  if (!canonicalMinimumTrade || Number(canonicalMinimumTrade) < MINIMUM_LISTING_USDT) throw new Error(`Minimum trade must be at least ${MINIMUM_LISTING_USDT} USDT with no more than six decimal places.`);
   if (!canonicalMaximumTrade) throw new Error("Maximum trade must be a valid positive USDT amount with no more than six decimal places.");
-  if (toNumber(canonicalMaximumTrade) > toNumber(canonicalAvailableAmount)) throw new Error("Maximum trade must be less than or equal to available amount.");
-  if (toNumber(canonicalMaximumTrade) < toNumber(canonicalMinimumTrade)) throw new Error("Maximum trade must be greater than or equal to minimum trade.");
+  if (isTradeAmountLessThan(canonicalAvailableAmount, canonicalMaximumTrade) !== false) throw new Error("Maximum trade must be less than or equal to available amount.");
+  if (isTradeAmountLessThan(canonicalMaximumTrade, canonicalMinimumTrade) !== false) throw new Error("Maximum trade must be greater than or equal to minimum trade.");
   const expiresAt = input.expiresAt?.trim() || getListingExpirationIso(now, input.expirationHours);
   const listingPaymentMethods = resolveListingPaymentMethods(input.paymentMethods, input.paymentMethod).slice(0, MAX_LISTING_PAYMENT_METHODS);
   if (!listingPaymentMethods.length) {
@@ -9997,6 +10042,7 @@ export async function createMarketplaceListingWithOutcome(input: CreateMarketpla
     updatedAt: now,
   };
   listing.paymentMethod = listing.paymentMethods[0] ?? "Bank Transfer";
+  assertListingHasTradableBalance(listing);
   if (!isRequestableMarketplaceListing(listing)) throw new Error("Choose a future expiry and a tradable amount for the selected payment method.");
   db.marketplaceListings.push(listing);
   // Assign display numbers for the new listing (ensureDisplayNumbers is idempotent
@@ -10238,7 +10284,7 @@ export async function updateMarketplaceListingForSeller(input: {
       : canonicalizeTradeAmount(current.availableAmount);
     const canonicalMinimumTrade = input.minimumTrade !== undefined
       ? canonicalizeNonNegativeTradeAmount(input.minimumTrade)
-      : canonicalizeNonNegativeTradeAmount(current.minimumTrade);
+      : effectiveListingMinimum(current.minimumTrade);
     const canonicalMaximumTrade = input.maximumTrade !== undefined
       ? canonicalizeTradeAmount(input.maximumTrade)
       : canonicalizeTradeAmount(listingMaximumForAvailableAmount({
@@ -10246,10 +10292,10 @@ export async function updateMarketplaceListingForSeller(input: {
         maximumTrade: listingMaximumAfterAmountEdit({ ...current, maximumTrade: listingMaximumForAvailableAmount(current) }, canonicalAvailableAmount ?? ""),
       }));
     if (!canonicalAvailableAmount) throw new Error("Available amount must be a valid positive USDT amount with no more than six decimal places.");
-    if (!canonicalMinimumTrade) throw new Error("Minimum trade must be a valid non-negative USDT amount with no more than six decimal places.");
+    if (!canonicalMinimumTrade || Number(canonicalMinimumTrade) < MINIMUM_LISTING_USDT) throw new Error(`Minimum trade must be at least ${MINIMUM_LISTING_USDT} USDT with no more than six decimal places.`);
     if (!canonicalMaximumTrade) throw new Error("Maximum trade must be a valid positive USDT amount with no more than six decimal places.");
-    if (toNumber(canonicalMaximumTrade) > toNumber(canonicalAvailableAmount)) throw new Error("Maximum trade must be less than or equal to available amount.");
-    if (toNumber(canonicalMaximumTrade) < toNumber(canonicalMinimumTrade)) throw new Error("Maximum trade must be greater than or equal to minimum trade.");
+    if (isTradeAmountLessThan(canonicalAvailableAmount, canonicalMaximumTrade) !== false) throw new Error("Maximum trade must be less than or equal to available amount.");
+    if (isTradeAmountLessThan(canonicalMaximumTrade, canonicalMinimumTrade) !== false) throw new Error("Maximum trade must be greater than or equal to minimum trade.");
     const normalizedPaymentMethods = input.paymentMethods
       ? resolveListingPaymentMethods(input.paymentMethods, input.paymentMethod).slice(0, MAX_LISTING_PAYMENT_METHODS)
       : (input.paymentMethod ? resolveListingPaymentMethods(undefined, input.paymentMethod).slice(0, MAX_LISTING_PAYMENT_METHODS) : undefined);
@@ -10327,15 +10373,13 @@ export async function updateMarketplaceListingForSeller(input: {
       updatedAt,
     };
     next.paymentMethod = next.paymentMethods[0] ?? next.paymentMethod;
-    if (!next.minimumTrade || toNumber(next.minimumTrade) < 0) {
-      next.minimumTrade = "0";
-    }
     const maxTradeNumber = toNumber(next.maximumTrade);
     const availableAmountNumber = toNumber(next.availableAmount);
     if (!next.maximumTrade || maxTradeNumber <= 0 || (availableAmountNumber > 0 && maxTradeNumber > availableAmountNumber)) {
       next.maximumTrade = next.availableAmount;
     }
   }
+  if (next.status === "active") assertListingHasTradableBalance(next);
   db.marketplaceListings[index] = next;
   const isPlainEdit = !(input.status === "paused") && !(input.status === "active" && current.status === "paused");
   const editedFieldChanges = isPlainEdit
@@ -10485,6 +10529,7 @@ export async function renewMarketplaceListing(input: {
   }
   await assertListingPriceAtCurrentReference(listing);
 
+  assertListingHasTradableBalance(listing);
   // If a still-active listing already passed its expiry timestamp, emit the
   // canonical expiration transition first so audit + notifications stay intact.
   if (listing.status !== "expired" && listingShouldExpire(listing, Date.now()) && !listingExpirationDeferredByTrade(listing)) {
@@ -10662,6 +10707,7 @@ export async function adminOverrideMarketplaceListing(input: {
 
   if (input.action === "renew") {
     if (isListingLocked(listing.status)) throw new Error("Locked listings cannot be renewed.");
+    assertListingHasTradableBalance(listing);
     listing.status = "active";
     listing.expiresAt = getListingExpirationIso(now, input.expirationHours);
     listing.expiredAt = undefined;
@@ -10678,6 +10724,7 @@ export async function adminOverrideMarketplaceListing(input: {
     listing.lockedAt = undefined;
     if (activeRequest && (input.action === "force_close" || !isListingLocked(before.status))) {
       activeRequest.status = "cancelled";
+      if (activeRequest.termsProposal?.status === "pending") activeRequest.termsProposal = { ...activeRequest.termsProposal, status: "withdrawn", resolvedAt: now };
       activeRequest.updatedAt = now;
       activeRequest.timeoutReason = undefined;
       activeRequest.timedOutAt = undefined;
@@ -11238,8 +11285,7 @@ function acceptedCounterQuote(request: PurchaseRequest, listing?: MarketplaceLis
     || !knownPolicy || tradeTermsQuoteValidationIssue(trade, quote)
     || !isSellerCounterPrice(request.pricePerUsdt, request.listingPriceAtRequest || listing.price, proposed.pricePerUsdt, listing.price)
     || !matchesProposal(quote)
-    || Number(quote.usdtAmount) < getPurchaseMinimumTrade(listing.minimumTrade, isCardlessAtmPaymentMethod(method))
-    || Number(quote.usdtAmount) > Number(listing.maximumTrade || listing.availableAmount)) {
+    || listingAmountIssue(listing, quote.usdtAmount)) {
     throw new TradeBlockedError("stale-counter-offer", "This price or quantity no longer matches the request. Withdraw or decline the counter-offer.", request.id);
   }
   return quote;
@@ -11324,7 +11370,7 @@ export async function updateTradeTerms(input: {
       if (quoteIssue) throw new TradeBlockedError("trade-terms-invalid", quoteIssue, input.requestId, { requiredTotal: quote.fiatAmount });
       const { usdtAmount: amount, fiatAmount: fiat, pricePerUsdt: price } = quote;
       if (request.commissionCalculationVersion === COMMISSION_CALCULATION_VERSION) assertPayableTradeCommission(amount);
-      if (!Number.isFinite(Number(fiat)) || Number(fiat) <= 0 || Number(amount) > Number(listingUnreservedAmount(snapshot, listing, request.id)) || Number(amount) < getPurchaseMinimumTrade(listing.minimumTrade, isCardlessAtmPaymentMethod(request.paymentMethod)) || Number(amount) > Number(listing.maximumTrade || listing.availableAmount)) throw new TradeBlockedError("trade-terms-invalid", "Amount exceeds the available balance or trade limits.", input.requestId);
+      if (!Number.isFinite(Number(fiat)) || Number(fiat) <= 0 || listingAmountIssue(listing, amount, listingUnreservedAmount(snapshot, listing, request.id))) throw new TradeBlockedError("trade-terms-invalid", "Amount exceeds the available balance or trade limits.", input.requestId);
       if (counter) request.counterPrices = [...submittedCounterPrices(request), price];
       request.amountAdjustmentCount = getTradeAmountAdjustmentCount(request) + 1;
       request.firstSellerResponseAt ??= request.termsProposal?.createdAt ?? now;
@@ -11342,7 +11388,7 @@ export async function updateTradeTerms(input: {
         if (request.commissionCalculationVersion === COMMISSION_CALCULATION_VERSION) assertPayableTradeCommission(proposal.usdtAmount);
         if (isNegotiatingQuantityFixed(request)) throw new TradeBlockedError("trade-terms-invalid", "The buyer’s quantity is fixed during price negotiation.", request.id);
         if (proposal.kind !== "amount_correction") throw new TradeBlockedError("trade-terms-invalid", "Use the counter-offer acceptance action.", input.requestId);
-        if ((request.status !== "pending" && !isDemandReservedTrade(request)) || Number(proposal.usdtAmount) > Number(listingUnreservedAmount(snapshot, listing, request.id)) || Number(proposal.usdtAmount) < getPurchaseMinimumTrade(listing.minimumTrade, isCardlessAtmPaymentMethod(request.paymentMethod)) || Number(proposal.usdtAmount) > Number(listing.maximumTrade || listing.availableAmount)) throw new TradeBlockedError("trade-terms-invalid", "The proposed amount is no longer available.", input.requestId);
+        if ((request.status !== "pending" && !isDemandReservedTrade(request)) || listingAmountIssue(listing, proposal.usdtAmount, listingUnreservedAmount(snapshot, listing, request.id))) throw new TradeBlockedError("trade-terms-invalid", "The proposed amount is no longer available.", input.requestId);
         if (isCardlessAtmPaymentMethod(request.paymentMethod) && Number(request.fiatAmount) !== Number(proposal.fiatAmount)) {
           // Prepared credentials are still private before buyer confirmation. They
           // cannot be reused for a different cash amount; request a fresh code.
@@ -11401,11 +11447,21 @@ export async function recalculateCardlessTradeAmount(input: { requestId: string;
     action: "propose_ils_amount", value: input.ilsAmount || request.fiatAmount, expectedUpdatedAt: request.updatedAt });
 }
 
+function assertBuyerRequestCapacity(db: AlphaExchangeDb, buyerId: string, sellerId: string, excludingRequestId?: string) {
+  const conflict = getBuyerRequestConflict(db.purchaseRequests, buyerId, sellerId, excludingRequestId);
+  if (!conflict) return;
+  if (conflict.reason === "same_seller") {
+    throw new TradeBlockedError("PURCHASE_REQUEST_ALREADY_SUBMITTED",
+      "You already have an open request with this seller. Continue in the existing Trade Room.", conflict.request.id);
+  }
+  throw new TradeBlockedError("ACTIVE_TRADE_EXISTS",
+    `You can have up to ${MAX_BUYER_ACTIVE_REQUESTS} open requests, one per seller. Complete or cancel a request first.`);
+}
+
 /** The new demand flow reuses the existing financial and feedback eligibility rules. */
 export function assertBuyerEligibleForDemand(db: AlphaExchangeDb, userId: string) {
   assertTradingWhatsAppProof(db, userId);
   assertDemandActor(db.users.find(u => u.id === userId));
-  if (db.purchaseRequests.some(t => t.buyerId === userId && isDemandReservedTrade(t))) throw new TradeBlockedError("ACTIVE_TRADE_EXISTS", "Complete or cancel your current trade first.");
   if (getBuyerPendingFeedbackTrade(db, userId)) throw new TradeBlockedError("PENDING_BUYER_FEEDBACK", "Complete your previous trade feedback first.");
   if (getSellerPurchaseCommissionBlock(db, userId)) throw new TradeBlockedError("SELLER_COMMISSION_DUE", "Pay your pending seller commission before requesting a purchase.");
 }
@@ -11472,44 +11528,10 @@ export async function createPurchaseRequest(input: {
   if (contactBuyer && !isPublicOwnerIdentity(contactBuyer)) normalizePrivateContact(contactBuyer.whatsappNumber ?? "", true);
   const validationStartedAt = Date.now();
   const now = nowIso();
-  const pendingConfirmationTrade = db.purchaseRequests.find(
-    (r) => r.buyerId === input.buyerId
-      && r.status === "usdt_sent"
-      && !isCashTradePaymentMethod(r.paymentMethod)
-      && r.buyerConfirmationArchivedAt,
-  );
-  if (pendingConfirmationTrade) {
-    throw new TradeBlockedError(
-      "AWAITING_BUYER_CONFIRMATION",
-      "Your previous trade is waiting for the seller to complete it. Open the Trade Room to contact the seller before starting another purchase.",
-      pendingConfirmationTrade.id,
-    );
-  }
-  const activeBuyerTrade = db.purchaseRequests.find(
-    (r) => r.buyerId === input.buyerId
-      && (isActiveTradeStatus(r.status) || (r.status === "pending" && Boolean(r.usdtDemandId)))
-      && (!r.buyerConfirmationArchivedAt || isCashTradePaymentMethod(r.paymentMethod)),
-  );
-  if (activeBuyerTrade) {
-    throw new TradeBlockedError(
-      "ACTIVE_TRADE_EXISTS",
-      "You already have an active trade in progress. Complete or cancel it before starting another purchase.",
-      activeBuyerTrade.id,
-    );
-  }
-  const existingRequestForListing = db.purchaseRequests.find(
-    (r) => r.buyerId === input.buyerId
-      && r.listingId === input.listingId
-      && isActionableTradeStatus(r.status)
-      && (!r.buyerConfirmationArchivedAt || isCashTradePaymentMethod(r.paymentMethod)),
-  );
-  if (existingRequestForListing) {
-    throw new TradeBlockedError(
-      "PURCHASE_REQUEST_ALREADY_SUBMITTED",
-      "You already submitted a request for this listing. Continue in the existing Trade Room.",
-      existingRequestForListing.id,
-    );
-  }
+  const listing = db.marketplaceListings.find((item) => item.id === input.listingId);
+  if (!listing) throw new Error("Listing not found.");
+  if (input.actorUserId !== input.buyerId) throw new Error("Buyer identity mismatch.");
+  assertBuyerRequestCapacity(db, input.buyerId, listing.sellerId);
   const pendingFeedbackTrade = getBuyerPendingFeedbackTrade(db, input.buyerId);
   if (pendingFeedbackTrade) {
     throw new TradeBlockedError(
@@ -11531,9 +11553,6 @@ export async function createPurchaseRequest(input: {
       },
     );
   }
-  const listing = db.marketplaceListings.find((item) => item.id === input.listingId);
-  if (!listing) throw new Error("Listing not found.");
-  if (input.actorUserId !== input.buyerId) throw new Error("Buyer identity mismatch.");
   const wiseTransfer = listing.bankTransferProvider === "wise";
   if (wiseTransfer) {
     if (input.clientPlatform === "mobile") throw new TradeBlockedError("wise-web-draft-only", "Wise USD trades are available only on the website.");
@@ -11620,15 +11639,12 @@ export async function createPurchaseRequest(input: {
   }
   const rawRequestedUsdtAmount = String(input.usdtAmount ?? "").trim();
   const requestedUsdtAmount = canonicalizeTradeAmount(rawRequestedUsdtAmount);
-  const requestedAmount = toNumber(requestedUsdtAmount);
-  const minimumTrade = getPurchaseMinimumTrade(listing.minimumTrade, isCardlessAtmPaymentMethod(primaryPaymentMethod));
-  const maximumTrade = toNumber(listing.maximumTrade) || toNumber(listing.availableAmount);
-  const remainingAmount = toNumber(listingUnreservedAmount(db, listing));
-  if (!requestedUsdtAmount || requestedAmount <= 0) throw new Error("Trade amount must be a valid positive USDT amount with no more than six decimal places.");
+  if (!requestedUsdtAmount) throw new Error("Trade amount must be a valid positive USDT amount with no more than six decimal places.");
   assertSellerTradeCapacity(db, listing, requestedUsdtAmount);
-  if (requestedAmount < minimumTrade) throw new Error(`Minimum trade for this listing is ${listing.minimumTrade} USDT.`);
-  if (requestedAmount > remainingAmount) throw new Error("Requested amount exceeds the remaining listing quantity.");
-  if (requestedAmount > maximumTrade) throw new Error(`Maximum trade for this listing is ${listing.maximumTrade} USDT.`);
+  const amountIssue = listingAmountIssue(listing, requestedUsdtAmount);
+  if (amountIssue === "minimum") throw new Error(`Minimum trade for this listing is ${effectiveListingMinimum(listing.minimumTrade) ?? MINIMUM_LISTING_USDT} USDT.`);
+  if (amountIssue === "maximum") throw new Error(`Maximum trade for this listing is ${listing.maximumTrade} USDT.`);
+  if (amountIssue) throw new Error("Requested amount exceeds the remaining listing quantity.");
   const priceBounds = getPriceOfferBounds(listing.price);
   if (!priceBounds) throw new Error("Listing price is invalid.");
   const isPriceOffer = !demandMode && input.priceMode === "buyer_offer";
@@ -11686,6 +11702,12 @@ export async function createPurchaseRequest(input: {
     throw new TradeBlockedError("CARDLESS_PAYMENT_AMOUNT_MISMATCH", cardlessPaymentAmountNotice(input.cardlessIlsAmount, fiatAmount) ?? "ATM code amount must match the full payment total.", undefined, {
       requiredTotal: fiatAmount, enteredAmount: typeof input.cardlessIlsAmount === "string" ? input.cardlessIlsAmount : "",
     });
+  }
+  // A rounded ILS total can represent many six-decimal USDT quantities.
+  // Cash-derived requests must match the same conversion shown to the buyer.
+  if (preparedCardless && !demandMode && input.feePolicyVersion === MARKETPLACE_FEE_CUTOVER_VERSION
+    && calculateCardlessUsdtAmount(cardlessIlsAmount, pricePerUsdt, true) !== requestedUsdtAmount) {
+    throw new TradeBlockedError("CARDLESS_PAYMENT_AMOUNT_MISMATCH", "Recalculate the USDT quantity from the ATM withdrawal amount.", undefined, { requiredTotal: fiatAmount });
   }
   if (preparedCardless && (!preparedCardless.ok || listing.currency !== "ILS")) {
     throw new TradeBlockedError("CARDLESS_DETAILS_REQUIRED", "Enter the withdrawal code, ID number or birth date, and the exact ILS withdrawal amount matching this trade before submitting.");
@@ -11882,12 +11904,13 @@ export async function createPurchaseRequest(input: {
     // Two tabs, a mobile-network retry, or two Vercel instances can validate
     // the same buyer snapshot before either request commits. Re-check the
     // invariant while the repository's cross-instance advisory lock is held
-    // so only one active trade can ever be persisted for a buyer.
+    // so concurrent submissions cannot exceed three slots or duplicate a seller.
     validateBeforeCommit: (snapshot) => {
       if (demandInput && demandMarket) commitDemandMatch(snapshot, demandInput, demandMarket, request);
       const canonicalListing = snapshot.marketplaceListings.find((candidate) => candidate.id === input.listingId);
       assertWiseTradeSnapshotCurrent(snapshot, canonicalListing, request);
       const listingTermsChanged = !canonicalListing
+        || canonicalListing.sellerId !== listing.sellerId
         || canonicalListing.updatedAt !== listing.updatedAt
         || canonicalListing.status !== listing.status
         || canonicalListing.activeTradeRequestId !== listing.activeTradeRequestId
@@ -11920,14 +11943,7 @@ export async function createPurchaseRequest(input: {
         );
       }
       assertSellerTradeCapacity(snapshot, canonicalListing, requestedUsdtAmount, request.id);
-      const canonicalAvailableAmount = toNumber(listingUnreservedAmount(snapshot, canonicalListing, request.id));
-      const canonicalMinimumTrade = getPurchaseMinimumTrade(canonicalListing.minimumTrade, isCardlessAtmPaymentMethod(primaryPaymentMethod));
-      const canonicalMaximumTrade = toNumber(canonicalListing.maximumTrade) || canonicalAvailableAmount;
-      if (
-        requestedAmount > canonicalAvailableAmount
-        || requestedAmount < canonicalMinimumTrade
-        || requestedAmount > canonicalMaximumTrade
-      ) {
+      if (listingAmountIssue(canonicalListing, requestedUsdtAmount, listingUnreservedAmount(snapshot, canonicalListing, request.id))) {
         throw new TradeBlockedError(
           "LISTING_AMOUNT_CHANGED",
           "The available amount or trade limits changed. Reopen the listing and choose an amount within the latest limits.",
@@ -11936,52 +11952,7 @@ export async function createPurchaseRequest(input: {
         );
       }
 
-      const duplicateRequest = snapshot.purchaseRequests.find(
-        (candidate) => candidate.id !== request.id
-          && candidate.buyerId === input.buyerId
-          && candidate.listingId === input.listingId
-          && isActionableTradeStatus(candidate.status)
-          && (!candidate.buyerConfirmationArchivedAt || isCashTradePaymentMethod(candidate.paymentMethod)),
-      );
-      if (duplicateRequest) {
-        throw new TradeBlockedError(
-          "PURCHASE_REQUEST_ALREADY_SUBMITTED",
-          "You already submitted a request for this listing. Continue in the existing Trade Room.",
-          duplicateRequest.id,
-          { guard: "single-buyer-request-per-listing-at-commit" },
-        );
-      }
-
-      const awaitingConfirmation = snapshot.purchaseRequests.find(
-        (candidate) => candidate.id !== request.id
-          && candidate.buyerId === input.buyerId
-          && candidate.status === "usdt_sent"
-          && !isCashTradePaymentMethod(candidate.paymentMethod)
-          && candidate.buyerConfirmationArchivedAt,
-      );
-      if (awaitingConfirmation) {
-        throw new TradeBlockedError(
-          "AWAITING_BUYER_CONFIRMATION",
-          "Your previous trade is waiting for the seller to complete it. Open the Trade Room to contact the seller before starting another purchase.",
-          awaitingConfirmation.id,
-          { guard: "single-active-buyer-trade-at-commit" },
-        );
-      }
-
-      const concurrentActiveTrade = snapshot.purchaseRequests.find(
-        (candidate) => candidate.id !== request.id
-          && candidate.buyerId === input.buyerId
-          && (isActiveTradeStatus(candidate.status) || (candidate.status === "pending" && Boolean(candidate.usdtDemandId)))
-          && (!candidate.buyerConfirmationArchivedAt || isCashTradePaymentMethod(candidate.paymentMethod)),
-      );
-      if (concurrentActiveTrade) {
-        throw new TradeBlockedError(
-          "ACTIVE_TRADE_EXISTS",
-          "You already have an active trade in progress. Complete or cancel it before starting another purchase.",
-          concurrentActiveTrade.id,
-          { guard: "single-active-buyer-trade-at-commit" },
-        );
-      }
+      assertBuyerRequestCapacity(snapshot, input.buyerId, canonicalListing.sellerId, request.id);
 
       const concurrentPendingFeedback = getBuyerPendingFeedbackTrade(snapshot, input.buyerId);
       if (concurrentPendingFeedback) {
@@ -12687,7 +12658,15 @@ export async function getTradeRoomData(input: {
     request: sanitizePurchaseRequestForActor(enrichRequestWithEvidence(db, { ...request,
       completionReceipt: request.completionReceipt ?? buildTradeReceipt(request, db.commissionRecords.find(record => record.purchaseRequestId === request.id)),
     }, input.actorUserId), input.actorUserId, viewerRole),
-    listing: sanitizeTradeRoomListing(listing ? enrichListingsWithSellerData(db, [listing], undefined, input.actorUserId)[0] : null, canViewPrivateContent),
+    listing: sanitizeTradeRoomListing(listing ? {
+      ...enrichListingsWithSellerData(db, [{
+        ...listing, availableAmount: listingUnreservedAmount(db, listing, request.id),
+      }], undefined, input.actorUserId)[0],
+      minimumTrade: effectiveListingMinimum(listing.minimumTrade) ?? listing.minimumTrade,
+      // A focused room snapshot contains one request and an aggregate for the seller.
+      sellerActiveTradeCount: useTargetedRead && listing.sellerActiveTradeCount !== undefined
+        ? listing.sellerActiveTradeCount : getSellerOpenTradeCount(db, listing.sellerId),
+    } : null, canViewPrivateContent),
     counterpart: {
       buyerName: accountNameForViewer(buyer ?? { id: request.buyerId, fullName: request.buyerName }, viewer),
       sellerName: accountNameForViewer(seller ?? { id: request.sellerId, role: "approved_seller", fullName: listing?.sellerDisplayName }, viewer),
@@ -12978,6 +12957,7 @@ async function closePurchaseRequestManuallyAttempt(
     actionReminderState: undefined,
     timeline: [...(request.timeline ?? [])],
   };
+  if (next.termsProposal?.status === "pending") next.termsProposal = { ...next.termsProposal, status: "withdrawn", resolvedAt: now };
   appendTradeTimelineEntry(next, {
     type: "trade_closed_manually",
     actorUserId: input.actorUserId,
@@ -14953,9 +14933,9 @@ async function updatePurchaseRequestStatusAttempt(
   const enteredCardlessCashAmount = preparedCardlessDetails.ilsAmount ?? input.cardlessIlsAmount;
   const confirmedCardlessCashAmount = enteredCardlessCashAmount === undefined
     ? null : validateCardlessIlsAmount(enteredCardlessCashAmount, request.fiatAmount);
-  const requiresCardlessCashConfirmation = request.termsProposal?.status === "accepted"
-    && [FIXED_USDT_COUNTER_CALCULATION_POLICY, CARDLESS_SELECTED_CASH_COUNTER_CALCULATION_POLICY]
-      .some(policy => request.termsProposal?.calculationPolicy === policy);
+  // A corrected cash total invalidates the old withdrawal code. Check replacement codes
+  // even when a later proposal was declined or withdrawn.
+  const requiresCardlessCashConfirmation = Boolean(request.termsProposal) && request.status !== "payment_sent";
   const cardlessCredentialPayload = preparedCardlessPayload ?? (cardlessDetails.ok
     ? JSON.stringify({ ...cardlessDetails.details, ...(confirmedCardlessCashAmount ? { ilsAmount: confirmedCardlessCashAmount } : {}) })
     : cardlessWithdrawalCode);
@@ -15384,19 +15364,11 @@ async function updatePurchaseRequestStatusAttempt(
         });
       }
     }
-    const otherActiveBuyerTrade = db.purchaseRequests.find((candidate) => (
-      candidate.id !== request.id
-      && candidate.buyerId === request.buyerId
-      && (isActiveTradeStatus(candidate.status) || (candidate.status === "pending" && Boolean(candidate.usdtDemandId)))
-      && (!candidate.buyerConfirmationArchivedAt || isCashTradePaymentMethod(candidate.paymentMethod))
-    ));
-    if (otherActiveBuyerTrade) {
-      throw new TradeBlockedError(
-        "buyer-active-trade-exists",
-        "This buyer already has another active trade. Try again after it is completed or cancelled.",
-        request.id,
-        { guard: "single-active-buyer-trade-at-accept", conflictingRequestId: otherActiveBuyerTrade.id },
-      );
+    const buyerConflict = getBuyerRequestConflict(db.purchaseRequests, request.buyerId, request.sellerId, request.id);
+    if (buyerConflict) {
+      throw new TradeBlockedError("buyer-active-trade-exists",
+        buyerConflict.reason === "same_seller" ? "This buyer already has an open request with you." : "This buyer has reached the open request limit.",
+        request.id, { guard: "buyer-request-capacity-at-accept" });
     }
     const buyerPendingFeedback = getBuyerPendingFeedbackTrade(db, request.buyerId);
     if (buyerPendingFeedback) {
@@ -15417,10 +15389,10 @@ async function updatePurchaseRequestStatusAttempt(
       );
     }
     if (next.commissionCalculationVersion === COMMISSION_CALCULATION_VERSION) assertPayableTradeCommission(next.usdtAmount);
-    if (toNumber(next.usdtAmount) > toNumber(listing.availableAmount) || toNumber(next.usdtAmount) < getPurchaseMinimumTrade(listing.minimumTrade, isAtmTrade) || toNumber(next.usdtAmount) > toNumber(listing.maximumTrade || listing.availableAmount)) {
+    if (listingAmountIssue(listing, next.usdtAmount)) {
       throw new TradeBlockedError(
         "listing-amount-unavailable",
-        "The listing no longer has enough USDT for this request.",
+        "This request no longer fits the seller’s trade limits or available balance.",
         request.id,
         {
           guard: "listing-amount-at-accept",
@@ -15900,7 +15872,7 @@ async function updatePurchaseRequestStatusAttempt(
     });
 
     const remainingAmount = listing ? subtractTradeAmounts(listing.availableAmount, next.usdtAmount) : "0";
-    if (listing && remainingAmount === null) {
+    if (listing && (remainingAmount === null || isTradeAmountLessThan(listingUnreservedAmount(db, listing, request.id), next.usdtAmount) !== false)) {
       throw new TradeBlockedError("listing-inventory-invalid", "The listing inventory changed and cannot be settled safely.", request.id, {
         guard: "fixed-point-listing-inventory",
       });
@@ -15916,7 +15888,7 @@ async function updatePurchaseRequestStatusAttempt(
           const expiresMs = listing.expiresAt ? new Date(listing.expiresAt).getTime() : 0;
           const shouldExpire = Boolean(expiresMs && !Number.isNaN(expiresMs) && expiresMs <= Date.now());
           const executableMinimum = minimumRequestableListingAmount(listing);
-          const remainderBelowMinimum = isTradeAmountLessThan(remainingAmount ?? "0", String(executableMinimum)) === true;
+          const remainderBelowMinimum = isTradeAmountLessThan(remainingAmount ?? "0", String(executableMinimum)) !== false;
           listing.status = shouldExpire ? "expired" : remainderBelowMinimum ? "paused" : "active";
           listing.expiredAt = shouldExpire ? now : undefined;
           await appendListingStateAudit(db, {
@@ -15928,7 +15900,7 @@ async function updatePurchaseRequestStatusAttempt(
             details: shouldExpire
               ? `Listing ${listing.id} expired after trade completion with ${listing.availableAmount} USDT remaining.`
               : remainderBelowMinimum
-                ? `Listing ${listing.id} paused because its ${listing.availableAmount} USDT remainder is below the ${executableMinimum} USDT minimum executable trade.`
+                ? `Listing ${listing.id} paused because its ${listing.availableAmount} USDT remainder cannot meet the trade limits and payment requirements.`
               : `Listing ${listing.id} reopened with ${listing.availableAmount} USDT remaining.`,
           });
         }
@@ -16262,6 +16234,10 @@ async function updatePurchaseRequestStatusAttempt(
           throw new ConcurrentTradeMutationError();
         }
 
+        if (input.nextStatus === "completed" && canonicalListing
+          && isTradeAmountLessThan(listingUnreservedAmount(canonicalSnapshot, canonicalListing, request.id), next.usdtAmount) !== false) {
+          throw new ConcurrentTradeMutationError();
+        }
         if (input.nextStatus === "accepted") {
           assertTradeParticipantsWhatsAppProof(canonicalSnapshot, canonicalRequest.buyerId, canonicalRequest.sellerId, input.actorUserId);
           assertWiseTradeSnapshotCurrent(canonicalSnapshot, canonicalListing, canonicalRequest);
@@ -16286,15 +16262,12 @@ async function updatePurchaseRequestStatusAttempt(
           }
           const canonicalSeller = canonicalSnapshot.users.find((candidate) => candidate.id === request.sellerId);
           const canonicalBuyer = canonicalSnapshot.users.find((candidate) => candidate.id === request.buyerId);
-          const canonicalOtherActiveBuyerTrade = canonicalSnapshot.purchaseRequests.find((candidate) => (
-            candidate.id !== request.id
-            && candidate.buyerId === request.buyerId
-            && (isActiveTradeStatus(candidate.status) || (candidate.status === "pending" && Boolean(candidate.usdtDemandId)))
-            && (!candidate.buyerConfirmationArchivedAt || isCashTradePaymentMethod(candidate.paymentMethod))
-          ));
+          const canonicalOtherActiveBuyerTrade = getBuyerRequestConflict(
+            canonicalSnapshot.purchaseRequests, request.buyerId, request.sellerId, request.id,
+          );
           if (
             !canonicalListing
-            || toNumber(next.usdtAmount) > toNumber(canonicalListing.availableAmount)
+            || listingAmountIssue(canonicalListing, next.usdtAmount)
             || !canonicalSeller
             || canonicalSeller.disabled === true
             || !canPublishListings(canonicalSeller)

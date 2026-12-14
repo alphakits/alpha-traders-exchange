@@ -15,6 +15,7 @@ import { RoleBadge } from "@/components/ui/role-badge";
 import { SellerRankIdentity, SellerRankCollection } from "@/components/profile/seller-rank-identity";
 import { rankVisualKey } from "@/lib/rank-identity";
 import { RankBadge, RankEmblem, RankRadiance } from "@/components/ui/rank-badge";
+import { ListingTradeLimits } from "@/components/sections/usdt-exchange/listing-trade-limits";
 import { UsdtIcon } from "@/components/ui/usdt-icon";
 import { MarketplaceEnforcementOwnerPanel } from "@/components/sections/seller/marketplace-enforcement-owner-panel";
 import { resolveSellerListingPaymentMethods } from "@/lib/alpha-exchange-seller-profile";
@@ -207,6 +208,9 @@ type PremiumSellerProfilePageProps = {
       sellerDisplayName: string;
       price: string;
       availableAmount: string;
+      minimumTrade?: string;
+      maximumTrade?: string;
+      currency?: string;
       network: string;
       paymentMethod: string;
       paymentMethods?: string[];
@@ -617,7 +621,7 @@ export function PremiumSellerProfilePage({ locale, viewerOwnsProfile = false, vi
                 <div key={listing.id} data-preserve-number-format className="surface-panel-subtle p-4 transition duration-300 hover:-translate-y-0.5 hover:border-[#C9A227]/25">
                   <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : ""}`}>
                     <div>
-                      <p className="text-lg font-semibold text-white"><bdi dir="ltr">{currencyText(`${listing.price} ILS / USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</bdi></p>
+                      <p className="text-lg font-semibold text-white"><bdi dir="ltr">{currencyText(`${listing.price} ${listing.currency ?? "ILS"} / USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</bdi></p>
                       <p className="inline-flex items-center gap-1.5 text-sm text-[#9CA3AF]"><UsdtIcon />{isAr ? "المتاح" : "Available"}: <bdi dir="ltr">{currencyText(`${formatListingCardUsdt(listing.availableAmount)} USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</bdi></p>
                     </div>
                     <span className="rounded-full border border-[#C9A227]/20 bg-[#C9A227]/10 px-3 py-1 text-xs text-[#FDE68A]"><bdi dir="ltr">{currencyText(listing.network)}</bdi></span>
@@ -631,6 +635,7 @@ export function PremiumSellerProfilePage({ locale, viewerOwnsProfile = false, vi
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1"><Network className="h-4 w-4 text-[#C9A227]" /><bdi dir="ltr">{currencyText(listing.network)}</bdi></span>
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-[#B91C1C]/20 bg-[#B91C1C]/10 px-2.5 py-1 text-[#FCA5A5]"><ShieldCheck className="h-4 w-4" />{brandText(isAr ? "مسار صفقة مسجّل عبر Alpha Traders" : "Trade flow recorded by Alpha Traders")}</span>
                   </div>
+                  <div className="mt-3"><ListingTradeLimits listing={listing} isAr={isAr} /></div>
                   <SellerListingPurchaseAction
                     locale={locale}
                     listingId={listing.id}

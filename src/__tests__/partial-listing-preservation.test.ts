@@ -295,7 +295,7 @@ describe("partial listing preservation", () => {
     const listing = await createMarketplaceListing({
       sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
       currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
-      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      minimumTrade: "200", maximumTrade: "1000", responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
     for (const buyerId of [BUYER_ONE_ID, BUYER_TWO_ID]) {
@@ -340,7 +340,7 @@ describe("partial listing preservation", () => {
     const listing = await createMarketplaceListing({
       sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
       currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
-      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      minimumTrade: "200", maximumTrade: "1000", responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
     const createRequest = (buyerId: string) => createPurchaseRequest({
@@ -406,7 +406,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -507,7 +507,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"],
       bankName: "Bank Hapoalim, Bank Leumi, Discount",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -527,7 +527,7 @@ describe("partial listing preservation", () => {
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Face-to-Face (Meet in Person)"],
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -544,7 +544,7 @@ describe("partial listing preservation", () => {
       network: "BEP20",
       paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "75",
+      minimumTrade: "250",
       maximumTrade: "700",
       sellerDescription: "Fast local settlement.",
       responseTime: "10 min",
@@ -561,7 +561,7 @@ describe("partial listing preservation", () => {
       paymentMethod: "Face-to-Face (Meet in Person)",
       paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "75",
+      minimumTrade: "250",
       maximumTrade: "700",
       sellerDescription: "Fast local settlement.",
       responseTime: "10 min",
@@ -577,7 +577,7 @@ describe("partial listing preservation", () => {
       network: "BEP20",
       paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "75",
+      minimumTrade: "250",
       maximumTrade: "700",
       sellerDescription: "Fast local settlement.",
       responseTime: "10 min",
@@ -596,7 +596,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer", "Face-to-Face (Meet in Person)"],
       bankName: "Bank Hapoalim, Bank Leumi",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -631,7 +631,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -675,7 +675,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -714,7 +714,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -746,7 +746,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -826,7 +826,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -837,13 +837,13 @@ describe("partial listing preservation", () => {
       listingId: listing.id,
       buyerId: SELLER_TWO_ID,
       buyerName: "Seller Two",
-      amount: "150",
+      amount: "250",
     });
 
     await expect(createPurchaseRequest({
       buyerId: SELLER_TWO_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Seller Two",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",
@@ -868,10 +868,10 @@ describe("partial listing preservation", () => {
       kind: "seller",
       buyerActivity: {
         buyerLevel: "bronze",
-        lifetimeCompletedVolumeUsdt: 150,
+        lifetimeCompletedVolumeUsdt: 250,
         completedTrades: 1,
         reviewsGiven: 1,
-        amountToNextLevelUsdt: 14_850,
+        amountToNextLevelUsdt: 14_750,
       },
     });
 
@@ -880,7 +880,7 @@ describe("partial listing preservation", () => {
     const nextPurchase = await createPurchaseRequest({
       buyerId: SELLER_TWO_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Seller Two",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",
@@ -897,14 +897,14 @@ describe("partial listing preservation", () => {
     const sellerOneListing = await createMarketplaceListing({
       sellerId: SELLER_ID,
       sellerDisplayName: "Seller One",
-      availableAmount: "500",
+      availableAmount: "600",
       price: "3.20",
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
-      maximumTrade: "500",
+      minimumTrade: "200",
+      maximumTrade: "600",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
@@ -919,7 +919,7 @@ describe("partial listing preservation", () => {
       paymentMethods: ["Bank Transfer"],
       bankAccountId: `seller-bank-${SELLER_TWO_ID}-leumi`,
       bankName: "Bank Leumi",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -930,7 +930,7 @@ describe("partial listing preservation", () => {
       listingId: sellerOneListing.id,
       buyerId: BUYER_ONE_ID,
       buyerName: "Buyer One",
-      amount: "100",
+      amount: "200",
     });
     const sellerNotifications = await getNotificationsForUser({ userId: SELLER_ID });
     expect(sellerNotifications.notifications).toEqual(expect.arrayContaining([
@@ -957,7 +957,7 @@ describe("partial listing preservation", () => {
     const pendingPurchase = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
       listingId: sellerOneListing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer Two",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",
@@ -969,7 +969,7 @@ describe("partial listing preservation", () => {
     await expect(createPurchaseRequest({
       buyerId: SELLER_ID,
       listingId: sellerTwoListing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Seller One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",
@@ -985,11 +985,11 @@ describe("partial listing preservation", () => {
 
     await markCommissionPaid(completedSaleId);
     await expect(updatePurchaseRequestStatus({ requestId: pendingPurchase.request.id, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" })).resolves.toMatchObject({ request: { id: pendingPurchase.request.id, status: "accepted" } });
-    expect((await getMarketplaceListings()).some((listing) => listing.id === sellerOneListing.id)).toBe(true);
+    expect((await getMarketplaceListings()).find((listing) => listing.id === sellerOneListing.id)).toMatchObject({ minimumTrade: "200", maximumTrade: "200" });
     const purchaseAfterPayment = await createPurchaseRequest({
       buyerId: SELLER_ID,
       listingId: sellerTwoListing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Seller One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",
@@ -1002,14 +1002,14 @@ describe("partial listing preservation", () => {
     const listing = await createMarketplaceListing({
       sellerId: SELLER_ID,
       sellerDisplayName: "Seller One",
-      availableAmount: "10000",
+      availableAmount: "20000",
       price: "3.20",
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
-      maximumTrade: "10000",
+      minimumTrade: "200",
+      maximumTrade: "20000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
@@ -1021,7 +1021,7 @@ describe("partial listing preservation", () => {
         listingId: listing.id,
         buyerId: BUYER_ONE_ID,
         buyerName: "Buyer One",
-        amount: "100",
+        amount: "200",
         runDeferredTrustWrite: true,
       });
       requestIds.push(requestId);
@@ -1084,7 +1084,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1162,7 +1162,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1177,7 +1177,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "600",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1187,7 +1187,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: lockedListing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Timeout completion test",
@@ -1229,7 +1229,7 @@ describe("partial listing preservation", () => {
       createPurchaseRequest({
         buyerId: BUYER_ONE_ID,
         listingId: freshListing.id,
-        usdtAmount: "100",
+        usdtAmount: "200",
         buyerName: "Buyer One",
         buyerWhatsapp: "+972500000001",
         buyerNotes: "Should be blocked",
@@ -1252,7 +1252,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "900",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1262,7 +1262,7 @@ describe("partial listing preservation", () => {
     const sellerDeclined = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer Two",
       buyerWhatsapp: "+972500000002",
       buyerNotes: "Seller decline flow",
@@ -1280,7 +1280,7 @@ describe("partial listing preservation", () => {
     const buyerCancelled = await createPurchaseRequest({
       buyerId: BUYER_THREE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer Three",
       buyerWhatsapp: "+972500000003",
       buyerNotes: "Buyer cancel flow",
@@ -1298,7 +1298,7 @@ describe("partial listing preservation", () => {
     const acceptedTrade = await createPurchaseRequest({
       buyerId: BUYER_THREE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer Three",
       buyerWhatsapp: "+972500000003",
       buyerNotes: "Post-acceptance cancellation guard",
@@ -1336,7 +1336,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "900",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1345,7 +1345,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1396,7 +1396,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "900",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1405,7 +1405,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer Two",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_TWO_ID,
@@ -1445,7 +1445,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "900",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1454,7 +1454,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_THREE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer Three",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_THREE_ID,
@@ -1499,7 +1499,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "900",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1508,7 +1508,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1549,7 +1549,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "600",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1563,7 +1563,7 @@ describe("partial listing preservation", () => {
     const request = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "120",
+      usdtAmount: "220",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Notification certification",
@@ -1645,7 +1645,7 @@ describe("partial listing preservation", () => {
     expect(requestNotifications.every((entry) => Boolean(entry.relatedHref) || Boolean(entry.actionHref))).toBe(true);
   });
 
-  it("prevents buyers from opening a second active trade", async () => {
+  it("prevents another request to the same seller on a different listing during an active trade", async () => {
     const primaryListing = await createMarketplaceListing({
       sellerId: SELLER_ID,
       sellerDisplayName: "Seller One",
@@ -1655,7 +1655,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1670,7 +1670,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "800",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1680,7 +1680,7 @@ describe("partial listing preservation", () => {
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: primaryListing.id,
-      usdtAmount: "150",
+      usdtAmount: "250",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "First trade",
@@ -1698,18 +1698,18 @@ describe("partial listing preservation", () => {
       await createPurchaseRequest({
         buyerId: BUYER_ONE_ID,
         listingId: secondaryListing.id,
-        usdtAmount: "100",
+        usdtAmount: "200",
         buyerName: "Buyer One",
         buyerWhatsapp: "+972500000001",
         buyerNotes: "Second active trade should fail",
         buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
         actorUserId: BUYER_ONE_ID,
       });
-      throw new Error("Expected ACTIVE_TRADE_EXISTS error.");
+      throw new Error("Expected PURCHASE_REQUEST_ALREADY_SUBMITTED error.");
     } catch (error) {
       expect(error).toBeInstanceOf(TradeBlockedError);
       const blocked = error as TradeBlockedError;
-      expect(blocked.code).toBe("ACTIVE_TRADE_EXISTS");
+      expect(blocked.code).toBe("PURCHASE_REQUEST_ALREADY_SUBMITTED");
       expect(blocked.purchaseRequestId).toBe(first.request.id);
     }
   });
@@ -1724,7 +1724,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1734,7 +1734,7 @@ describe("partial listing preservation", () => {
     const submit = (listingId: string) => createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Concurrent Buyer",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1769,7 +1769,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1778,7 +1778,7 @@ describe("partial listing preservation", () => {
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1788,7 +1788,7 @@ describe("partial listing preservation", () => {
       createPurchaseRequest({
         buyerId: BUYER_TWO_ID,
         listingId: listing.id,
-        usdtAmount: "100",
+        usdtAmount: "200",
         buyerName: "Buyer Two",
         buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
         actorUserId: BUYER_TWO_ID,
@@ -1810,7 +1810,56 @@ describe("partial listing preservation", () => {
     });
   });
 
-  it("allows only one seller to accept when one buyer has pending requests on different listings", async () => {
+  it("limits simultaneous buyer submissions to three different sellers, including price offers, and reopens slots", async () => {
+    const db = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    const sellers = [SELLER_ID, SELLER_TWO_ID, "seller-3", "seller-4"];
+    for (const id of sellers.slice(1)) db.users.push(createUser(id, id + "@example.test", "approved_seller"));
+    const listings = [];
+    for (const sellerId of [...sellers, SELLER_ID]) {
+      listings.push(await createMarketplaceListing({
+        sellerId, sellerDisplayName: sellerId, availableAmount: "1000", minimumTrade: "200", maximumTrade: "1000",
+        price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
+        responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: sellerId,
+      }));
+    }
+    const submit = (listingId: string, offer = false) => createPurchaseRequest({
+      buyerId: BUYER_ONE_ID, actorUserId: BUYER_ONE_ID, listingId, usdtAmount: "200", buyerName: "Buyer One",
+      buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+      ...(offer ? { priceMode: "buyer_offer" as const, offeredPrice: "3.18" } : {}),
+    });
+    const raced = await Promise.allSettled([submit(listings[0].id, true), submit(listings[4].id, true)]);
+    expect(raced.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(raced.find(result => result.status === "rejected")).toMatchObject({
+      reason: { code: "PURCHASE_REQUEST_ALREADY_SUBMITTED" },
+    });
+    const attempts = await Promise.allSettled(listings.slice(1, 4).map(listing => submit(listing.id)));
+    expect(attempts.filter(result => result.status === "fulfilled")).toHaveLength(2);
+    expect(attempts.find(result => result.status === "rejected")).toMatchObject({ reason: { code: "ACTIVE_TRADE_EXISTS" } });
+    const open = (globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb).purchaseRequests;
+    expect(open).toHaveLength(3);
+    expect(new Set(open.map(request => request.sellerId)).size).toBe(3);
+    const first = open.find(request => request.sellerId === SELLER_ID)!;
+    const unused = listings.find(listing => !open.some(request => request.sellerId === listing.sellerId))!;
+    await expect(submit(first.listingId, true)).rejects.toMatchObject({
+      code: "PURCHASE_REQUEST_ALREADY_SUBMITTED", purchaseRequestId: first.id,
+    });
+    const visible = await getMarketplaceListings("active", undefined, BUYER_ONE_ID);
+    expect(visible.filter(item => item.sellerId === SELLER_ID)).toHaveLength(2);
+    expect(visible.filter(item => item.sellerId === SELLER_ID).every(item =>
+      item.viewerBuyerRequestCount === 3 && item.viewerBuyerRequestId === first.id)).toBe(true);
+    expect(JSON.stringify(await getMarketplaceListings())).not.toContain(first.id);
+    expect(JSON.stringify(await getMarketplaceListings("active", undefined, BUYER_TWO_ID))).not.toContain(first.id);
+    await updatePurchaseRequestStatus({ requestId: first.id, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" });
+    await expect(submit(unused.id)).rejects.toMatchObject({ code: "ACTIVE_TRADE_EXISTS" });
+    const pending = open.find(request => request.id !== first.id)!;
+    await updatePurchaseRequestStatus({ requestId: pending.id, actorUserId: BUYER_ONE_ID, actorRole: "buyer", nextStatus: "cancelled" });
+    const replacement = await submit(unused.id);
+    expect(replacement.request.status).toBe("pending");
+    await updatePurchaseRequestStatus({ requestId: replacement.request.id, actorUserId: unused.sellerId, actorRole: "approved_seller", nextStatus: "declined" });
+    await expect(submit(unused.id)).resolves.toMatchObject({ request: { status: "pending" } });
+  });
+
+  it("allows separate sellers to accept one buyer’s pending requests concurrently", async () => {
     const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
     snapshot.users.push(createUser(SELLER_TWO_ID, "seller-two@example.com", "approved_seller"));
     const firstListing = await createMarketplaceListing({
@@ -1822,7 +1871,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1837,7 +1886,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1846,7 +1895,7 @@ describe("partial listing preservation", () => {
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: firstListing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1854,7 +1903,7 @@ describe("partial listing preservation", () => {
     const second = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: secondListing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -1865,10 +1914,9 @@ describe("partial listing preservation", () => {
       updatePurchaseRequestStatus({ requestId: second.request.id, actorUserId: SELLER_TWO_ID, actorRole: "approved_seller", nextStatus: "accepted" }),
     ]);
 
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "fulfilled"]);
     const latest = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
-    expect(latest.purchaseRequests.filter((request) => request.buyerId === BUYER_ONE_ID && request.status === "accepted")).toHaveLength(1);
+    expect(latest.purchaseRequests.filter((request) => request.buyerId === BUYER_ONE_ID && request.status === "accepted")).toHaveLength(2);
   });
 
   it("rejects acceptance when the listing no longer has the requested amount", async () => {
@@ -1881,7 +1929,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1899,8 +1947,8 @@ describe("partial listing preservation", () => {
       listingId: listing.id,
       sellerId: SELLER_ID,
       actorUserId: SELLER_ID,
-      availableAmount: "100",
-      maximumTrade: "100",
+      availableAmount: "200",
+      maximumTrade: "200",
       changeReason: "inventory_change",
       changeExplanation: "Available inventory changed before acceptance.",
     });
@@ -1923,7 +1971,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1938,7 +1986,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "800",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1979,7 +2027,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -1994,7 +2042,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "800",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -2035,7 +2083,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -2044,7 +2092,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Concurrent Buyer",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       actorUserId: BUYER_ONE_ID,
@@ -2086,7 +2134,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -2096,7 +2144,7 @@ describe("partial listing preservation", () => {
     await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Pending trade test",
@@ -2124,7 +2172,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -2133,7 +2181,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Legacy projection privacy test",
@@ -2166,7 +2214,7 @@ describe("partial listing preservation", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -2175,7 +2223,7 @@ describe("partial listing preservation", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer One",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Evidence filename privacy test",

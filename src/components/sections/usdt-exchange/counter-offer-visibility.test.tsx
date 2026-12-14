@@ -36,7 +36,7 @@ function sellerWorkspace(isAr: boolean): SellerWorkspace {
   return {
     isAr, locale: isAr ? "ar" : "en", sellerExpandedTradeId: null, setSellerExpandedTradeId: vi.fn(),
     getTradeQueuePresentation, shortTradeRef, shortListingRef, safeText, toNumber,
-    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(),
+    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(), sellerRequests: [],
     handleOpenTradeRoom: vi.fn(), handlePrefetchTradeRoom: vi.fn(), handleSellerRequestAction: vi.fn(), requestActionKey: null,
     sellerWorkspaceSummary: null, reviewPayableCommissions: vi.fn(), sellerSafetyAcknowledgements: {}, setSellerSafetyAcknowledgements: vi.fn(),
     sellerEvidenceFiles: {}, setSellerEvidenceFiles: vi.fn(), evidenceUploading: {}, uploadTradeEvidenceFile: vi.fn(),

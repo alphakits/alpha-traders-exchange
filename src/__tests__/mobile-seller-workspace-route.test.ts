@@ -80,7 +80,7 @@ function listing(overrides: Record<string, unknown> = {}) {
     paymentMethods: ["Bank Transfer"],
     bankAccountId: "private-bank-account-id",
     bankName: "Private bank",
-    minimumTrade: "100",
+    minimumTrade: "200",
     maximumTrade: "800",
     notes: "private seller note",
     sellerDescription: "private description",
@@ -130,7 +130,7 @@ describe("mobile seller workspace routes", () => {
   function submitListing(action: "create" | "update", price: string, fields: Record<string, unknown> = {}) {
     const body = {
       action: "update", availableAmount: "1000", price, currency: "ILS", network: "TRC20",
-      paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
+      paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "200", maximumTrade: "1000",
       acceptedCommissionPolicy: true, expirationHours: 24, changeReason: "Price updated",
       changeExplanation: "Update the listing price.", ...fields,
     };
@@ -138,6 +138,44 @@ describe("mobile seller workspace routes", () => {
       ? POST(new NextRequest("https://www.alphatraders.co.il/api/mobile/v1/seller/listings", { method: "POST", headers, body: JSON.stringify(body) }))
       : PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", body), { params: Promise.resolve({ listingId: "listing-own" }) });
   }
+
+  it.each(["create", "update"] as const)("enforces the 200 USDT floor on a native %s before mutation", async action => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
+    for (const minimumTrade of ["0", "100", "199.999999", "١٩٩"]) {
+      expect((await submitListing(action, "3.20", { minimumTrade })).status).toBe(400);
+    }
+    expect(mutation).not.toHaveBeenCalled();
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
+    const exact = { availableAmount: "200", minimumTrade: "200", maximumTrade: "200" };
+    expect((await submitListing(action, "3.20", exact)).status).toBe(action === "create" ? 201 : 200);
+    expect(mutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(exact));
+  });
+
+  it("keeps omitted seller limits instead of resetting them on a mobile edit", async () => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing({ minimumTrade: "500", maximumTrade: "700" }));
+    const limits = { minimumTrade: undefined, maximumTrade: undefined };
+    expect((await submitListing("update", "3.20", limits)).status).toBe(200);
+    expect(mocks.updateMarketplaceListingForSeller).toHaveBeenLastCalledWith(expect.objectContaining(limits));
+    mocks.updateMarketplaceListingForSeller.mockClear();
+    expect((await submitListing("update", "3.20", { ...limits, availableAmount: "499.999999" })).status).toBe(400);
+    expect((await submitListing("update", "3.20", { ...limits, maximumTrade: "499.999999" })).status).toBe(400);
+    expect((await submitListing("update", "3.20", { ...limits, minimumTrade: "700.000001" })).status).toBe(400);
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
+
+  it("accepts identical min and max, normalizes localized digits and rejects invalid limits", async () => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    expect((await submitListing("update", "3.20", { minimumTrade: "٥٠٠", maximumTrade: "500.000000" })).status).toBe(200);
+    expect(mocks.updateMarketplaceListingForSeller).toHaveBeenLastCalledWith(expect.objectContaining({
+      minimumTrade: "500", maximumTrade: "500",
+    }));
+    mocks.updateMarketplaceListingForSeller.mockClear();
+    for (const minimumTrade of [null, "", "-500", "500.0000001", "invalid"]) {
+      expect((await submitListing("update", "3.20", { minimumTrade })).status).toBe(400);
+    }
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
 
   it.each(["create", "update"] as const)("preserves three bank names on a native transfer listing %s and rejects a fourth", async action => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());
@@ -225,6 +263,80 @@ describe("mobile seller workspace routes", () => {
     const response = await PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", { action: "resume" }), { params: Promise.resolve({ listingId: "listing-own" }) });
     expect(response.status).toBe(200);
     expect(mocks.getUsdtIlsReferenceRate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps unavailable listings manageable, shows the live floor and preserves historical terms", async () => {
+    mocks.getMyMarketplaceListings.mockResolvedValue([
+      listing({ minimumTrade: "0", availableAmount: "150" }),
+      listing({ id: "empty", status: "paused", minimumTrade: "100", availableAmount: "0" }),
+      listing({ id: "history", status: "completed", minimumTrade: "100", availableAmount: "0" }),
+    ]);
+    const response = await GET(collectionRequest());
+    await expect(response.json()).resolves.toMatchObject({
+      total: 3,
+      listings: [
+        { minimumTrade: "200", maximumTrade: "150", actions: { canPause: true, canResume: false } },
+        { id: "empty", minimumTrade: "200", maximumTrade: "0", actions: { canPause: false, canResume: false } },
+        { id: "history", minimumTrade: "100", actions: { canPause: false, canResume: false } },
+      ],
+    });
+  });
+
+  it.each([
+    { minimumTrade: "0", availableAmount: "199.999999" },
+    { minimumTrade: "500", availableAmount: "499.999999" },
+    { minimumTrade: "500", maximumTrade: "499.999999" },
+    { minimumTrade: "200", maximumTrade: "200", paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"] },
+    { newRequestBlockReason: "inventory_reserved" },
+    { sellerActiveTradeCount: 3 },
+    { expiresAt: "2020-01-01T00:00:00.000Z" },
+  ])("blocks an unavailable resume in both the workspace and API for %o", async (terms) => {
+    const paused = listing({ status: "paused", ...terms });
+    mocks.getMyMarketplaceListings.mockResolvedValue([paused]);
+    mocks.getMarketplaceListingById.mockResolvedValue(paused);
+    const workspace = await GET(collectionRequest());
+    await expect(workspace.json()).resolves.toMatchObject({
+      listings: [{ actions: { canPause: false, canResume: false } }],
+    });
+    const response = await PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", { action: "resume" }), {
+      params: Promise.resolve({ listingId: "listing-own" }),
+    });
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "LISTING_ACTION_NOT_ALLOWED" } });
+    expect(mocks.getUsdtIlsReferenceRate).not.toHaveBeenCalled();
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { minimumTrade: "0", availableAmount: "200", paymentMethods: ["Bank Transfer", "Cardless ATM Withdrawal"] },
+    { minimumTrade: "500", availableAmount: "500", paymentMethods: ["Bank Transfer"] },
+  ])("allows resuming at the exact effective minimum of $availableAmount USDT", async (terms) => {
+    const paused = listing({ status: "paused", ...terms });
+    mocks.getMyMarketplaceListings.mockResolvedValue([paused]);
+    mocks.getMarketplaceListingById.mockResolvedValue(paused);
+    const workspace = await GET(collectionRequest());
+    await expect(workspace.json()).resolves.toMatchObject({
+      listings: [{ minimumTrade: terms.availableAmount, maximumTrade: terms.availableAmount, actions: { canResume: true } }],
+    });
+    const response = await PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", { action: "resume" }), {
+      params: Promise.resolve({ listingId: "listing-own" }),
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.updateMarketplaceListingForSeller).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "Maximum trade must be greater than or equal to minimum trade.",
+    "No amount fits these trade limits and payment methods.",
+    "Expired listings must be renewed before they can go live again.",
+  ])("returns a conflict if the listing changes before resume commits (%s)", async (message) => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing({ status: "paused" }));
+    mocks.updateMarketplaceListingForSeller.mockRejectedValueOnce(new Error(message));
+    const response = await PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", { action: "resume" }), {
+      params: Promise.resolve({ listingId: "listing-own" }),
+    });
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "LISTING_ACTION_NOT_ALLOWED" } });
   });
 
   it("returns editable limits based on remaining inventory after a legacy partial sale", async () => {

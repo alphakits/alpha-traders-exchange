@@ -1,3 +1,4 @@
+import { MINIMUM_LISTING_USDT, canonicalizeTradeAmount } from "@alpha-traders/contracts";
 import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest } from "next/server";
@@ -83,12 +84,11 @@ export async function GET(request: NextRequest) {
     ]);
     const ownedListings = rawListings
       .filter((listing) => listing.sellerId === auth.user.id)
-      .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
-      .map(toMobileSellerListing);
+      .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
     const listings = ownedListings.slice(
       pagination.offset,
       pagination.offset + pagination.limit,
-    );
+    ).map(toMobileSellerListing);
     return mobileJson({
       listings,
       total: ownedListings.length,
@@ -143,7 +143,7 @@ export async function POST(request: NextRequest) {
     if (!body) return mobileError("INVALID_REQUEST", requestId, locale, 400);
     const clientOperationId = body.clientOperationId;
     if (clientOperationId !== undefined && typeof clientOperationId !== "string") return mobileError("INVALID_REQUEST", requestId, locale, 400);
-    const availableAmount = String(body.availableAmount ?? "").trim();
+    const availableAmount = canonicalizeTradeAmount(String(body.availableAmount ?? "").trim()) ?? "";
     const price = normalizeListingPrice(String(body.price ?? "").trim()) ?? "";
     const currency = String(body.currency ?? "ILS").trim().slice(0, 10).toUpperCase() || "ILS";
     const network = body.network;
@@ -151,8 +151,8 @@ export async function POST(request: NextRequest) {
     const paymentMethods = resolvedPaymentMethods.slice(0, MAX_LISTING_PAYMENT_METHODS);
     const bankAccountId = typeof body.bankAccountId === "string" ? body.bankAccountId.trim() : undefined;
     const banks = parseIsraeliBankSelection(String(body.bankName ?? ""));
-    const minimumTrade = String(body.minimumTrade ?? "0").trim();
-    const maximumTrade = String(body.maximumTrade ?? availableAmount).trim();
+    const minimumTrade = canonicalizeTradeAmount(String(body.minimumTrade ?? MINIMUM_LISTING_USDT).trim()) ?? "";
+    const maximumTrade = canonicalizeTradeAmount(String(body.maximumTrade ?? availableAmount).trim()) ?? "";
     const sellerDescription = String(body.sellerDescription ?? "").trim().slice(0, 2_000);
     const notes = String(body.notes ?? "").trim().slice(0, 2_000);
     const responseTime = String(body.responseTime ?? "5 min").trim().slice(0, 100) || "5 min";
@@ -165,7 +165,7 @@ export async function POST(request: NextRequest) {
       || !paymentMethods.length
       || resolvedPaymentMethods.length > MAX_LISTING_PAYMENT_METHODS
       || body.acceptedCommissionPolicy !== true
-      || toNumber(minimumTrade) < 0
+      || toNumber(minimumTrade) < MINIMUM_LISTING_USDT
       || toNumber(maximumTrade) <= 0
       || toNumber(maximumTrade) < toNumber(minimumTrade)
       || toNumber(maximumTrade) > toNumber(availableAmount)

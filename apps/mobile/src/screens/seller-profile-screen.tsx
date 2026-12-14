@@ -18,6 +18,7 @@ import { getMobileSellerProfile } from "../api/mobile-api";
 import { useAuth } from "../auth/auth-context";
 import { SellerRankIdentity, SELLER_PROFILE_TONES } from "../components/seller-rank-identity";
 import { GoldButton } from "../components/gold-button";
+import { BuyerRequestNotice } from "../components/buyer-request-notice";
 import { useLocale } from "../i18n/locale-context";
 import { safeRemoteImageUrl } from "../media/safe-media-url";
 import { formatCount } from "../finance/financial-display";
@@ -221,10 +222,14 @@ export function SellerProfileScreen({ listingId }: { listingId: string }) {
         </View>
 
         <View style={styles.actions}>
-          <GoldButton disabled={!seller.canBuyNow} onPress={() => startTrade("buy")}>
-            {seller.isCurrentUser ? t("yourListing") : t("buyNow")}
-          </GoldButton>
-          <GoldButton disabled={!seller.canMakeOffer} onPress={() => startTrade("offer")} variant="outline">{t("makeOffer")}</GoldButton>
+          {seller.buyerRequestConflict ? <BuyerRequestNotice conflict={seller.buyerRequestConflict} /> : (
+            <>
+              <GoldButton disabled={!seller.canBuyNow} onPress={() => startTrade("buy")}>
+                {seller.isCurrentUser ? t("yourListing") : t("buyNow")}
+              </GoldButton>
+              <GoldButton disabled={!seller.canMakeOffer} onPress={() => startTrade("offer")} variant="outline">{t("makeOffer")}</GoldButton>
+            </>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>

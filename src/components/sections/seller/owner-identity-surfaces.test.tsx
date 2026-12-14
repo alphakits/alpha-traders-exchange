@@ -33,8 +33,8 @@ describe("actual owner identity surfaces", () => {
     ]) {
       const starter = sample.totalReviews === 0;
       const response = isAr ? (starter ? "جديد" : "أكثر من 10 دقائق") : (starter ? "New" : "10+ min");
-      const listing = { id: "metric-listing", sellerId: profile.sellerId, sellerDisplayName: id, status: "active", availableAmount: "100",
-        price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "100",
+      const listing = { id: "metric-listing", sellerId: profile.sellerId, sellerDisplayName: id, status: "active", availableAmount: "500",
+        price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "500",
         sellerReputation: { ...sample, level: "gold" }, sellerProfile: profile.profile } as MarketplaceListing;
       const card = render(<ListingCard listing={listing} isAr={isAr} marketPricePerUsdt={3.2} isOwnerListing={false} isOwnListing={false}
         isBuying={false} onOpen={vi.fn()} onManageListing={vi.fn()} />);
@@ -59,7 +59,7 @@ describe("actual owner identity surfaces", () => {
   });
 
   it.each([true, false])("keeps buyer requests and price offers enabled without revealing legacy commission locks (Arabic=%s)", isAr => {
-    const listing = { id: "listing-commission", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "100", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "100", newRequestBlockReason: "commission_due", sellerProfile: profile.profile } as MarketplaceListing;
+    const listing = { id: "listing-commission", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "500", newRequestBlockReason: "commission_due", sellerProfile: profile.profile } as MarketplaceListing;
     const onOpen = vi.fn();
     render(<ListingCard listing={listing} isAr={isAr} marketPricePerUsdt={3.2} isOwnerListing={false} isOwnListing={false} isBuying={false} onOpen={onOpen} onManageListing={vi.fn()} />);
     const buy = screen.getByRole("button", { name: isAr ? /شراء USDT/ : /Buy USDT/ }) as HTMLButtonElement;
@@ -72,13 +72,13 @@ describe("actual owner identity surfaces", () => {
     expect(onOpen.mock.calls.map(call => call[1])).toEqual(["listing_price", "buyer_offer"]);
   });
   it.each(["trade_limit", "inventory_reserved"] as const)("keeps the %s buyer restriction enforced", newRequestBlockReason => {
-    const listing = { id: "listing-capacity", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "100", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "100", newRequestBlockReason, sellerProfile: profile.profile } as MarketplaceListing;
+    const listing = { id: "listing-capacity", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", minimumTrade: "10", maximumTrade: "500", newRequestBlockReason, sellerProfile: profile.profile } as MarketplaceListing;
     render(<ListingCard listing={listing} isAr={false} marketPricePerUsdt={3.2} isOwnerListing={false} isOwnListing={false} isBuying={false} onOpen={vi.fn()} onManageListing={vi.fn()} />);
     expect((screen.getByRole("button", { name: /Buy USDT/ }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: /Make a price offer/ }) as HTMLButtonElement).disabled).toBe(true);
   });
   it.each([true, false])("listing card respects private-identity capability %s", canViewPrivateIdentity => {
-    const listing = { id: "listing-identity", sellerId: "identity-seller", sellerDisplayName: label, status: "active", availableAmount: "100", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Cash", paymentMethods: ["Cash"], minimumTrade: "10", maximumTrade: "100", sellerReputation: { level: "gold" }, sellerProfile: profile.profile } as MarketplaceListing;
+    const listing = { id: "listing-identity", sellerId: "identity-seller", sellerDisplayName: label, status: "active", availableAmount: "500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Cash", paymentMethods: ["Cash"], minimumTrade: "10", maximumTrade: "500", sellerReputation: { level: "gold" }, sellerProfile: profile.profile } as MarketplaceListing;
     render(<ListingCard listing={listing} isAr={false} marketPricePerUsdt={3.2} isOwnerListing={false} isOwnListing={false} isBuying={false} canViewPrivateIdentity={canViewPrivateIdentity} onOpen={vi.fn()} onManageListing={vi.fn()} />);
     expect(screen.getByText(id)).toBeTruthy();
     expect(Boolean(screen.queryByText("(Private Seller)"))).toBe(canViewPrivateIdentity);
@@ -94,7 +94,7 @@ describe("actual owner identity surfaces", () => {
 describe("phone verification badges across seller surfaces", () => {
   it.each([true, false])("shows the saved verification state on cards and profiles (Arabic=%s)", isAr => {
     const sellerProfile = { ...profile.profile, emailVerified: true, isPhoneVerified: true };
-    const listing = { id: "verified-listing", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "100", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Cash", minimumTrade: "10", maximumTrade: "100", sellerProfile } as MarketplaceListing;
+    const listing = { id: "verified-listing", sellerId: "identity-seller", sellerDisplayName: id, status: "active", availableAmount: "500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Cash", minimumTrade: "10", maximumTrade: "500", sellerProfile } as MarketplaceListing;
     const props = { listing, isAr, marketPricePerUsdt: 3.2, isOwnerListing: false, isOwnListing: false, isBuying: false, onOpen: vi.fn(), onManageListing: vi.fn() };
     const view = render(<ListingCard {...props} />);
     expect(screen.getByText(isAr ? "بريد موثّق" : "Verified Email")).toBeTruthy();
@@ -114,10 +114,23 @@ describe("phone verification badges across seller surfaces", () => {
 });
 
 describe("marketplace listing numbers excluded from global amount formatting", () => {
+  it.each([
+    ["0.99", "0", "500"], ["199.999999", "0", "500"], ["500", "0", "199.999999"],
+    ["499.999999", "500", "1000"], ["900", "500", "499.999999"],
+  ])("hides unfillable inventory %s with limits %s to %s", (availableAmount, minimumTrade, maximumTrade) => {
+    const listing = { id: "unavailable", sellerId: profile.sellerId, sellerDisplayName: id, status: "active",
+      availableAmount, minimumTrade, maximumTrade, price: "3.20", currency: "ILS", network: "TRC20",
+      paymentMethod: "Bank Transfer", sellerProfile: profile.profile } as MarketplaceListing;
+    const view = render(<ListingCard listing={listing} isAr={false} marketPricePerUsdt={3.2}
+      isOwnerListing={false} isOwnListing={false} isBuying={false} onOpen={vi.fn()} onManageListing={vi.fn()} />);
+    expect(view.container.childElementCount).toBe(0);
+  });
+
   const samples = [
-    { currency: "ILS", amount: "17119.933939", shownAmount: "17,119", price: "3.27648", shownPrice: "3.28", minimum: "100.123456", maximum: "15000.933939", shownLimits: "100.123456 – 15,000.933939 USDT", quote: 3.12345, shownQuote: "3.12345" },
-    { currency: "USD", amount: "5000.999999", shownAmount: "5,000", price: "1.01234", shownPrice: "1.01", minimum: "0.000001", maximum: "5000.999999", shownLimits: "0.000001 – 5,000.999999 USDT", quote: 3.32109, shownQuote: null },
-    { currency: "ILS", amount: "0.99", shownAmount: "0", price: "2.50", shownPrice: "2.50", minimum: "0.000001", maximum: "0.99", shownLimits: "0.000001 – 0.99 USDT", quote: 3.1, shownQuote: "3.10000" },
+    { currency: "ILS", amount: "200", shownAmount: "200", price: "3.10", shownPrice: "3.10", minimum: "0", maximum: "700", shownLimits: "200 – 200 USDT", quote: 3.1, shownQuote: "3.10000" },
+    { currency: "ILS", amount: "17119.933939", shownAmount: "17,119", price: "3.27648", shownPrice: "3.28", minimum: "300.123456", maximum: "15000.933939", shownLimits: "300.123456 – 15,000.933939 USDT", quote: 3.12345, shownQuote: "3.12345" },
+    { currency: "USD", amount: "5000.999999", shownAmount: "5,000", price: "1.01234", shownPrice: "1.01", minimum: "0.000001", maximum: "5000.999999", shownLimits: "200 – 5,000.999999 USDT", quote: 3.32109, shownQuote: null },
+    { currency: "ILS", amount: "200.99", shownAmount: "200", price: "2.50", shownPrice: "2.50", minimum: "0.000001", maximum: "200.99", shownLimits: "200 – 200.99 USDT", quote: 3.1, shownQuote: "3.10000" },
   ];
   it.each(samples)("retains the baseline number text and markup for $amount $currency inventory", sample => {
     for (const isAr of [false, true]) for (const desktopLayout of [false, true]) {
@@ -133,7 +146,9 @@ describe("marketplace listing numbers excluded from global amount formatting", (
       expect(card.hasAttribute("data-preserve-number-format")).toBe(true);
       expect(card.querySelector(".seller-asset-usdt-value")?.innerHTML).toBe('<span class="currency-money">' + sample.shownAmount + "</span>");
       expect(card.querySelector(".seller-price-value")?.textContent?.trim()).toBe(sample.shownPrice);
-      expect(card.querySelector(".compact-listing__details")?.textContent).toContain(sample.shownLimits);
+      const limits = card.querySelector(".listing-trade-limits");
+      expect(limits?.textContent).toContain(sample.shownLimits);
+      expect(limits?.closest("details")).toBeNull();
       expect(card.querySelectorAll(".listing-stat-value")[1]?.textContent).toBe("12,345");
       if (sample.shownQuote === null) expect(card.querySelector(".compact-listing__market-price")).toBeNull();
       else expect(card.querySelector(".compact-listing__market-price")?.innerHTML).toBe('<span class="currency-money">' + sample.shownQuote + "</span>");
@@ -150,6 +165,7 @@ describe("marketplace listing numbers excluded from global amount formatting", (
     const card = view.container.querySelector("#seller-active-listings [data-preserve-number-format]");
     expect(card?.textContent).toContain("3.27648 ILS / USDT");
     expect(card?.textContent).toContain("17,119 USDT");
+    expect(card?.querySelector(".listing-trade-limits")?.textContent).toContain("200 – 15,000.933939 USDT");
     expect(card?.textContent).not.toContain("17,119.00 USDT");
   });
 });

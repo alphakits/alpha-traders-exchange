@@ -108,6 +108,21 @@ describe("alpha-exchange listing route validation", () => {
     expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
   });
 
+  it.each(["75", "199.999999"])("rejects an explicit minimum of %s USDT without saving a partial edit", async minimumTrade => {
+    mocks.getMarketplaceListingById.mockResolvedValue({
+      id: "listing-1", currency: "ILS", price: "3.10", availableAmount: "1000",
+      minimumTrade: "500", maximumTrade: "1000",
+    });
+    const request = new NextRequest("http://localhost/api/alpha-exchange/listings/listing-1", {
+      method: "PATCH", body: JSON.stringify({ availableAmount: "1200", minimumTrade }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const response = await PATCH(request, { params: Promise.resolve({ listingId: "listing-1" }) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("200 USDT") });
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
+
   it("validates an omitted full-balance maximum against the replenished amount", async () => {
     mocks.getMarketplaceListingById.mockResolvedValue({
       id: "listing-1", price: "1", currency: "USD", availableAmount: "500", minimumTrade: "200", maximumTrade: "500",
@@ -224,7 +239,7 @@ describe("alpha-exchange listing route validation", () => {
         network: "BEP20",
         paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"],
         bankName: "Bank Hapoalim",
-        minimumTrade: "75",
+        minimumTrade: "275",
         maximumTrade: "700",
         sellerDescription: "Fast local settlement.",
         responseTime: "10 min",
@@ -248,7 +263,7 @@ describe("alpha-exchange listing route validation", () => {
       paymentMethods: ["Face-to-Face (Meet in Person)", "Cardless ATM Withdrawal"],
       bankAccountId: undefined,
       bankName: "Bank Hapoalim",
-      minimumTrade: "75",
+      minimumTrade: "275",
       maximumTrade: "700",
       sellerDescription: "Fast local settlement.",
       responseTime: "10 min",

@@ -1,5 +1,7 @@
 "use client";
 
+import { tradeAmountLimitIssue, tradeListingMaximum } from "@/lib/listing-trade-limits";
+import { isDemandReservedTrade, MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
 import { canonicalizeTradeAmount } from "@alpha-traders/contracts";
 import { ActualDeliveryFields } from "./actual-delivery-fields";
 import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
@@ -586,7 +588,7 @@ function getDeliveryConfirmation(request: PurchaseRequest, isAr: boolean, roomLo
 }
 
 function getStatusBannerContent(request: PurchaseRequest, isSeller: boolean, isAr: boolean, primaryAction: PrimaryAction | null, isOverdue: boolean, roomLocale: TradeRoomLocale = isAr ? "ar" : "en") {
-  if (request.termsProposal?.status === "pending") return {
+  if (!["cancelled", "declined", "completed", "review_open", "locked"].includes(request.status) && request.termsProposal?.status === "pending") return {
     icon: "↔", title: roomText(roomLocale, isAr ? "اقتراح تعديل الصفقة" : "Proposed trade terms", "Proposed trade terms"),
     headline: isSeller ? (roomText(roomLocale, isAr ? "بانتظار رد المشتري" : "Waiting for buyer response", "Waiting for buyer response")) : (roomText(roomLocale, isAr ? "راجع اقتراح البائع" : "Review the seller's proposal", "Review the seller's proposal")),
     detail: roomText(roomLocale, isAr ? "راجع الكمية والسعر والإجمالي أدناه قبل المتابعة." : "Review the exact amount, price and total below before continuing.", "Review the exact amount, price and total below before continuing."),
@@ -1095,6 +1097,20 @@ function applyRequestToRoom(room: TradeRoomData, nextRequest: PurchaseRequest): 
   };
 }
 
+export function tradeRoomSellerCapacityIssue(
+  request: PurchaseRequest | null,
+  sellerActiveTradeCount: number | undefined,
+  locale: TradeRoomLocale,
+) {
+  if (request?.status !== "pending" || sellerActiveTradeCount === undefined) return null;
+  // A matched Buy Request already owns a slot, just as it does at server acceptance.
+  const otherTrades = sellerActiveTradeCount - (isDemandReservedTrade(request) ? 1 : 0);
+  if (otherTrades < MAX_SELLER_ACTIVE_TRADES) return null;
+  if (locale === "he") return "המוכר הגיע למספר העסקאות הפעילות המרבי. המתינו לסיום עסקה לפני האישור.";
+  if (locale === "ar") return "بلغ البائع الحد الأقصى للصفقات النشطة. انتظر انتهاء إحدى الصفقات قبل القبول.";
+  return "The seller has reached the active trade limit. Wait for a trade to finish before accepting.";
+}
+
 export function tradeRoomSnapshotSignature(room: TradeRoomData) {
   const messages = room.messages ?? [];
   const messageSignature = messages
@@ -1116,6 +1132,11 @@ export function tradeRoomSnapshotSignature(room: TradeRoomData) {
     room.request.id,
     room.request.status,
     room.request.updatedAt,
+    room.listing?.minimumTrade ?? "",
+    room.listing?.maximumTrade ?? "",
+    room.listing?.availableAmount ?? "",
+    room.listing?.sellerActiveTradeCount ?? "",
+    room.listing?.price ?? "",
     room.request.completedAt ?? "",
     room.request.buyerEvidence?.id ?? "",
     room.request.sellerEvidence?.id ?? "",
@@ -1500,8 +1521,8 @@ function TradeRoomPageSession({
     setCardlessCode("");
     setCardlessVerificationKind("id_number");
     setCardlessVerificationValue("");
-  }, [actor.id, requestId]);
-  useEffect(() => { setCardlessIlsAmount(""); }, [actor.id, requestId, room?.request.fiatAmount]);
+    setCardlessIlsAmount("");
+  }, [actor.id, requestId, room?.request.fiatAmount]);
   const [stepPulse, setStepPulse] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatErrorMessage, setChatErrorMessage, chatErrorMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
@@ -2154,9 +2175,7 @@ function TradeRoomPageSession({
   const hasPreparedCardlessDetails = isCardlessAtmTrade && request?.status === "accepted"
     && request.cardlessCodeAwaitingBuyerConfirmation === true
     && Boolean(request.messages?.some(message => message.credentialKind === "cardless_code"));
-  const requiresCardlessAmountConfirmation = isCardlessAtmTrade && !hasPreparedCardlessDetails
-    && request?.termsProposal?.status === "accepted"
-    && ["fixed_usdt_v2", "cardless_selected_cash_v2"].includes(request.termsProposal.calculationPolicy ?? "");
+  const requiresCardlessAmountConfirmation = isCardlessAtmTrade && !hasPreparedCardlessDetails && Boolean(request?.termsProposal);
   const tradeSteps = isCardlessAtmTrade ? CARDLESS_ATM_TRADE_STEP_ORDER : isCashTrade ? CASH_TRADE_STEP_ORDER : STEP_ORDER;
   const currentStepIndex = request ? getTradeProgressIndex(request.status) : 0;
   const progressPercent = Math.round((currentStepIndex / Math.max(1, tradeSteps.length - 1)) * 100);
@@ -2257,12 +2276,30 @@ function TradeRoomPageSession({
     setBankDetailsError(null);
   }, [bankDetailsAccountId, bankDetailsRequestId, canRevealBankDetails, setBankDetailsError]);
 
+  // Every mutation can receive a concurrent update (e.g. payment wins a cancel race).
+  // Apply it once and clear the queue before another action can reuse stale state.
+  const finishRoomMutation = useCallback((mutationKey: string) => {
+    if (actionInFlightRef.current !== mutationKey) return;
+    releaseTradeRoomMutation(actionInFlightRef, mutationKey);
+    const queued = deferredSseRoomRef.current;
+    deferredSseRoomRef.current = null;
+    const current = roomRef.current;
+    if (!queued || !current || queued.request.id !== current.request.id) return;
+    const next = mergeTradeRoomSnapshotPreservingOptimisticMessages(current, queued);
+    if (shouldIgnoreRegressiveSnapshot(current, next, buyerCompletionLockRef.current)) return;
+    roomRef.current = next;
+    setRoom(next);
+    writeTradeRoomCache(requestId, actor.id, next);
+  }, [actor.id, requestId]);
+
   const handleRevealBankDetails = useCallback(async () => {
     if (!request || !bankDetailsRequestId || bankDetailsBusy || !isConfirmedTradeCurrent(request, true)) return;
     const confirmed = await confirmAction(request.buyerId !== actor.id ? (roomText(roomLocale, isAr ? "إظهار تفاصيل حسابات الدفع الخاصة لهذه الصفقة؟" : "View the private payment account details for this trade?", "View the private payment account details for this trade?")) : roomText(roomLocale, isAr
       ? "بعد إظهار تفاصيل البنك لن يمكنك إلغاء الصفقة. يمكن للبائع إلغاؤها فقط ما دام الدفع لم يبدأ. هل تريد المتابعة؟"
       : "Revealing bank details locks your cancellation option. Only the seller can cancel while payment has not started. Continue?", "Revealing bank details locks your cancellation option. Only the seller can cancel while payment has not started. Continue?"));
     if (!confirmed || !isConfirmedTradeCurrent(request, true)) return;
+    const mutationKey = `${request.id}:bank-details`;
+    if (!acquireTradeRoomMutation(actionInFlightRef, mutationKey)) return;
     analytics.action("bank_details");
     analytics.track("payment_instructions_opened", "bank_details");
     setBankDetailsBusy(true);
@@ -2273,9 +2310,13 @@ function TradeRoomPageSession({
         const payload = await response.json().catch(() => ({})) as { error?: string; bankDetails?: TradeRoomBankDetails };
         return { response, payload };
       });
-      if (!response.ok || !payload.bankDetails) {
+      const latest = (deferredSseRoomRef.current ?? roomRef.current)?.request;
+      if (!roomRef.current || !response.ok || !payload.bankDetails || payload.bankDetails.requestId !== request.id
+        || !latest || latest.id !== request.id || !canRevealTradeRoomBankDetails(latest, latest.sellerId === actor.id)
+        || (latest.sellerBankAccountId && latest.sellerBankAccountId !== payload.bankDetails.bankAccountId)) {
         throw new Error(isAr ? "تعذر تحميل تفاصيل الحساب البنكي." : (payload.error ?? "Failed to load bank details."));
       }
+      finishRoomMutation(mutationKey);
       setBankDetails(payload.bankDetails);
       const detailsPanel = document.getElementById("trade-bank-payment-details");
       if (detailsPanel) revealTradeRoomDeepLinkTarget(detailsPanel);
@@ -2290,17 +2331,16 @@ function TradeRoomPageSession({
         setRoom(nextRoom);
         writeTradeRoomCache(requestId, actor.id, nextRoom);
       }
-      void fetchRoom(true);
     } catch (error) {
       setBankDetails(null);
       setBankDetailsError(localizedCaughtError(error, roomText(roomLocale, isAr ? "تعذر تحميل تفاصيل الحساب البنكي." : "Failed to load bank details.", "Failed to load bank details."), isAr, roomLocale));
-      // Revealing details may have committed before the response was lost.
-      // Reconcile the cancellation gate without repeating the reveal action.
-      void fetchRoom(true);
     } finally {
+      finishRoomMutation(mutationKey);
       setBankDetailsBusy(false);
+      // A lost response can still mean disclosure committed. Re-read, never replay.
+      void fetchRoom(true);
     }
-  }, [actor.id, bankDetailsBusy, bankDetailsRequestId, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, setBankDetailsError, roomLocale, analytics]);
+  }, [finishRoomMutation, actor.id, bankDetailsBusy, bankDetailsRequestId, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, setBankDetailsError, roomLocale, analytics]);
 
   const selectedStepEvent = useMemo(() => {
     if (!request) return null;
@@ -2327,11 +2367,16 @@ function TradeRoomPageSession({
   const deadlineCritical = Boolean(room?.releaseDeadlineActive && timeRemainingSeconds !== null && timeRemainingSeconds <= 5 * 60);
   const deadlineWarning = Boolean(room?.releaseDeadlineActive && timeRemainingSeconds !== null && timeRemainingSeconds <= 10 * 60 && timeRemainingSeconds > 5 * 60);
 
+  const maximumTrade = tradeListingMaximum(room?.listing);
+  const sellerCapacityIssue = tradeRoomSellerCapacityIssue(request, room?.listing?.sellerActiveTradeCount, roomLocale);
   const primaryActionDisabledReason = useMemo(() => {
     if (!primaryAction || !request) return null;
     if (guidance?.blocksProgress) return guidanceNotice;
     if (isSeller && primaryAction.mode === "status" && primaryAction.nextStatus === "accepted" && (room?.sellerCommissionDueCount ?? 0) > 0) {
       return roomText(roomLocale, isAr ? "سدّد جميع العمولات المستحقة أولاً لقبول هذا الطلب. يبقى الطلب محفوظاً ويمكنك قبوله بعد تأكيد السداد." : "Pay all outstanding commission before accepting this request. Your request stays available after payment is verified.", "Pay all outstanding commission before accepting this request. Your request stays available after payment is verified.");
+    }
+    if (primaryAction.mode === "status" && primaryAction.nextStatus === "accepted") {
+      return sellerCapacityIssue ?? tradeAmountLimitIssue(request.usdtAmount, room?.listing?.minimumTrade, maximumTrade, roomLocale);
     }
     if (primaryAction.mode === "status" && primaryAction.requiresEvidenceSide === "buyer" && !request.buyerEvidence) {
       return roomText(roomLocale, isAr ? "ارفع إيصال الدفع أولًا." : "Upload the payment receipt before submitting payment.", "Upload the payment receipt before submitting payment.");
@@ -2340,7 +2385,7 @@ function TradeRoomPageSession({
       return roomText(roomLocale, isAr ? "يرجى رفع إثبات البائع قبل إصدار USDT." : "Please upload seller evidence before releasing USDT.", "Please upload seller evidence before releasing USDT.");
     }
     return null;
-  }, [guidance?.blocksProgress, guidanceNotice, isAr, isSeller, primaryAction, request, room?.sellerCommissionDueCount, roomLocale]);
+  }, [guidance?.blocksProgress, guidanceNotice, isAr, isSeller, primaryAction, request, room?.sellerCommissionDueCount, room?.listing?.minimumTrade, maximumTrade, sellerCapacityIssue, roomLocale]);
   const primaryActionLoading = useMemo(() => {
     if (!primaryAction) return false;
     if (primaryRevealsBankDetails) return bankDetailsBusy;
@@ -2542,24 +2587,11 @@ function TradeRoomPageSession({
         window.clearTimeout(actionNoticeTimeoutRef.current);
         actionNoticeTimeoutRef.current = null;
       }
-      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
-      const deferredRoom = deferredSseRoomRef.current;
-      deferredSseRoomRef.current = null;
-      if (deferredRoom) {
-        const currentRoom = roomRef.current;
-        const reconciledRoom = currentRoom
-          ? mergeTradeRoomSnapshotPreservingOptimisticMessages(currentRoom, deferredRoom)
-          : deferredRoom;
-        if (!currentRoom || !shouldIgnoreRegressiveSnapshot(currentRoom, reconciledRoom, buyerCompletionLockRef.current)) {
-          roomRef.current = reconciledRoom;
-          setRoom(reconciledRoom);
-          writeTradeRoomCache(requestId, actor.id, reconciledRoom);
-        }
-      }
+      finishRoomMutation(mutationKey);
       setActionBusy(false);
       void fetchRoom(true);
     }
-  }, [actor, actualSoldAmount, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, router, setActionError, setStatusMessage, startBuyerCompletionSuccessFlow, streamConnected, roomLocale, analytics]);
+  }, [finishRoomMutation, actor, actualSoldAmount, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, router, setActionError, setStatusMessage, startBuyerCompletionSuccessFlow, streamConnected, roomLocale, analytics]);
 
   const handleSendMessage = useCallback(async (event?: FormEvent<HTMLFormElement>, location?: TradeChatLocation): Promise<boolean> => {
     event?.preventDefault();
@@ -2876,27 +2908,14 @@ function TradeRoomPageSession({
         setActionError(localizedCaughtError(error, roomText(roomLocale, isAr ? "تعذر رفع الإثبات." : "Failed to upload evidence.", "Failed to upload evidence."), isAr, roomLocale));
       }
     } finally {
-      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
-      const deferredRoom = deferredSseRoomRef.current;
-      deferredSseRoomRef.current = null;
-      if (deferredRoom) {
-        const currentRoom = roomRef.current;
-        const reconciledRoom = currentRoom
-          ? mergeTradeRoomSnapshotPreservingOptimisticMessages(currentRoom, deferredRoom)
-          : deferredRoom;
-        if (!currentRoom || !shouldIgnoreRegressiveSnapshot(currentRoom, reconciledRoom, buyerCompletionLockRef.current)) {
-          roomRef.current = reconciledRoom;
-          setRoom(reconciledRoom);
-          writeTradeRoomCache(requestId, actor.id, reconciledRoom);
-        }
-      }
+      finishRoomMutation(mutationKey);
       setEvidenceBusy(null);
       void fetchRoom(true);
     }
-  }, [actor.id, buyerEvidenceFile, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, roomLocale, sellerEvidenceFile, setActionError, setStatusMessage, analytics]);
+  }, [finishRoomMutation, actor.id, buyerEvidenceFile, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, requestId, room, roomLocale, sellerEvidenceFile, setActionError, setStatusMessage, analytics]);
 
   const handlePrimaryAction = useCallback(async () => {
-    if (!primaryAction || !request || actionInFlightRef.current || !isConfirmedTradeCurrent(request)) return;
+    if (!primaryAction || !request || primaryActionDisabledReason || actionInFlightRef.current || !isConfirmedTradeCurrent(request)) return;
     if (primaryAction.mode === "status" && primaryAction.command === "complete_trade"
       && canonicalizeTradeAmount(actualSoldAmount) !== canonicalizeTradeAmount(request.usdtAmount)) return;
     if (primaryRevealsBankDetails) {
@@ -2938,7 +2957,7 @@ function TradeRoomPageSession({
       if (!await confirmAction(message)) return;
     } else if (primaryAction.confirmationMessage && !await confirmAction(primaryAction.confirmationMessage)) return;
     await handleStatusUpdate(primaryAction);
-  }, [actualSoldAmount, buyerEvidenceFile, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, handleStatusUpdate, handleUploadEvidence, handleRevealBankDetails, primaryRevealsBankDetails, isAr, isCardlessAtmTrade, primaryAction, sellerEvidenceFile, setActionError, isSeller, request, roomLocale, isConfirmedTradeCurrent]);
+  }, [actualSoldAmount, buyerEvidenceFile, cardlessCode, cardlessIlsAmount, cardlessVerificationKind, cardlessVerificationValue, confirmAction, hasPreparedCardlessDetails, requiresCardlessAmountConfirmation, handleStatusUpdate, handleUploadEvidence, handleRevealBankDetails, primaryRevealsBankDetails, isAr, isCardlessAtmTrade, primaryAction, primaryActionDisabledReason, sellerEvidenceFile, setActionError, isSeller, request, roomLocale, isConfirmedTradeCurrent]);
 
   const handleOpenDispute = useCallback(async () => {
     if (!request) return;
@@ -2974,11 +2993,11 @@ function TradeRoomPageSession({
     } catch (error) {
       setActionError(localizedCaughtError(error, roomText(roomLocale, isAr ? "تعذر فتح النزاع." : "Failed to open dispute.", "Failed to open dispute."), isAr, roomLocale));
     } finally {
-      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
+      finishRoomMutation(mutationKey);
       setDisputeBusy(false);
       void fetchRoom(true);
     }
-  }, [disputeReason, fetchRoom, isAr, request, setStatusMessage, setActionError, roomLocale, analytics]);
+  }, [finishRoomMutation, disputeReason, fetchRoom, isAr, request, setStatusMessage, setActionError, roomLocale, analytics]);
 
   const handleCancelTrade = useCallback(async () => {
     if (!request || (!canBuyerCancelTrade(request, actor.id) && !canSellerCancelTrade(request, actor.id)) || cancelBusy || room?.hasOpenDispute) return;
@@ -3011,11 +3030,11 @@ function TradeRoomPageSession({
     } catch {
       setActionError(roomText(roomLocale, isAr ? "تعذر تأكيد الإلغاء. تحقق من حالة الصفقة قبل المحاولة مجددًا." : "Cancellation could not be confirmed. Check the trade status before trying again.", "Cancellation could not be confirmed. Check the trade status before trying again."));
     } finally {
-      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
+      finishRoomMutation(mutationKey);
       setCancelBusy(false);
       void fetchRoom(true);
     }
-  }, [actor.id, cancelBusy, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, room?.hasOpenDispute, router, setStatusMessage, setActionError, roomLocale, analytics]);
+  }, [finishRoomMutation, actor.id, cancelBusy, confirmAction, fetchRoom, isAr, isConfirmedTradeCurrent, request, room?.hasOpenDispute, router, setStatusMessage, setActionError, roomLocale, analytics]);
 
   const handleDeclineTrade = useCallback(async () => {
     if (!request || !canSellerDeclineTrade(request, actor.id) || actionBusy || room?.hasOpenDispute) return;
@@ -3071,11 +3090,11 @@ function TradeRoomPageSession({
     } catch {
       setActionError(roomText(roomLocale, isAr ? "تعذر إغلاق الصفقة يدويًا." : "Failed to close trade manually.", "Failed to close trade manually."));
     } finally {
-      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
+      finishRoomMutation(mutationKey);
       setManualCloseBusy(false);
       void fetchRoom(true);
     }
-  }, [actor.id, canManuallyCloseTrade, fetchRoom, isAr, isConfirmedTradeCurrent, manualCloseBusy, manualCloseExplanation, manualCloseReason, request, requestId, room, setStatusMessage, setActionError, roomLocale, analytics]);
+  }, [finishRoomMutation, actor.id, canManuallyCloseTrade, fetchRoom, isAr, isConfirmedTradeCurrent, manualCloseBusy, manualCloseExplanation, manualCloseReason, request, requestId, room, setStatusMessage, setActionError, roomLocale, analytics]);
 
   const handleSubmitBuyerReview = useCallback(async () => {
     if (actionBusy || Boolean(actionInFlightRef.current)) {
@@ -3467,35 +3486,21 @@ function TradeRoomPageSession({
   ) : null;
 
   const correctedReceipt = hasOwnerCorrectedReceipt(request.completionReceipt);
-  const hasPendingTradeTerms = !correctedReceipt && request.termsProposal?.status === "pending";
+  const tradeMutationBusy = actionBusy || cancelBusy || manualCloseBusy || disputeBusy || bankDetailsBusy || Boolean(evidenceBusy) || adjustingAmount;
+  const hasPendingTradeTerms = !correctedReceipt && !guidance?.terminal && request.termsProposal?.status === "pending";
   const proposedSummaryTerms = hasPendingTradeTerms ? request.termsProposal
     : termsDraftPreview?.requestId === request.id && termsDraftPreview.updatedAt === request.updatedAt
       ? termsDraftPreview.terms : null;
   const summaryTerms = proposedSummaryTerms ?? request;
   const tradeTerms = (
-    <TradeTermsPanel key={request.id} request={request} liveListingPrice={room.listing?.price} actorId={actor.id} isAr={isAr} disabled={actionBusy || cancelBusy || Boolean(evidenceBusy) || room.hasOpenDispute || guidance?.blocksTerms}
-                  maximumCounterUsdt={room.listing ? String(Math.min(Number(room.listing.availableAmount), Number(room.listing.maximumTrade || room.listing.availableAmount))) : undefined}
+    <TradeTermsPanel key={request.id} request={request} liveListingPrice={room.listing?.price} actorId={actor.id} isAr={isAr} disabled={tradeMutationBusy || room.hasOpenDispute || guidance?.blocksTerms}
+                  minimumTrade={room.listing?.minimumTrade} maximumCounterUsdt={maximumTrade} sellerCapacityIssue={sellerCapacityIssue}
                   onPreviewChange={setTermsDraftPreview}
                   onBusyChange={(busy) => {
                     const mutationKey = `${request.id}:trade-terms`;
                     if (busy && !acquireTradeRoomMutation(actionInFlightRef, mutationKey)) return false;
                     if (busy) analytics.action("terms");
-                    if (!busy) {
-                      releaseTradeRoomMutation(actionInFlightRef, mutationKey);
-                      const deferredRoom = deferredSseRoomRef.current;
-                      deferredSseRoomRef.current = null;
-                      if (deferredRoom) {
-                        const currentRoom = roomRef.current;
-                        const reconciledRoom = currentRoom
-                          ? mergeTradeRoomSnapshotPreservingOptimisticMessages(currentRoom, deferredRoom)
-                          : deferredRoom;
-                        if (!currentRoom || !shouldIgnoreRegressiveSnapshot(currentRoom, reconciledRoom, buyerCompletionLockRef.current)) {
-                          roomRef.current = reconciledRoom;
-                          setRoom(reconciledRoom);
-                          writeTradeRoomCache(requestId, actor.id, reconciledRoom);
-                        }
-                      }
-                    }
+                    if (!busy) finishRoomMutation(mutationKey);
                     setAdjustingAmount(busy);
                     return true;
                   }}
@@ -3525,7 +3530,7 @@ function TradeRoomPageSession({
                 {(isSeller || isActorBuyer) && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status) ? (
                   <div data-testid="trade-cancel-action" className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
                     <Button type="button" variant="exchange-secondary" className="min-h-11 w-full"
-                      disabled={(!canBuyerCancelTrade(request, actor.id) && !canSellerCancelTrade(request, actor.id)) || room.hasOpenDispute || cancelBusy || actionBusy || Boolean(evidenceBusy) || adjustingAmount || guidance?.blocksTerms}
+                      disabled={(!canBuyerCancelTrade(request, actor.id) && !canSellerCancelTrade(request, actor.id)) || room.hasOpenDispute || tradeMutationBusy || guidance?.blocksTerms}
                       aria-describedby="trade-cancel-help"
                       onClick={() => void (isSeller && request.status === "pending" ? handleDeclineTrade() : handleCancelTrade())}>
                       {cancelBusy ? (roomText(roomLocale, isAr ? "جاري الإلغاء..." : "Cancelling...", "Cancelling...")) : (roomText(roomLocale, isAr ? "إلغاء الصفقة" : "Cancel Trade", "Cancel Trade"))}
@@ -3921,7 +3926,7 @@ function TradeRoomPageSession({
                     <Button variant="exchange"
                       type="button"
                       className="h-auto min-h-11 w-full whitespace-normal px-4 py-2 text-center text-base font-semibold leading-6 hover:translate-y-0 sm:w-auto sm:min-w-[240px]"
-                      disabled={primaryActionLoading || actionBusy || Boolean(evidenceBusy) || adjustingAmount || Boolean(primaryActionDisabledReason)}
+                      disabled={primaryActionLoading || tradeMutationBusy || Boolean(primaryActionDisabledReason)}
                       aria-describedby={primaryActionDisabledReason ? "trade-primary-disabled" : undefined}
                       aria-busy={primaryActionLoading}
                       onClick={() => void handlePrimaryAction()}
@@ -3971,7 +3976,7 @@ function TradeRoomPageSession({
                     ) : bankDetailsError ? (
                       <div className="mt-2 space-y-2">
                         <ActionFeedback revealKey={bankDetailsErrorFeedbackKey} as="p" role="alert" className="text-sm text-amber-200">{currencyText(bankDetailsError)}</ActionFeedback>
-                        {!primaryRevealsBankDetails ? <Button type="button" variant="exchange-secondary" disabled={!hasCanonicalRoom || !online} onClick={() => void handleRevealBankDetails()}>{roomText(roomLocale, isAr ? "إعادة المحاولة" : "Retry", "Retry")}</Button> : null}
+                        {!primaryRevealsBankDetails ? <Button type="button" variant="exchange-secondary" disabled={tradeMutationBusy || !hasCanonicalRoom || !online} onClick={() => void handleRevealBankDetails()}>{roomText(roomLocale, isAr ? "إعادة المحاولة" : "Retry", "Retry")}</Button> : null}
                       </div>
                     ) : bankDetails ? (
                       <div className="mt-3 space-y-3 text-sm text-[#E5E7EB]">
@@ -3993,7 +3998,7 @@ function TradeRoomPageSession({
                     ) : (
                       <div className="mt-2 space-y-3 text-sm text-[#D1D5DB]">
                         <p>{!isActorBuyer ? (roomText(roomLocale, isAr ? "راجع حساب المرسل وتفاصيل الاستلام الخاصة بهذه الصفقة." : "Review the sending account and receiving instructions for this trade.", "Review the sending account and receiving instructions for this trade.")) : (roomText(roomLocale, isAr ? "بعد إظهار التفاصيل لا يمكنك الإلغاء. يمكن للبائع الإلغاء قبل بدء الدفع فقط." : "After revealing bank details, you cannot cancel. Only the seller can cancel before payment starts.", "After revealing bank details, you cannot cancel. Only the seller can cancel before payment starts."))}</p>
-                        {!primaryRevealsBankDetails ? <Button type="button" variant="exchange-secondary" className="min-h-11 whitespace-normal" disabled={!hasCanonicalRoom || !online} onClick={() => void handleRevealBankDetails()}>
+                        {!primaryRevealsBankDetails ? <Button type="button" variant="exchange-secondary" className="min-h-11 whitespace-normal" disabled={tradeMutationBusy || !hasCanonicalRoom || !online} onClick={() => void handleRevealBankDetails()}>
                           {roomText(roomLocale, isAr ? "إظهار تفاصيل البنك" : "Reveal Bank Details", "Reveal Bank Details")}
                         </Button> : null}
                       </div>
@@ -4078,7 +4083,7 @@ function TradeRoomPageSession({
                         type="button"
                         variant="exchange-secondary"
                         size="sm"
-                        disabled={manualCloseBusy}
+                        disabled={tradeMutationBusy || guidance?.blocksTerms}
                         onClick={() => setShowManualCloseComposer((value) => !value)}
                       >
                         {showManualCloseComposer
@@ -4102,7 +4107,7 @@ function TradeRoomPageSession({
                           placeholder={roomText(roomLocale, isAr ? "تفاصيل إضافية (اختياري)" : "Additional details (optional)", "Additional details (optional)")}
                           maxLength={1000}
                         />
-                        <Button variant="exchange" type="button" size="sm" disabled={manualCloseBusy} onClick={() => void handleManualCloseTrade()}>
+                        <Button variant="exchange" type="button" size="sm" disabled={tradeMutationBusy || guidance?.blocksTerms} onClick={() => void handleManualCloseTrade()}>
                           {manualCloseBusy
                             ? (roomText(roomLocale, isAr ? "جارٍ الإغلاق..." : "Closing...", "Closing..."))
                             : (roomText(roomLocale, isAr ? "تأكيد الإغلاق اليدوي" : "Confirm Manual Close", "Confirm Manual Close"))}
@@ -4126,7 +4131,7 @@ function TradeRoomPageSession({
                         <p className="text-xs text-[#D1D5DB]">{roomText(roomLocale, isAr ? "اشرح المشكلة. يمكن للدعم مراجعة رسائل الصفقة وإثباتات الدفع." : "Describe the problem. Support can review this trade’s messages and payment evidence.", "Describe the problem. Support can review this trade’s messages and payment evidence.")}</p>
                         {!isCashTrade ? <a href="#evidence" className="inline-flex min-h-11 items-center text-sm text-[#D4AF37]">{roomText(roomLocale, isAr ? "عرض الإثباتات المرتبطة بهذه الصفقة" : "View evidence linked to this trade", "View evidence linked to this trade")}</a> : <p className="text-xs text-[#9CA3AF]">{roomText(roomLocale, isAr ? "لهذه الطريقة، تابع التفاصيل في محادثة الصفقة؛ الصورة ليست شرطًا لتقديم الطلب." : "For this payment method, include the details in trade chat; a photo is not required to submit a case.", "For this payment method, include the details in trade chat; a photo is not required to submit a case.")}</p>}
                         <Textarea value={disputeReason} onChange={(event) => setDisputeReason(event.target.value)} aria-label={roomText(roomLocale, isAr ? "سبب النزاع" : "Dispute reason", "Dispute reason")} placeholder={roomText(roomLocale, isAr ? "اكتب سبب النزاع..." : "Describe the dispute reason...", "Describe the dispute reason...")} maxLength={500} />
-                        <Button variant="exchange" type="button" size="sm" disabled={disputeBusy || !disputeReason.trim()} onClick={() => void handleOpenDispute()}>
+                        <Button variant="exchange" type="button" size="sm" disabled={tradeMutationBusy || !disputeReason.trim()} onClick={() => void handleOpenDispute()}>
                           {disputeBusy ? (roomText(roomLocale, isAr ? "جاري الإرسال..." : "Submitting...", "Submitting...")) : (roomText(roomLocale, isAr ? "تأكيد فتح النزاع" : "Submit Dispute", "Submit Dispute"))}
                         </Button>
                       </div>

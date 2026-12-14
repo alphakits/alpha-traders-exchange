@@ -50,6 +50,7 @@ import {
   uploadMobileTradeEvidence,
 } from "../api/mobile-api";
 import { useAuth } from "../auth/auth-context";
+import { refreshMobileBuyerActions } from "../query/private-query-cache";
 import { ActualDeliveryFields } from "../components/actual-delivery-fields";
 import { GoldButton } from "../components/gold-button";
 import { useLocale } from "../i18n/locale-context";
@@ -79,11 +80,9 @@ function chatTextStyle(value: string, isRTL: boolean) {
   return { writingDirection, textAlign: writingDirection === "rtl" ? "right" as const : "left" as const };
 }
 
-function requiresCounterCodeAmount(trade?: MobileTradeDetail) {
-  const policy = trade?.termsProposal?.calculationPolicy;
+function requiresNewCodeAmount(trade?: MobileTradeDetail) {
   return trade?.paymentMethod === "Cardless ATM Withdrawal" && trade.status === "accepted"
-    && trade.actions.canConfirmPreparedCardlessCode !== true && trade.termsProposal?.status === "accepted"
-    && (policy === "fixed_usdt_v2" || policy === "cardless_selected_cash_v2");
+    && trade.actions.canConfirmPreparedCardlessCode !== true && Boolean(trade.termsProposal);
 }
 
 function tradeTermsRevision(trade: MobileTradeDetail) {
@@ -92,7 +91,7 @@ function tradeTermsRevision(trade: MobileTradeDetail) {
   return JSON.stringify([
     trade.id, trade.side, trade.status, trade.paymentMethod, trade.currency, trade.priceMode,
     trade.usdtAmount, trade.fiatAmount, trade.pricePerUsdt, trade.listingPriceAtRequest,
-    trade.liveListingPrice, trade.liveMaximumCounterUsdt, trade.feePolicyVersion,
+    trade.liveListingPrice, trade.liveMinimumCounterUsdt, trade.liveMaximumCounterUsdt, trade.feePolicyVersion,
     trade.commissionCalculationVersion, trade.amountAdjustmentCount, trade.counterPrices,
     trade.termsProposal, trade.actions.canAdjustAmounts, trade.hasOpenDispute,
   ]);
@@ -235,10 +234,16 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     },
     staleTime: 1_000,
   });
+  const buyerStatus = query.data?.trade.side === "buyer" ? query.data.trade.status : undefined;
+  useEffect(() => {
+    if (user?.id && buyerStatus && ["completed", "cancelled", "declined", "locked", "review_open"].includes(buyerStatus)) {
+      refreshMobileBuyerActions(queryClient, user.id);
+    }
+  }, [buyerStatus, queryClient, user?.id]);
   const serverTimeRemaining = query.data?.trade?.status === "usdt_release_pending"
     ? query.data.trade.timeRemainingSeconds
     : null;
-  const requiredCardlessTotal = requiresCounterCodeAmount(query.data?.trade) ? query.data!.trade.fiatAmount : null;
+  const requiredCardlessTotal = requiresNewCodeAmount(query.data?.trade) ? query.data!.trade.fiatAmount : null;
   const cardlessAmountMatches = requiredCardlessTotal === null || Boolean(validateCardlessIlsAmount(cardlessIlsAmount, requiredCardlessTotal));
   const cardlessInputScope = requiredCardlessTotal === null ? tradeScope
     : `${tradeScope}:${query.data?.trade.termsProposal?.id}:${requiredCardlessTotal}`;
@@ -770,7 +775,12 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
   const currentTermsPreview = termsPreview?.revision === termsRevision
     ? { ...termsPreview, updatedAt: trade.updatedAt } : null;
   const actions = trade.actions;
-  const actionsDisabled = busyAction !== null || trade.termsProposal?.status === "pending";
+  // A proposal pauses payment and acceptance. Eligible participants can
+  // still end the unpaid trade, which also withdraws the pending proposal.
+  const exitDisabled = busyAction !== null || trade.hasOpenDispute;
+  const actionsDisabled = exitDisabled || trade.termsProposal?.status === "pending";
+  const outsideLimits = (trade.liveMinimumCounterUsdt !== undefined && Number(trade.usdtAmount) < Number(trade.liveMinimumCounterUsdt))
+    || (trade.liveMaximumCounterUsdt !== undefined && Number(trade.usdtAmount) > Number(trade.liveMaximumCounterUsdt));
   const isFaceToFace = trade.paymentMethod === "Face-to-Face (Meet in Person)";
   const isCardlessAtm = trade.paymentMethod === "Cardless ATM Withdrawal";
   const hasPreparedCardlessDetails = isCardlessAtm && trade.actions.canConfirmPreparedCardlessCode === true;
@@ -898,9 +908,14 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
           ) : null}
           <TradeTermsPanel key={termsRevision} trade={trade} isAr={locale === "ar"} disabled={busyAction !== null || trade.hasOpenDispute} onAction={updateTerms}
             onPreviewChange={preview => setTermsPreview(preview ? { ...preview, revision: termsRevision } : null)} />
+          {actions.canAccept && outsideLimits ? (
+            <Text accessibilityRole="alert" style={[styles.error, isRTL && styles.rtlText]}>
+              {locale === "ar" ? "الكمية خارج حدود العرض الحالية. لا يمكن قبول هذه الصفقة." : "This amount is outside the current listing limits. You cannot accept it."}
+            </Text>
+          ) : null}
           {actions.canAccept ? (
             <GoldButton
-              disabled={actionsDisabled || Boolean(trade.sellerCommissionDue)}
+              disabled={actionsDisabled || outsideLimits || Boolean(trade.sellerCommissionDue)}
               loading={busyAction === "accepted"}
               onPress={() => confirmStatus("accepted", isFaceToFace ? t("acceptSafetyConfirmation") : t("actionConfirmation"), isFaceToFace)}
             >
@@ -910,12 +925,12 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
           {actions.canDecline ? (
             <View style={styles.policyWarningCard}>
               <Text style={[styles.policyWarningText, isRTL && styles.rtlText]}>{t("declineCommissionWarning")}</Text>
-              <GoldButton disabled={actionsDisabled} loading={busyAction === "declined"} onPress={() => confirmStatus("declined", t("declineCommissionWarning"), false, true)} variant="outline">
+              <GoldButton disabled={exitDisabled} loading={busyAction === "declined"} onPress={() => confirmStatus("declined", t("declineCommissionWarning"), false, true)} variant="outline">
                 {t("declineTrade")}
               </GoldButton>
             </View>
           ) : null}
-          <TradeCancellationControl trade={trade} isAr={locale === "ar"} disabled={actionsDisabled} loading={busyAction === "cancelled"}
+          <TradeCancellationControl trade={trade} isAr={locale === "ar"} disabled={exitDisabled} loading={busyAction === "cancelled"}
             onCancel={() => confirmStatus("cancelled", trade.status === "accepted" ? t("cancelBeforePaymentConfirmation") : t("cancelConfirmation"), false, true)} />
           {((actions.canCompleteTrade ?? actions.canCompleteFaceToFace) || (trade.termsProposal?.partialDelivery && trade.termsProposal.status === "pending")) ? (
             <ActualDeliveryFields key={`${trade.id}:${trade.usdtAmount}:${trade.termsProposal?.id}:${trade.termsProposal?.status}`}

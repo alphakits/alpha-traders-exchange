@@ -80,7 +80,7 @@ function mkListing(id: string, sellerId: string, name: string, amount: string, e
     id, sellerId, sellerDisplayName: name, photos: [], originalAmount: amount, availableAmount: amount,
     price: "3.60", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"],
     bankAccountId: `bank-${sellerId}`,
-    bankName: "Bank Hapoalim", minimumTrade: "100", maximumTrade: amount, expiresAt: iso(expiresInMs),
+    bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: amount, expiresAt: iso(expiresInMs),
     sellerDescription: "PV listing.", responseTime: "5 min", status: "active", approvalStatus: "approved",
     createdAt: now, updatedAt: now,
   };
@@ -392,10 +392,8 @@ test.describe("Forms required treatment", () => {
     await expect(amount).toBeEditable();
     await amount.fill("1");
     await expect(amount).toHaveAttribute("aria-invalid", "true");
-    const dialogText = await page.getByRole("dialog").first().innerText();
-    const limitsMatch = dialogText.match(/Trade limits:\s*([\d,]+)\s*[–-]\s*([\d,]+)/i);
-    const validAmount = limitsMatch?.[1]?.replace(/,/g, "") ?? "100";
-    await amount.fill(validAmount);
+    await expect(page.locator("#buyer-amount-help > p:first-child > bdi")).toHaveText("200 - 1,000 USDT");
+    await amount.fill("200");
     await expect(amount).not.toHaveAttribute("aria-invalid", "true");
     await expect(page.getByText("Receiving Wallet Address")).toBeVisible();
   });

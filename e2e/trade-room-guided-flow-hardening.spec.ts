@@ -185,7 +185,7 @@ function makeListing() {
     network: "TRC20",
     paymentMethods: ["Face-to-Face (Meet in Person)"],
     paymentMethod: "Face-to-Face (Meet in Person)",
-    minimumTrade: "50",
+    minimumTrade: "200",
     maximumTrade: "1500",
     expiresAt: iso(24 * 60 * 60 * 1000),
     notes: "",
@@ -1258,14 +1258,23 @@ test("seller workspace accepts an ATM request with native confirmations suppress
   try {
     const setup = await readDb(api);
     const listing = (setup.marketplaceListings as Array<Record<string, unknown>>).find(row => row.id === ids.listing)!;
-    Object.assign(listing, { paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"], price: "3.33", minimumTrade: "400" });
+    Object.assign(listing, { paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"], price: "3.33", minimumTrade: "500" });
     await writeDb(api, setup);
     await login(page.request, buyerEmail, buyerPassword);
-    const requestId = await createTradeRequest(page.request, "327.059733", {
+    const atm = {
       paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Leumi", receivingNetwork: "TRC20",
       cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth",
-      cardlessVerificationValue: "01/01/1990", cardlessIlsAmount: "1100",
+      cardlessVerificationValue: "01/01/1990",
+    };
+    // At 3.33 including the buyer fee, the first eligible cash step is ILS 1,700.
+    const below = await page.request.post("/api/alpha-exchange/purchase-requests", {
+      data: { ...purchaseRequestPayload("475.723248"), ...atm, cardlessIlsAmount: "1600" },
     });
+    expect(below.status()).toBe(400);
+    expect(await below.json()).toMatchObject({
+      code: "PURCHASE_REQUEST_VALIDATION_FAILED", message: expect.stringContaining("500 USDT"),
+    });
+    const requestId = await createTradeRequest(page.request, "505.455951", { ...atm, cardlessIlsAmount: "1700" });
     await login(page.request, sellerEmail, sellerPassword);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.addInitScript(() => { window.confirm = () => false; });
@@ -1289,7 +1298,7 @@ test("seller workspace accepts an ATM request with native confirmations suppress
     await accept.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    const settlementAmount = dialog.getByText("ILS 1,100.00", { exact: true });
+    const settlementAmount = dialog.getByText("ILS 1,700.00", { exact: true });
     await expect(settlementAmount).toBeVisible();
     await expect(settlementAmount).toHaveCSS("-webkit-text-fill-color", "rgb(52, 211, 153)");
     expect(patchRequests).toHaveLength(0);
@@ -1313,7 +1322,7 @@ test("seller workspace accepts an ATM request with native confirmations suppress
     await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "20");
     const saved = await readDb(api);
     expect((saved.purchaseRequests as Array<Record<string, unknown>>).find(row => row.id === requestId)).toMatchObject({
-      status: "accepted", fiatAmount: "1100.00", usdtAmount: "327.059733",
+      status: "accepted", fiatAmount: "1700.00", usdtAmount: "505.455951",
     });
   } finally {
     await api.dispose();
