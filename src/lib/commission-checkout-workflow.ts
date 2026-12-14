@@ -300,6 +300,24 @@ function receiptAttribution(snapshot: AlphaExchangeDb, checkout: CommissionCheck
   return isIssuedReference(checkout, deposit.amountMicros) ? "seller_preissued_payment_reference"
     : recoveryEntries(snapshot, checkout).length ? "owner_confirmed_received_deposit" : CHECKOUT_TOLERANCE_ATTRIBUTION;
 }
+/** Two sellers' tolerance windows can overlap even when both pay their exact
+ * instructions. Exclude only the other seller's separately reserved exact
+ * payment. Keep our rounded option, recoveries and all unassigned amounts in
+ * the ambiguity checks. Signature aliases are still checked against the full scan. */
+function separateExactPayments(snapshot: AlphaExchangeDb, pending: readonly CommissionCheckout[],
+  checkout: CommissionCheckout, deposits: CheckoutDeposit[]) {
+  if (deposits.length < 2 || !checkout.onchainRoute || !approvedPolicy(checkout.checkoutPolicy)
+    || !deposits.some(row => row.amountMicros === checkout.expectedMicros)) return deposits;
+  return deposits.filter(row => {
+    if (receiptAttribution(snapshot, checkout, row) !== CHECKOUT_TOLERANCE_ATTRIBUTION) return true;
+    const owners = pending.filter(other => other.network === checkout.network
+      && other.onchainRoute?.recipient === row.recipient && Date.parse(other.createdAt) <= row.timestamp
+      && isIssuedReference(other, row.amountMicros));
+    const owner = owners[0];
+    return owners.length !== 1 || !owner || owner.sellerId === checkout.sellerId
+      || !approvedPolicy(owner.checkoutPolicy) || owner.expectedMicros !== row.amountMicros;
+  });
+}
 function assertToleranceAttribution(snapshot: AlphaExchangeDb, checkout: CommissionCheckout, deposit: CheckoutDeposit) {
   if (receiptAttribution(snapshot, checkout, deposit) !== CHECKOUT_TOLERANCE_ATTRIBUTION) return;
   // Compare payment instructions that could accept this receipt when it arrived.
@@ -601,12 +619,13 @@ export function createCommissionCheckoutWorkflow(ports: CheckoutPorts) {
           && !alreadyUsed(reserved, depositIdentity(row)));
         // Preserve ambiguous historical deposits for review without letting an
         // older retired invoice starve a later valid payment in the same page.
-        const currentDeposits = deposits.filter(deposit => {
+        const eligibleDeposits = deposits.filter(deposit => {
           if (!retiredOwnerReceiptConflict(initial, checkout, deposit)) return true;
           summary.review++;
           summary.reviewReasons.retired_owner_invoice = (summary.reviewReasons.retired_owner_invoice ?? 0) + 1;
           return false;
         });
+        const currentDeposits = separateExactPayments(initial, checkouts, checkout, eligibleDeposits);
         if (!currentDeposits.length) continue;
         const first = [...currentDeposits].sort((a, b) => a.timestamp - b.timestamp || a.signature.localeCompare(b.signature))[0];
         const key = depositIdentity(first)!;

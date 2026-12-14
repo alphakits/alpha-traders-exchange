@@ -580,3 +580,31 @@ it("does not steal keyboard focus if the seller interacts while the workspace is
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
 });
+
+it("rechecks the authenticated balance after a payment event without submitting another payment", async () => {
+  const onSettled = vi.fn();
+  fetchMock.mockResolvedValue(response(waiting));
+  render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+  await screen.findByTestId("commission-payment-progress");
+  fireEvent(window, new Event("alpha-commission-changed"));
+  await flush();
+  expect(onSettled).not.toHaveBeenCalled();
+  expect(screen.getByTestId("commission-payment-progress")).toBeTruthy();
+  fetchMock.mockResolvedValue(response(automaticallyPaid));
+  fireEvent(window, new Event("alpha-commission-changed"));
+  await screen.findByTestId("commission-payment-success");
+  expect(screen.queryByText(wallet)).toBeNull();
+  await waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+  expect(fetchMock.mock.calls.every(([, options]) => !options?.method || options.method === "GET")).toBe(true);
+});
+
+it("shows an empty balance without inventing a verified payment when no checkout was issued", async () => {
+  const onSettled = vi.fn();
+  fetchMock.mockResolvedValue(response({ ...ready, legacyPaymentInstructionsRetired: true, pendingCount: 0, totalDueUsdt: 0 }));
+  render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+  await screen.findByText("No commission due");
+  expect(screen.queryByTestId("commission-payment-success")).toBeNull();
+  expect(screen.queryByTestId("commission-balance-summary")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(onSettled).not.toHaveBeenCalled();
+});

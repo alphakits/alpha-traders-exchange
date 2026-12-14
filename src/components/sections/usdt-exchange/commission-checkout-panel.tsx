@@ -60,7 +60,7 @@ function valid(value: unknown): value is CheckoutState {
   if (state.carriedShortfallUsdt !== undefined && (!Number.isFinite(state.carriedShortfallUsdt) || state.carriedShortfallUsdt < 0)) return false;
   if (state.legacyPaymentInstructionsRetired !== undefined && typeof state.legacyPaymentInstructionsRetired !== "boolean") return false;
   if (state.legacyPaymentInstructionsRetired && (state.checkout && !state.checkout.onchainRoute
-    || (state.status === "ready" && state.allowedNewNetworks === undefined))) return false;
+    || (state.status === "ready" && state.pendingCount !== 0 && state.allowedNewNetworks === undefined))) return false;
   if (state.allowedNewNetworks !== undefined && (!Array.isArray(state.allowedNewNetworks)
     || new Set(state.allowedNewNetworks).size !== state.allowedNewNetworks.length
     || state.allowedNewNetworks.some(network => !paymentNetworks.includes(network)))) return false;
@@ -213,12 +213,21 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       if (document.hidden || navigator.onLine === false) cancelRead();
       else void refresh();
     };
+    const balanceChanged = () => {
+      // Only a new authenticated GET can change the displayed receipt. Drop
+      // any in-flight read that might still show the previous payment details.
+      if (mutation.current) return;
+      cancelRead();
+      poll();
+    };
     const timer = setInterval(poll, 30_000);
+    window.addEventListener("alpha-commission-changed", balanceChanged);
     window.addEventListener("focus", poll); document.addEventListener("visibilitychange", poll);
     window.addEventListener("online", poll); window.addEventListener("offline", poll);
     window.addEventListener("alpha-auth-signed-out", deny);
     return () => {
       mounted.current = false; clearInterval(timer);
+      window.removeEventListener("alpha-commission-changed", balanceChanged);
       window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll);
       window.removeEventListener("online", poll); window.removeEventListener("offline", poll);
       window.removeEventListener("alpha-auth-signed-out", deny);
@@ -281,6 +290,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
   const formatAmount = (value: number) => `${formatMoneyAmount(value)} USDT`;
   const controls = "w-full rounded-xl border border-white/15 bg-slate-950/80 px-4 py-3 text-white outline-none transition-colors focus:border-sky-300/70 focus:ring-2 focus:ring-sky-300/15 disabled:opacity-50";
   const isPaid = data?.status === "paid" && data.pendingCount === 0;
+  const isEmpty = data?.status === "ready" && data.pendingCount === 0;
   const confirmation = isPaid ? data.lastPayment?.confirmation : undefined;
   const canChooseAnotherNetwork = Boolean(checkout && allowedNetworks.some(id => id !== checkout.network) && data?.canChangeNetwork === true);
   const chainName = (value: PaymentNetwork) => ({ TRC20: "TRON", BEP20: "BNB Smart Chain", ERC20: "Ethereum" })[value];
@@ -298,8 +308,8 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
     <header className="flex items-center gap-3">
       <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-sky-200/15 bg-sky-200/10 text-xl">{isPaid ? "✨" : "💳"}</span>
       <div className="min-w-0">
-        <h1 className="text-xl font-bold sm:text-2xl">{isPaid ? (data.lastPayment ? message("Payment complete", "اكتمل الدفع") : message("No commission due", "لا توجد عمولة مستحقة")) : message("Pay commission", "دفع العمولة")}</h1>
-        <p className="mt-1 text-xs leading-5 text-slate-400">{isPaid ? message("Your commission is up to date.", "عمولاتك مسددة حاليًا.") : message("Choose your network. Pay once. We'll confirm it here.", "اختر الشبكة، ادفع مرة واحدة، والتأكيد يظهر هنا.")}</p>
+        <h1 className="text-xl font-bold sm:text-2xl">{isPaid && data.lastPayment ? message("Payment complete", "اكتمل الدفع") : isPaid || isEmpty ? message("No commission due", "لا توجد عمولة مستحقة") : message("Pay commission", "دفع العمولة")}</h1>
+        <p className="mt-1 text-xs leading-5 text-slate-400">{isPaid || isEmpty ? message("Your commission is up to date.", "عمولاتك مسددة حاليًا.") : message("Choose your network. Pay once. We'll confirm it here.", "اختر الشبكة، ادفع مرة واحدة، والتأكيد يظهر هنا.")}</p>
       </div>
     </header>
     {error ? <p role="alert" className="rounded-xl border border-amber-300/25 bg-amber-300/5 p-3 text-sm leading-6 text-amber-100">{currencyText(error)}</p> : null}
@@ -307,7 +317,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       {message("Unapplied credit from corrected trades", "رصيد دائن غير مستخدم من صفقات مصححة")} · <bdi dir="ltr">{formatCommissionAmount(data.correctionCreditUsdt!)} USDT</bdi>
     </p> : null}
     {!data && !error ? <p role="status" className="rounded-xl bg-white/5 p-4 text-sm">{message("Loading your commissions…", "جارٍ تحميل العمولات…")}</p> : null}
-    {data && !isPaid ? <ol aria-label={message("Payment steps", "خطوات الدفع")} className="grid grid-cols-3 gap-2 text-center text-xs">
+    {data && !isPaid && !isEmpty ? <ol aria-label={message("Payment steps", "خطوات الدفع")} className="grid grid-cols-3 gap-2 text-center text-xs">
       {[message("1 · Network", "١ · الشبكة"), message("2 · Payment", "٢ · الدفع"), message("3 · Confirmed", "٣ · التأكيد")].map((label, index) => <li key={index}
         aria-current={index === (checkout && !changingNetwork ? 1 : 0) ? "step" : undefined}
         className={index === (checkout && !changingNetwork ? 1 : 0) ? "rounded-xl border border-sky-300/25 bg-sky-300/10 px-2 py-2.5 font-semibold text-sky-100" : "rounded-xl border border-white/5 bg-white/[0.025] px-2 py-2.5 text-slate-400"}>{label}</li>)}
@@ -337,7 +347,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       </div>
       <Link href={`/${isAr ? "ar" : "en"}/usdt-exchange#create-listing`} className="mt-5 flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-300 px-4 py-3 text-center font-bold text-slate-950 transition-colors hover:bg-emerald-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-200">{message("Continue selling", "متابعة البيع")}</Link>
     </section> : null}
-    {data && !isPaid ? <section className="space-y-4" data-testid="commission-balance-summary">
+    {data && !isPaid && !isEmpty ? <section className="space-y-4" data-testid="commission-balance-summary">
       {!checkout || data.status === "changed" || changingNetwork ? <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-2xl bg-white/[0.035] px-4 py-4">
         <span className="text-sm text-slate-300">{message("Total due", "الإجمالي المستحق")}</span>
         <strong className="currency-money text-2xl font-bold text-emerald-200" dir="ltr">{formatAmount(data.totalDueUsdt)}</strong>
@@ -429,7 +439,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
         <div className="flex flex-wrap justify-between gap-2"><dt>{currencyText(message("Amount received", "المبلغ المستلم"))}</dt><dd className="currency-money" dir="ltr">{formatAmount(data.lastPayment.receivedUsdt)}</dd></div>
         <div className="flex flex-wrap justify-between gap-2"><dt>{currencyText(message("Remaining amount", "المبلغ المتبقي"))}</dt><dd className="currency-money" dir="ltr">{formatAmount(data.lastPayment.carriedUsdt)}</dd></div>
       </dl> : null}
-      {!isPaid ? <CommissionNetworkFeeNotice isAr={isAr} receiveAmountUsdt={checkout ? checkout.expectedMicros / 1e6 : data?.totalDueUsdt ?? 0} /> : null}
+      {!isPaid && !isEmpty ? <CommissionNetworkFeeNotice isAr={isAr} receiveAmountUsdt={checkout ? checkout.expectedMicros / 1e6 : data?.totalDueUsdt ?? 0} /> : null}
       <p>{currencyText(message(`Up to ${COMMISSION_TOLERANCE_USDT} USDT above or below the combined total is accepted after verification. Any unpaid difference carries forward to the next commission. Ambiguous payments need review. Copy the final amount, including its decimal reference.`, `يُقبل فرق حتى ${COMMISSION_TOLERANCE_USDT} USDT زيادة أو نقصانًا عن الإجمالي بعد التحقق. يُرحّل أي فرق غير مدفوع إلى العمولة التالية. الدفعات غير الواضحة تحتاج للمراجعة. انسخ المبلغ النهائي بكامل كسوره.`))}</p>
       <p>{currencyText(message("Matching payments settle automatically. No screenshot, transaction ID, or owner approval is needed. Do not send a top-up while waiting.", "تُسوّى الدفعات المطابقة تلقائيًا دون صورة أو معرّف معاملة أو موافقة المالك. لا ترسل مبلغًا إضافيًا أثناء الانتظار."))}</p>
       {checkout?.roundedMicros && data?.status === "waiting" && !changingNetwork ? <div className="space-y-2 rounded-xl bg-white/5 p-3">
