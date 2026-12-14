@@ -169,7 +169,7 @@ export function TradeFormScreen({
     : chosenNetwork === "TRC20"
       ? t("tronWalletHint")
       : t("solWalletHint");
-  const minimum = listing ? getPurchaseMinimumTrade(listing.minimumTrade, isCardless) : 0;
+  const minimum = listing ? getPurchaseMinimumTrade(listing.minimumTrade) : 0;
   const maximum = listing ? Math.min(numericValue(listing.maximumTrade || listing.availableAmount), numericValue(listing.availableAmount)) : 0;
   const amountRange = `${formatUsdtNumber(minimum)}–${formatUsdtNumber(maximum)} USDT`;
   const value = numericValue(amount);

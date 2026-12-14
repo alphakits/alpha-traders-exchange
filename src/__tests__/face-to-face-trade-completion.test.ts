@@ -932,7 +932,7 @@ describe("guided cash-trade completion", () => {
     if (paymentMethod === "Bank Transfer") {
       await uploadTradeEvidence({ purchaseRequestId: requestId, actorUserId: BUYER_ID, actorRole: "buyer", side: "buyer", fileName: "payment.png", mimeType: "image/png", sizeBytes: 68, contentBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO9Wl8cAAAAASUVORK5CYII=" });
     } else if (paymentMethod === "Cardless ATM Withdrawal") {
-      await updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "payment_sent", cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", clientOperationId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" });
+      await updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "payment_sent", cardlessIlsAmount: accepted.fiatAmount, cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", clientOperationId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" });
     }
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
     if (paymentMethod === "Bank Transfer") await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_release_pending" });

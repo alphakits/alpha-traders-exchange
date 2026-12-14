@@ -8,7 +8,7 @@ export const MAX_SELLER_ACTIVE_TRADES = 3;
 export function minimumRequestableListingAmount(listing: MarketplaceListing) {
   const methods = resolveListingPaymentMethods(listing.paymentMethods, listing.paymentMethod);
   const atmOnly = methods.length > 0 && methods.every(isCardlessAtmPaymentMethod);
-  const minimum = getPurchaseMinimumTrade(listing.minimumTrade, atmOnly);
+  const minimum = getPurchaseMinimumTrade(listing.minimumTrade);
   if (!atmOnly) return minimum;
   const [first] = getCardlessCashAmountOptions(normalizeListingPrice(listing.price) ?? "", listing.minimumTrade,
     listing.maximumTrade || listing.availableAmount, true, true);

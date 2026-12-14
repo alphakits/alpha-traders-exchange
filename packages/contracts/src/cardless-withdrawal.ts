@@ -18,7 +18,7 @@ export function parseCardlessCashAmount(value: unknown) {
 }
 
 /** The seller's USDT floor applies after conversion, including ATM and mixed listings. */
-export function getPurchaseMinimumTrade(listedMinimum: string | number, _isCardless: boolean) {
+export function getPurchaseMinimumTrade(listedMinimum: string | number) {
   const minimum = canonicalizeNonNegativeTradeAmount(listedMinimum);
   return minimum === null ? Number.POSITIVE_INFINITY : Number(minimum);
 }
