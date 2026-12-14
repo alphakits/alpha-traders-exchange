@@ -12,7 +12,7 @@ import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
 import { buildTradeReceipt } from "@/lib/trade-receipt";
 import { isWisePaymentsEnabled } from "@/lib/wise-payments-capability";
 import { assertDemandActor, assertDemandEnabled, commitDemandMatch, isDemandReservedTrade, parseDemandMatchBinding, validateDemandMatch } from "@/lib/usdt-demand-policy";
-import { isRequestableMarketplaceListing, MAX_SELLER_ACTIVE_TRADES, minimumRequestableListingAmount } from "@/lib/requestable-listing";
+import { isRequestableMarketplaceListing, MAX_SELLER_ACTIVE_TRADES, minimumRequestableListingAmount, sellerTradeCapacity } from "@/lib/requestable-listing";
 import { getMarketSnapshot as getDemandMarket } from "@/lib/market-service";
 import { assessedCommissions } from "./assessed-commissions";
 import { materializeCommissionShortfalls } from "./commission-shortfall-ledger";
@@ -1617,10 +1617,9 @@ function sellerRequestableListingCount(db: AlphaExchangeDb, sellerId: string) {
 }
 
 function assertSellerTradeCapacity(db: AlphaExchangeDb, listing: MarketplaceListing, amount: string, requestId?: string) {
-  const activeCount = db.purchaseRequests.filter(request => request.sellerId === listing.sellerId
-    && request.id !== requestId && isDemandReservedTrade(request)).length;
-  if (activeCount >= MAX_SELLER_ACTIVE_TRADES) throw new TradeBlockedError("SELLER_TRADE_LIMIT", "This seller has 3 active trades. Wait for a trade to finish.", requestId);
-  if (isTradeAmountLessThan(listingUnreservedAmount(db, listing, requestId), amount) !== false) {
+  const capacity = sellerTradeCapacity(db.purchaseRequests, listing.sellerId, listing.id, listing.availableAmount, requestId);
+  if (capacity.atLimit) throw new TradeBlockedError("SELLER_TRADE_LIMIT", "This seller has 3 active trades. Wait for a trade to finish.", requestId);
+  if (isTradeAmountLessThan(capacity.remaining, amount) !== false) {
     throw new TradeBlockedError("listing-amount-unavailable", "This amount is reserved by other active trades. Choose an available amount.", requestId);
   }
 }

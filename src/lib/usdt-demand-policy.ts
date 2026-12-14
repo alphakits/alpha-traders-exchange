@@ -1,3 +1,4 @@
+import { isDemandReservedTrade, MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
 import { subtractTradeAmounts, listingAmountIssue } from "@/lib/trade-amount";
 import { z } from "zod";
 import { isSellerCounterPrice, calculateTradePaymentTotal, canonicalizeTradeAmount, getIlsReferencePriceBounds, parseCardlessCashAmount } from "@alpha-traders/contracts";
@@ -121,10 +122,7 @@ export function assertDemandTerms(terms: DemandTerms, market: MarketSnapshot, no
   if (!total || Number(total) < 0.01) throw new DemandError(terms.currency === "USD" ? "USD_AMOUNT_INVALID" : "AMOUNT_INVALID", `The payment total must be at least ${terms.currency === "USD" ? "USD " : "₪"}0.01.`);
   if (terms.paymentMethod === "Cardless ATM Withdrawal" && !parseCardlessCashAmount(total)) throw new DemandError("ATM_AMOUNT_INVALID", "The total including the buyer fee must match an ATM cash amount in ₪100 steps.");
 }
-export function isDemandReservedTrade(trade: PurchaseRequest) {
-  return ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(trade.status)
-    || (trade.status === "pending" && Boolean(trade.usdtDemandId));
-}
+export { isDemandReservedTrade };
 export function demandListingAvailableAmount(db: AlphaExchangeDb, listing: MarketplaceListing, excludingTrade?: string) {
   return db.purchaseRequests.filter(t => t.id !== excludingTrade && t.sellerId === listing.sellerId
     && t.listingId === listing.id && isDemandReservedTrade(t))
@@ -159,7 +157,7 @@ export function assertDemandListing(db: AlphaExchangeDb, demand: UsdtDemand, lis
     catch { throw new DemandError("LISTING_UNAVAILABLE", "The seller must select a current ownership-reviewed Wise USD account matching their platform identity."); }
   }
   const active = db.purchaseRequests.filter(t => t.id !== excludingTrade && t.sellerId === listing.sellerId && isDemandReservedTrade(t));
-  if (active.length >= 3) throw new DemandError("SELLER_TRADE_LIMIT", "The seller already has three open trades.");
+  if (active.length >= MAX_SELLER_ACTIVE_TRADES) throw new DemandError("SELLER_TRADE_LIMIT", "The seller already has three open trades.");
   const available = demandListingAvailableAmount(db, listing, excludingTrade);
   if (listingAmountIssue(listing, demand.amount, available)) throw new DemandError("AMOUNT_UNAVAILABLE", "The requested amount no longer fits this listing's available amount or limits.");
 }

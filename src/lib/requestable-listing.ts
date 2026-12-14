@@ -1,8 +1,28 @@
 import { canonicalizeTradeAmount, getCardlessCashAmountOptions, getPurchaseMinimumTrade, normalizeListingPrice } from "@alpha-traders/contracts";
 import { isCardlessAtmPaymentMethod, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
-import type { MarketplaceListing } from "@/types/alpha-exchange";
+import { subtractTradeAmounts } from "@/lib/trade-amount";
+import type { MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
 
 export const MAX_SELLER_ACTIVE_TRADES = 3;
+
+export function isDemandReservedTrade(trade: PurchaseRequest) {
+  return ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(trade.status)
+    || (trade.status === "pending" && Boolean(trade.usdtDemandId));
+}
+
+/** A pending Buy Request match already owns its own slot and quantity. */
+export function sellerTradeCapacity(
+  requests: readonly PurchaseRequest[], sellerId: string, listingId: string, availableAmount: string, excludingRequestId?: string,
+) {
+  let activeCount = 0;
+  let remaining = availableAmount;
+  for (const trade of requests) {
+    if (trade.sellerId !== sellerId || trade.id === excludingRequestId || !isDemandReservedTrade(trade)) continue;
+    activeCount++;
+    if (trade.listingId === listingId) remaining = subtractTradeAmounts(remaining, trade.usdtAmount) ?? "0";
+  }
+  return { atLimit: activeCount >= MAX_SELLER_ACTIVE_TRADES, remaining };
+}
 
 /** Mixed listings retain the seller's floor. ATM-only stock must fit an exact cash step. */
 export function minimumRequestableListingAmount(listing: MarketplaceListing) {

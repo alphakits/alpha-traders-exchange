@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { sellerTradeCapacity } from "@/lib/requestable-listing";
 import { tradeAmountLimitIssue, tradeListingMaximum } from "@/lib/listing-trade-limits";
 import { ChevronDown } from "lucide-react";
 import { Link } from "@/i18n/navigation";
@@ -18,7 +19,7 @@ import type { SellerWorkspaceSectionProps } from "./seller-workspace-section";
 type TradeCardWorkspace = Pick<SellerWorkspaceSectionProps,
   | "isAr" | "locale" | "sellerExpandedTradeId" | "setSellerExpandedTradeId"
   | "getTradeQueuePresentation" | "shortTradeRef" | "shortListingRef" | "safeText" | "toNumber"
-  | "paymentMethodLabel" | "paymentMethodEmoji" | "paymentMethodTradeInstruction" | "myListingsById"
+  | "paymentMethodLabel" | "paymentMethodEmoji" | "paymentMethodTradeInstruction" | "myListingsById" | "sellerRequests"
   | "handleOpenTradeRoom" | "handlePrefetchTradeRoom" | "handleSellerRequestAction" | "requestActionKey"
   | "sellerWorkspaceSummary" | "reviewPayableCommissions" | "sellerSafetyAcknowledgements" | "setSellerSafetyAcknowledgements"
   | "sellerEvidenceFiles" | "setSellerEvidenceFiles" | "evidenceUploading" | "uploadTradeEvidenceFile"
@@ -58,9 +59,13 @@ export function SellerTradeRequestCard({ request, workspace }: {
   const pendingProposal = request.termsProposal?.status === "pending" && !isClosed ? request.termsProposal : null;
   const currentListing = myListingsById.get(request.listingId);
   const [termsBusy, setTermsBusy] = useState(false);
-  const maximum = tradeListingMaximum(currentListing);
-  const limitIssue = isPending && !pendingProposal
-    ? tradeAmountLimitIssue(request.usdtAmount, currentListing?.minimumTrade, maximum, locale) : null;
+  const capacity = isPending && currentListing
+    ? sellerTradeCapacity(workspace.sellerRequests, request.sellerId, request.listingId, currentListing.availableAmount, request.id)
+    : null;
+  const maximum = tradeListingMaximum(capacity ? { availableAmount: capacity.remaining, maximumTrade: currentListing?.maximumTrade } : currentListing);
+  const limitIssue = !isPending || pendingProposal ? null : capacity?.atLimit
+    ? (isAr ? "لديك 3 صفقات نشطة. انتظر إتمام إحداها قبل القبول." : "You have 3 active trades. Wait for one to finish before accepting.")
+    : tradeAmountLimitIssue(request.usdtAmount, currentListing?.minimumTrade, maximum, locale);
 
   return (
     <article id={`trade-${request.id}`} className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
