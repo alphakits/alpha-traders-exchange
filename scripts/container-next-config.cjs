@@ -14,6 +14,8 @@ const config = { ...built.config, experimental: { ...built.config.experimental }
 // required-server-files also contains internal defaults that are not valid
 // user configuration. Let the same pinned Next release restore those defaults.
 for (const key of ["configFile", "configFileName", "configOrigin", "amp", "publicRuntimeConfig", "serverRuntimeConfig", "htmlLimitedBots"]) delete config[key];
+// Next serves redirects from routes-manifest.json. The build-only copy is not a user option.
+delete config._originalRedirects;
 // Next serializes htmlLimitedBots to the regular expression source on build.
 // Rehydrate it for the custom server, which otherwise restores only the defaults.
 if (typeof built.config.htmlLimitedBots === "string" && built.config.htmlLimitedBots) {

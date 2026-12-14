@@ -39,6 +39,10 @@ test('Railway retains the built social preview matcher across the config round t
   for (const agent of ['WhatsApp','telegrambot','meta-externalfetcher']) assert.ok(pattern.test(agent));
   assert.equal(pattern.test('Mozilla/5.0'), false);
 });
+test('Railway omits the private build copy of redirects from user config', () => {
+  const built = {distDir:'.next', _originalRedirects:[{source:'/old',destination:'/guide',permanent:true}]};
+  assert.equal(Object.hasOwn(runtimeConfig(built), '_originalRedirects'), false);
+});
 test('runtime config preserves baked application settings and rehydrates Next internal defaults',()=>{
   const result=runtimeConfig({distDir:'.next',images:{formats:['image/avif','image/webp']},env:{PUBLIC_FIXTURE:'value'},experimental:{cpus:1,trustHostHeader:true,isExperimentalCompile:false},htmlLimitedBots:{},configFileName:'next.config.ts',amp:{canonicalBase:''}});
   assert.deepEqual(result,{distDir:'.next',images:{formats:['image/avif','image/webp']},env:{PUBLIC_FIXTURE:'value'},experimental:{cpus:1}});
