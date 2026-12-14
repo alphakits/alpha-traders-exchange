@@ -35,7 +35,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     isAr: false, locale: "en", sellerExpandedTradeId: "trade-1", setSellerExpandedTradeId: vi.fn(),
     getTradeQueuePresentation, shortTradeRef, shortListingRef, safeText, toNumber,
-    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(),
+    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(), sellerRequests: [],
     handleOpenTradeRoom: vi.fn(), handlePrefetchTradeRoom: vi.fn(), handleSellerRequestAction: vi.fn(), requestActionKey: null,
     sellerWorkspaceSummary: null, reviewPayableCommissions: vi.fn(), sellerSafetyAcknowledgements: {}, setSellerSafetyAcknowledgements: vi.fn(),
     sellerEvidenceFiles: {}, setSellerEvidenceFiles: vi.fn(), evidenceUploading: {}, uploadTradeEvidenceFile: vi.fn(),
@@ -214,4 +214,24 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
   }
+});
+
+it("subtracts sibling reservations, keeps the request's own slot and releases cancelled stock", () => {
+  const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "500", usdtDemandId: "match-1" });
+  const listing = { availableAmount: "1,000", minimumTrade: "500", maximumTrade: "900" } as MarketplaceListing;
+  const sibling = trade({ id: "sibling", status: "accepted", completedAt: undefined, usdtAmount: "500.000001" });
+  const other = trade({ id: "other", listingId: "listing-2", status: "payment_sent", completedAt: undefined });
+  const card = (others: PurchaseRequest[]) => <SellerTradeRequestCard request={request} workspace={workspace({
+    myListingsById: new Map([[request.listingId, listing]]), sellerRequests: [request, ...others],
+  })} />;
+  const { rerender } = render(card([sibling, other]));
+  const disabled = () => (screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled;
+  expect(disabled()).toBe(true);
+  expect((screen.getByRole("button", { name: "Decline" }) as HTMLButtonElement).disabled).toBe(false);
+  rerender(card([{ ...sibling, usdtAmount: "500" }, other]));
+  expect(disabled()).toBe(false);
+  rerender(card([{ ...sibling, status: "cancelled" }, other]));
+  expect(disabled()).toBe(false);
+  rerender(card([other, { ...other, id: "second" }, { ...other, id: "third" }]));
+  expect(disabled()).toBe(true);
 });
