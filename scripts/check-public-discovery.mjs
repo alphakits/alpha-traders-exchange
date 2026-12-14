@@ -25,6 +25,7 @@ function load(path, dependencies = {}) {
     module: loadedModule, exports: loadedModule.exports,
     require(name) {
       if (Object.hasOwn(dependencies, name)) return dependencies[name];
+      if (name === "@/lib/israel-guides") return load("src/lib/israel-guides.ts");
       if (name === "server-only") return {};
       if (name === "@/lib/site-url") return { getSiteUrl: () => site };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
@@ -62,6 +63,9 @@ const freeCourseEntry = load("src/components/academy/free-course-entry.tsx", {
 });
 const page = (name) => load(`src/app/[locale]/${name}/page.tsx`, {
   "next/link": { default: "test-link" },
+  "@/lib/brand": { BRAND_OFFICIAL_SOCIALS: ["https://www.instagram.com/mark_jozen/", "https://www.tiktok.com/@mark_jozen"] },
+  "@/components/seo/quote-comparison": { QuoteComparison: "quote-comparison" },
+  "@/components/seo/guide-share": { GuideShare: "guide-share" },
   "lucide-react": { Headphones: "test-icon" },
   "@/components/ui/currency-text": currencyText,
   "@/lib/auth": { getCurrentSessionUser: async () => ({ id: "signed-in-learner" }) },

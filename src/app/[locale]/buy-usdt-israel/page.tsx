@@ -1,3 +1,6 @@
+import NextLink from "next/link";
+import { QuoteComparison } from "@/components/seo/quote-comparison";
+import { GuideShare } from "@/components/seo/guide-share";
 import { currencyText } from "@/components/ui/currency-text";
 import { Link } from "@/i18n/navigation";
 import { getSiteUrl } from "@/lib/site-url";
@@ -13,10 +16,10 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   const isAr = locale === "ar";
   return buildPageMetadata({
     locale: isAr ? "ar" : "en",
-    title: isAr ? "شراء وبيع USDT في إسرائيل بالشيكل | Alpha Exchange" : "Buy & Sell USDT in Israel (USDT/ILS) | Alpha Exchange",
+    title: isAr ? "شراء USDT بالشيكل في إسرائيل" : "Buy USDT in Israel with Shekels",
     description: isAr
-      ? "دليل Alpha Exchange العام لشراء وبيع USDT مقابل الشيكل عبر سوق P2P منظم مع بائعين معتمدين وطرق دفع محلية."
-      : "Buy or sell USDT in Israel with Israeli shekels (ILS) through Alpha Exchange’s structured P2P workflow with approved sellers, local payment methods, Trade Rooms, reviews and support.",
+      ? "قارن تكلفة شراء USDT بالشيكل في إسرائيل بحاسبة مجانية. تعرّف على طرق الدفع ورسوم المشتري ومخاطر التعامل المباشر قبل فتح طلب."
+      : "Compare two USDT quotes in Israeli shekels with a free calculator. Check fees, payment methods and P2P risks before opening a request on Alpha Exchange.",
     path: "/buy-usdt-israel",
   });
 }
@@ -47,14 +50,14 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
     items: [
       { name: isAr ? "الرئيسية" : "Home", path: "" },
       { name: isAr ? "ابدأ" : "Start", path: "/start" },
-      { name: isAr ? "شراء وبيع USDT في إسرائيل" : "Buy & Sell USDT in Israel", path: "/buy-usdt-israel" },
+      { name: isAr ? "شراء USDT في إسرائيل" : "Buy USDT in Israel", path: "/buy-usdt-israel" },
     ],
   });
   const marketSchema = {
     "@context": "https://schema.org",
     "@type": "WebPage",
     "@id": `${siteUrl}/${isAr ? "ar" : "en"}/buy-usdt-israel#webpage`,
-    name: isAr ? "شراء وبيع USDT في إسرائيل بالشيكل" : "Buy & Sell USDT in Israel (USDT/ILS)",
+    name: isAr ? "شراء USDT بالشيكل في إسرائيل" : "Buy USDT in Israel with Shekels",
     description: isAr
       ? "دليل عام لشراء وبيع USDT مقابل الشيكل الإسرائيلي عبر مسار P2P منظم."
       : "A public guide to buying and selling USDT for Israeli shekels through a structured P2P workflow.",
@@ -78,12 +81,21 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
       <PublicDiscoveryBreadcrumbs locale={isAr ? "ar" : "en"} items={breadcrumbSchema.itemListElement} />
       <div className="space-y-4">
         <p className="section-label">{currencyText("Alpha Exchange · USDT / ILS · Israel")}</p>
-        <h1 className="page-title">{currencyText(isAr ? "شراء وبيع USDT في إسرائيل بالشيكل" : "Buy and Sell USDT in Israel with ILS")}</h1>
-        <p className="page-subtitle">{currencyText(isAr ? "Alpha Exchange هو مسار P2P منظم يربط المشترين ببائعين معتمدين لصفقات USDT مقابل ILS." : "Alpha Exchange is a structured P2P marketplace workflow connecting buyers with approved sellers for USDT/ILS trades.")}</p>
+        <h1 className="page-title">{currencyText(isAr ? "شراء USDT بالشيكل في إسرائيل" : "Buy USDT in Israel with Shekels")}</h1>
+        <p className="page-subtitle">{currencyText(isAr ? "هل العرض الأقل سعرًا هو الأرخص فعلًا؟ قارن إجمالي ما تدفعه مقابل الكمية نفسها من USDT، بما في ذلك التكاليف الإضافية." : "Which offer costs less after fees? Compare the total you would pay for the same amount of USDT, then check the seller and payment terms.")}</p>
+        <div className="flex flex-wrap gap-x-6 gap-y-3 text-[#E6C672] underline underline-offset-4">
+          <Link href="/sell-usdt-israel">{isAr ? "هل تريد بيع USDT؟" : "Selling USDT instead?"}</Link>
+          <Link href="/crypto-for-beginners">{isAr ? "أساسيات العملات الرقمية" : "Crypto for beginners"}</Link>
+          <NextLink prefetch={false} lang="he" dir="rtl" href="/he/buy-usdt-israel">מדריך קנייה בעברית</NextLink>
+        </div>
       </div>
+      <QuoteComparison locale={isAr ? "ar" : "en"} side="buy" />
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
-        <h2 className="text-2xl font-semibold">{currencyText(isAr ? "USDT في إسرائيل: ما الذي يغطيه هذا الدليل؟" : "USDT in Israel: what this guide covers")}</h2>
-        <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{currencyText(isAr ? "إذا كنت تبحث عن شراء USDT في إسرائيل بالشيكل أو بيع USDT مقابل ILS، تشرح هذه الصفحة مسار Alpha Exchange العام: كيفية مقارنة العروض، فهم سعر USDT/ILS، مراجعة طرق الدفع المحلية وإشارات الثقة، ثم الانتقال إلى السوق بعد تسجيل الدخول واستيفاء متطلبات الحساب." : "If you are looking to buy USDT in Israel with shekels or sell USDT for ILS, this page explains the Alpha Exchange public path: compare listings, understand the USDT/ILS price, review local payment methods and trust signals, then continue to the marketplace after sign-in and the existing account checks.")}</p>
+        <h2 className="text-2xl font-semibold">{isAr ? "ماذا يشمل المبلغ الذي تدفعه؟" : "What does the payment total include?"}</h2>
+        <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr
+          ? "عمولة المشتري مشمولة في إجمالي الدفع المعروض في صفقات Alpha Exchange الجديدة، فلا تضفها مرتين. تحقّق من أي تكاليف خارجية على وسيلة الدفع. تدفع للبائع مباشرة ويرسل البائع USDT إلى محفظتك. لا تحتفظ المنصة بأصل المبلغ في حساب ضمان."
+          : "The displayed payment total for new Alpha Exchange trades already includes the buyer fee. Avoid adding it twice. Check for separate payment provider charges. You pay the seller directly and the seller sends USDT to your wallet. Alpha Traders does not hold the principal in escrow."}</p>
+        <Link href="/usdt-exchange" className={buttonVariants({className: "mt-4"})}>{isAr ? "دخول السوق بحساب مؤهل" : "Open exchange with an eligible account"}</Link>
       </div>
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-2xl font-semibold">{currencyText(isAr ? "طرق دفع USDT / ILS في إسرائيل" : "USDT / ILS payment methods in Israel")}</h2>
@@ -115,6 +127,8 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
           ).map((item) => <p key={item} className="rounded-xl border border-white/10 bg-black/20 p-3 text-sm leading-6 text-[#D1D5DB]">{currencyText(item)}</p>)}
         </div>
       </div>
+      <GuideShare locale={isAr ? "ar" : "en"} slug="buy-usdt-israel"
+        title={isAr ? "مقارنة تكلفة شراء USDT بالشيكل" : "Compare the cost of buying USDT in shekels"} />
       <div id="faq" className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-xl font-semibold">{currencyText(isAr ? "أسئلة شائعة عن USDT / ILS" : "USDT / ILS frequently asked questions")}</h2>
         <div className="mt-4 space-y-4">{faqs.map((faq) => <div key={faq.question}><h3 className="font-semibold text-white">{currencyText(faq.question)}</h3><p className="mt-1 text-sm leading-7 text-[#D1D5DB]">{currencyText(faq.answer)}</p></div>)}</div>

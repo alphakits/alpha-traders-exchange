@@ -96,7 +96,7 @@ describe("public trust and AI discovery", () => {
     expect(website).toMatchObject({
       name: "Alpha Traders Academy & Exchange",
       url: "https://www.alphatraders.co.il",
-      inLanguage: ["en", "ar"],
+      inLanguage: ["en", "ar", "he"],
     });
     expect(serialized).not.toMatch(/registrationNumber|taxID|vatID|licenseNumber|governmentApproved/i);
   });

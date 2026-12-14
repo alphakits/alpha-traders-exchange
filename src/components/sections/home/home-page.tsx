@@ -1,3 +1,4 @@
+import NextLink from "next/link";
 import { brandText, currencyText } from "@/components/ui/currency-text";
 import Image from "next/image";
 import { ArrowDown, ArrowLeft, ArrowRight, Brain, CheckCircle2, Coins, Play, PlayCircle, ShieldCheck, Target } from "lucide-react";
@@ -120,8 +121,13 @@ export async function HomePage({
         <div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0B0B0B]/80 p-5 md:flex-row md:items-center md:justify-between">
           <div>
             <p className="text-sm font-semibold text-white">{isRtl ? "جديد في Alpha Traders؟" : "New to Alpha Traders?"}</p>
-            <p className="mt-1 text-sm text-[#9CA3AF]">{currencyText(isRtl ? "تعلّم مجانًا أو استكشف تداول USDT / ILS." : "Learn for free or explore USDT / ILS trading.")}</p>
+            <div className="mt-1 flex flex-wrap gap-x-5 text-sm text-[#E5CA77] underline underline-offset-4">
+              <Link className="inline-flex min-h-11 items-center" href="/buy-usdt-israel">{isRtl ? "قارن تكلفة شراء USDT" : "Compare USDT costs"}</Link>
+              <Link className="inline-flex min-h-11 items-center" href="/sell-usdt-israel">{isRtl ? "دليل البيع" : "Seller guide"}</Link>
+              <Link className="inline-flex min-h-11 items-center" href="/learn-trading-free">{isRtl ? "دورة مجانية" : "Free trading course"}</Link>
+            </div>
           </div>
+          <NextLink prefetch={false} href="/he/crypto-for-beginners" lang="he" dir="rtl" className="text-sm text-[#E5CA77] underline underline-offset-4">קריפטו למתחילים בעברית</NextLink>
           <Link href="/start" className={cn(buttonVariants({ variant: "secondary" }), "shrink-0")}>
             {isRtl ? "ابدأ من هنا" : "Start Here"}
           </Link>

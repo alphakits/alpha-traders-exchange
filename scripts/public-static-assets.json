@@ -667,11 +667,6 @@
       "sha256": "03c24411aa915aa507ed9b5f142c8a7e8794df9bf5cb8da33bf62bbe8d7da46a"
     },
     {
-      "path": "llms.txt",
-      "bytes": 5596,
-      "sha256": "5eabde1a7152dfea2337d2893854e010707fd030d28dc5bdc49a2ec42ffc9eae"
-    },
-    {
       "path": "manifest.json",
       "bytes": 1581,
       "sha256": "bfd991d666ee0d560e0f72cab21073645a0580cb7feb47fa922e81d7e48bd388"

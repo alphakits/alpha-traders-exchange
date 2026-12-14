@@ -21,7 +21,7 @@ const SITE_METADATA_COPY = {
 export function buildLocalizedSiteMetadata(locale: AppLocale): Metadata {
   const copy = SITE_METADATA_COPY[locale];
   const siteUrl = getSiteUrl();
-  const imageUrl = `${siteUrl}/images/hero/hero-trading-office.png`;
+  const imageUrl = `${siteUrl}/images/hero/hero-trading-office.webp`;
 
   return {
     metadataBase: getSiteUrlObject(),
@@ -58,8 +58,8 @@ export function buildLocalizedSiteMetadata(locale: AppLocale): Metadata {
       images: [
         {
           url: imageUrl,
-          width: 1200,
-          height: 630,
+          width: 1535,
+          height: 1024,
           alt: copy.imageAlt,
         },
       ],
