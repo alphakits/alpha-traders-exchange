@@ -54,6 +54,56 @@ describe("bounded official-source transport and isolation", () => {
     const found = await collectOfficialResults([event("gdp-advance")], Date.parse("2026-10-29T13:00:00Z"), fetcher);
     expect(found.results[0]?.event).toMatchObject({ actual: "2.1%", sourceUrl: releaseUrl });
   });
+  it("uses only the dated third GDP estimate for the specified quarter", async () => {
+    const item = { ...event("gdp-advance"), id: "official-bea-gdp-third-20260930", reference: "Q2 2026",
+      scheduledAt: "2026-09-30T12:30:00Z", actual: null, publishedAt: null };
+    const url = "https://www.bea.gov/news/2026/gdp-third-estimate-industries-corporate-profits-state-gdp-and-state-personal-income-2nd";
+    const index = `<a href="/news/2026/gdp-advance-estimate-2nd">Other</a><a href="${url}">GDP</a>`;
+    const body = "Embargoed until release at 8:30 a.m. EDT September 30, 2026 GDP (Third Estimate), Industries, Corporate Profits, State GDP, and State Personal Income, 2nd Quarter 2026 Real gross domestic product ( GDP ) increased at an annual rate of 2.2 percent in the second quarter of 2026, according to the third estimate released today.";
+    const collect = (text: string) => collectOfficialResults([item], Date.parse(item.scheduledAt),
+      async link => link.endsWith("current-releases") ? doc(link, "", index) : doc(link, text));
+    expect((await collect(body)).results[0]?.event).toMatchObject({ actual: "2.2%", sourceUrl: url });
+    for (const mismatch of [body.replace("2nd Quarter", "3rd Quarter"), body.replace("third estimate", "second estimate"),
+      body.replace("Third Estimate", "Second Estimate"), body.replace("September 30", "September 29")]) {
+      expect((await collect(mismatch)).results).toEqual([]);
+    }
+  });
+
+  it("reads only JOLTS job opening levels with all Table A periods and units verified", async () => {
+    const item = { ...event("bls-nfp"), id: "official-bls-jolts-openings-20261201", reference: "October 2026",
+      scheduledAt: "2026-12-01T15:00:00Z", actual: null, publishedAt: null, previous: "7.523M" };
+    const body = "For release 10:00 a.m. (ET) Tuesday, December 1, 2026 JOB OPENINGS AND LABOR TURNOVER - OCTOBER 2026";
+    const dates = "<th>Oct. 2025</th><th>Sept. 2026</th><th>Oct. 2026<sup>p</sup></th>".repeat(3);
+    const numbers = ["7,170", "7,525", "7,739", "5,180", "5,469", "5,365", "5,125", "5,400", "5,202"];
+    const html = `<table><caption>Table A. Job openings, hires, and total separations by industry, seasonally adjusted</caption>
+      <tr><th>Category</th><th>Job openings</th><th>Hires</th><th>Total separations</th></tr>
+      <tr>${dates}</tr><tr><th>LEVELS BY INDUSTRY (in thousands)</th></tr>
+      <tr><th>Total</th>${numbers.map(value => "<td>" + value + "</td>").join("")}</tr></table>`;
+    const collect = (contents: string, text = body, now = Date.parse(item.scheduledAt)) =>
+      collectOfficialResults([item], now, async url => doc(url, text, contents));
+    expect((await collect(html)).results[0]?.event).toMatchObject({ actual: "7.739M", previous: "7.523M", revised: "7.525M",
+      sourceUrl: "https://www.bls.gov/news.release/jolts.htm" });
+    for (const mismatch of [html.replace("Oct. 2026", "Nov. 2026"), html.replace("in thousands", "in percent"),
+      html.replace("seasonally adjusted", "not seasonally adjusted"), html.replace("7,739", "-"), html + html]) {
+      expect((await collect(mismatch)).results).toEqual([]);
+    }
+    expect((await collect(html, body.replace("10:00", "11:00"))).results).toEqual([]);
+    expect((await collect(html, body.replace("OCTOBER", "NOVEMBER"))).results).toEqual([]);
+    expect((await collect(html, body, Date.parse(item.scheduledAt) - 1)).results).toEqual([]);
+  });
+  it("uses the publication year for BEA URLs across New Year", async () => {
+    const urls: string[] = [];
+    const items = ["trade-balance", "core-pce-mom"].map(series => ({ ...event("gdp-advance"),
+      id: `official-bea-${series}-20270107`, scheduledAt: "2027-01-07T13:30:00Z", reference: "November 2026" }));
+    const found = await collectOfficialResults(items, Date.parse(items[0].scheduledAt), async url => {
+      urls.push(url);
+      return doc(url, "");
+    });
+    expect(urls.sort()).toEqual(["https://www.bea.gov/news/2027/personal-income-and-outlays-november-2026",
+      "https://www.bea.gov/news/2027/us-international-trade-goods-and-services-november-2026"]);
+    expect(found.results).toEqual([]);
+  });
+
   it("does not treat a schedule or a newer current release as publication", async () => {
     const found = await collectOfficialResults([event("initial-claims-20261022")], Date.parse("2026-10-29T13:00:00Z"), async url => doc(url, cpi));
     expect(found.results).toEqual([]);

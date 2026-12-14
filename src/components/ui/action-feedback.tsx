@@ -67,8 +67,9 @@ function flushFeedback() {
   if (!target) return;
   window.dispatchEvent(new Event(ACTION_FEEDBACK_REVEALED));
   target.focus({ preventScroll: true });
+  const instant = target.dataset.feedbackScroll === "instant" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   target.scrollIntoView({
-    behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    behavior: instant ? "instant" : "smooth",
     block: "center",
     inline: "nearest",
   });

@@ -7,9 +7,18 @@ import { getSignedOutPageDestination, isProtectedPage } from "@/lib/protected-pa
 import { phoneVerificationDestinationForPage } from "@/lib/phone-verification-page";
 import type { AppLocale } from "@/i18n/routing";
 import { getInterfacePageDestination } from "@alpha-traders/contracts";
-import { isTradeRoomEntryPath } from "@/lib/trade-room-entry-path";
+import { isTradeRoomEntryPath, tradeRoomRequestIdFromPage } from "@/lib/trade-room-entry-path";
 
-export function ProtectedPageBoundary({ children, locale, phoneVerificationRequired = false, adultConfirmationRequired = false }: { children: ReactNode; locale: AppLocale; phoneVerificationRequired?: boolean; adultConfirmationRequired?: boolean }) {
+type ProtectedPageProps = {
+  children: ReactNode;
+  locale: AppLocale;
+  phoneVerificationRequired?: boolean;
+  adultConfirmationRequired?: boolean;
+  whatsappVerificationRequired?: boolean;
+  fundedRoomAccess?: { requestId: string; userId: string };
+};
+
+export function ProtectedPageBoundary({ children, locale, phoneVerificationRequired = false, adultConfirmationRequired = false, whatsappVerificationRequired = false, fundedRoomAccess }: ProtectedPageProps) {
   const pathname = usePathname();
   const { user, isResolving, isRestoring, error, refresh } = useCanonicalSession();
   const protectedPage = isProtectedPage(pathname ?? "/");
@@ -19,7 +28,10 @@ export function ProtectedPageBoundary({ children, locale, phoneVerificationRequi
   // profile role alone cannot revoke access to an already-created trade.
   const roleDestination = user && !isTradeRoomEntryPath(pathname)
     ? getInterfacePageDestination(user, pathname ?? "/", locale) : null;
-  const phoneDestination = user && ((phoneVerificationRequired && user.isPhotoVerified !== true)
+  const roomId = tradeRoomRequestIdFromPage(pathname);
+  const canCheckFundedRoom = Boolean(whatsappVerificationRequired && roomId && user?.emailVerified === true && (!adultConfirmationRequired || user.adultConfirmed === true));
+  const hasFundedRoomAccess = canCheckFundedRoom && fundedRoomAccess?.userId === user?.id && fundedRoomAccess?.requestId === roomId;
+  const phoneDestination = user && ((phoneVerificationRequired && user.isPhotoVerified !== true && !hasFundedRoomAccess)
     || (adultConfirmationRequired && user.adultConfirmed !== true))
     ? phoneVerificationDestinationForPage(user, pathname ?? "/", locale)
     : null;
@@ -43,9 +55,12 @@ export function ProtectedPageBoundary({ children, locale, phoneVerificationRequi
 
   useEffect(() => {
     if (!phoneDestination || isRestoring || error || !user) return;
-    const destination = phoneVerificationDestinationForPage(user, `${pathname}${window.location.search}${window.location.hash}`, locale);
+    const path = `${pathname}${window.location.search}${window.location.hash}`;
+    // A cached layout can belong to another room. Re-enter through the server
+    // so the canonical participant and funding state are checked for this URL.
+    const destination = canCheckFundedRoom ? path : phoneVerificationDestinationForPage(user, path, locale);
     if (destination) window.location.replace(destination);
-  }, [phoneDestination, pathname, user, isRestoring, error, locale]);
+  }, [phoneDestination, pathname, user, isRestoring, error, locale, canCheckFundedRoom]);
 
   useEffect(() => {
     if (roleDestination && !isRestoring && !error) window.location.replace(roleDestination);

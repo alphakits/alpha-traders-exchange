@@ -1,3 +1,4 @@
+import { resolveClientIp } from "@/lib/client-ip";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -37,8 +38,7 @@ function allowReport(request: NextRequest) {
     perAddress.clear();
   }
   if (total >= 100) return false;
-  const address = request.headers.get("x-vercel-forwarded-for")
-    ?? request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
+  const address = resolveClientIp(request.headers);
   const key = createHash("sha256").update(`${windowStart}:${address.slice(0, 128)}`).digest("hex");
   const count = perAddress.get(key) ?? 0;
   if (count >= 5) return false;

@@ -6,9 +6,9 @@ import { formatIls, formatUsdt, formatUsdtExact } from "@/lib/usdt-demand-format
 import type { DemandView } from "@/types/usdt-demand";
 
 export const requestPanel = "min-w-0 rounded-2xl border border-white/10 bg-[#111318] p-4 sm:p-6";
-const requestActionBase = "inline-flex min-h-11 min-w-0 max-w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-center text-sm leading-5 [overflow-wrap:anywhere] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111318] disabled:cursor-not-allowed disabled:opacity-40";
-export const requestPrimary = `${requestActionBase} bg-blue-600 font-semibold text-white hover:bg-blue-700`;
-export const requestSecondary = `${requestActionBase} border border-blue-400/30 bg-blue-400/[0.06] font-medium text-blue-200 hover:border-blue-300/60 hover:bg-blue-400/15`;
+const requestActionBase = "inline-flex min-h-11 min-w-0 max-w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-center text-sm leading-5 [overflow-wrap:anywhere] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111318] disabled:cursor-not-allowed";
+export const requestPrimary = `${requestActionBase} exchange-action-primary font-semibold`;
+export const requestSecondary = `${requestActionBase} exchange-action-secondary font-medium`;
 const requestFieldBase = "mt-2 min-h-11 w-full rounded-xl border border-white/20 bg-[#090b0f] px-3 py-2.5 text-base outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-400/25 aria-[invalid=true]:border-red-400";
 export const requestField = `${requestFieldBase} text-white placeholder:text-gray-500`;
 export const requestMoneyField = `${requestFieldBase} currency-money font-medium tabular-nums`;
@@ -39,7 +39,7 @@ export function FeeBreakdown({ amount, price, ar, title, seller = false, currenc
   const prefix = currency === "USD" ? "USD " : "₪";
   const total = calculateTradePaymentTotal(amount, price, true);
   const exactAmount = formatUsdtExact(amount);
-  const rounded = exactAmount !== "—" && exactAmount !== formatUsdt(amount);
+  const rounded = exactAmount !== "—" && (exactAmount.split(".")[1]?.length ?? 0) > 2;
   return <section aria-label={title} data-testid="fee-breakdown" className="rounded-xl border border-emerald-300/20 bg-emerald-300/[0.04] p-4 sm:p-5">
     <h3 className="text-sm font-semibold text-gray-200">{currencyText(title)}</h3>
     <dl className="mt-4 space-y-3 text-sm [&_dd]:min-w-0 [&_dd]:max-w-full [&_dd]:text-emerald-300 [&_dd]:[overflow-wrap:anywhere]">

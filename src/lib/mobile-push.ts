@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "crypto";
 import { after } from "next/server";
+import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import type { Pool } from "pg";
 import type { MobileLocale, MobilePlatform } from "@alpha-traders/contracts";
+import { participantPushAlert } from "@/lib/trade-participant-alerts";
 import { toMobileNotification } from "@/lib/mobile-notifications";
 import { getSafeInternalNotificationDestination } from "@/lib/notification-action-destination";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
@@ -218,12 +220,16 @@ export async function registerMobilePushSubscription(input: {
     if (!activeSession.rows[0]) throw new Error("Authenticated session is no longer active.");
 
     const installationIdHash = sha256(installationId);
-    await client.query(
+    const transferredToken = await client.query<{ id: string }>(
       `delete from alpha_exchange.mobile_push_subscriptions
        where expo_push_token = $1
-         and (user_id <> $2 or installation_id_hash <> $3)`,
+         and (user_id <> $2 or installation_id_hash <> $3)
+       returning id`,
       [expoPushToken, userId, installationIdHash],
     );
+    // created_at is the notification delivery boundary for this binding. A new
+    // sign-in, reactivation or transferred device token must not replay history.
+    // Active same-session refreshes (including token rotation) keep pending work.
     const result = await client.query<{ id: string }>(
       `insert into alpha_exchange.mobile_push_subscriptions (
          id, user_id, session_token_hash, installation_id_hash,
@@ -239,6 +245,13 @@ export async function registerMobilePushSubscription(input: {
          active = true,
          disabled_reason = null,
          last_seen_at = now(),
+         created_at = case
+           when alpha_exchange.mobile_push_subscriptions.session_token_hash = excluded.session_token_hash
+             and alpha_exchange.mobile_push_subscriptions.active
+             and not $9::boolean
+           then alpha_exchange.mobile_push_subscriptions.created_at
+           else excluded.created_at
+         end,
          updated_at = now()
        returning id`,
       [
@@ -250,6 +263,7 @@ export async function registerMobilePushSubscription(input: {
         input.platform,
         input.locale,
         appVersion,
+        transferredToken.rows.length > 0,
       ],
     );
     await client.query("commit");
@@ -317,6 +331,10 @@ export function privacySafeMobilePushCopy(
         en: { title: "New response to your USDT request", body: "Open Alpha Traders to review the response." },
         ar: { title: "رد جديد على طلب USDT الخاص بك", body: "افتح Alpha Traders لمراجعة الرد." },
       },
+      "usdt request terms changed": {
+        en: { title: "Request terms changed", body: "Open Alpha Traders to review the updated terms before responding again." },
+        ar: { title: "تغيّرت شروط الطلب", body: "افتح Alpha Traders لمراجعة الشروط الجديدة قبل الرد مجدداً." },
+      },
       "usdt request cancelled": {
         en: { title: "USDT request cancelled", body: "The request you responded to was cancelled. Open Alpha Traders for details." },
         ar: { title: "تم إلغاء طلب USDT", body: "تم إلغاء الطلب الذي رددت عليه. افتح Alpha Traders لعرض التفاصيل." },
@@ -337,10 +355,9 @@ export function privacySafeMobilePushCopy(
       ? { title: "تم اعتماد حسابك كبائع", body: "حسابك كبائع نشط الآن. افتح Alpha Traders للبدء." }
       : { title: "Your seller account is approved", body: "Your seller account is now active. Open Alpha Traders to get started." };
   }
-  if (normalizedTitle === "new trade room message") {
-    return locale === "ar"
-      ? { title: "رسالة جديدة في غرفة التداول", body: "افتح Alpha Traders لقراءة الرسالة بأمان." }
-      : { title: "New Trade Room message", body: "Open Alpha Traders to read it securely." };
+  if (notification.category === "trade") {
+    const alert = participantPushAlert(normalizedTitle, locale);
+    if (alert) return alert;
   }
   if (normalizedTitle === "trade completed") {
     return locale === "ar"
@@ -390,6 +407,8 @@ export function buildExpoPushMessage(
     data: {
       url: `https://www.alphatraders.co.il${websitePathForMobileDestination(notification, subscription.locale)}`,
       notificationId: notification.id,
+      userId: notification.userId,
+      notificationRevision: notification.updatedAt?.trim() || notification.createdAt,
       category: notification.category,
       ...(completedTrade ? { reviewEligible: true, tradeReference } : {}),
     },
@@ -668,12 +687,15 @@ const NATIVE_PUSH_RECIPIENT_FILTER = `recipient.payload->>'disabled' is distinct
   and not notification.is_read
   and notification.payload->>'isRead' is distinct from 'true'
   and coalesce(notification.payload->>'state', 'unread') = 'unread'
-  and notification.payload->>'whatsappChannelOnly' is distinct from 'true'`;
+  and notification.payload->>'whatsappChannelOnly' is distinct from 'true'
+  and ${unreadTradeChatPushSql("notification")}`;
 
 // Store revisions are UTC ISO strings from nowIso(). Keep this expression in
 // sync with the recovery index and JS key; notifications has no updated_at column.
 const NATIVE_PUSH_REVISION_SQL = "coalesce(nullif(btrim(notification.payload->>'updatedAt'), ''), notification.payload->>'createdAt')";
-const PUSH_SUBSCRIPTION_CREATED_ISO_SQL = `to_char(push.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+// Session time also covers active subscriptions rebound before this fix was
+// deployed; they must not replay earlier history while waiting for registration.
+const PUSH_BINDING_CREATED_ISO_SQL = `to_char(greatest(push.created_at, session.created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const NATIVE_PUSH_DELIVERY_KEY_SQL = `notification.id || ':' || left(encode(sha256(convert_to(
   ${NATIVE_PUSH_REVISION_SQL}, 'UTF8')), 'hex'), 20)`;
 const NATIVE_PUSH_DELIVERY_DUE_SQL = `(delivery.notification_id is null or (
@@ -707,7 +729,8 @@ function readEligiblePushRows(pool: Pool, notification: Pick<AlphaExchangeNotifi
        and delivery.notification_id = ${NATIVE_PUSH_DELIVERY_KEY_SQL}
      where notification.id = $1 and notification.user_id = $2 and push.active = true
        and ${NATIVE_PUSH_RECIPIENT_FILTER}
-       and ($3::text is null or ${NATIVE_PUSH_REVISION_SQL} >= greatest($3, ${PUSH_SUBSCRIPTION_CREATED_ISO_SQL}))
+       and ${NATIVE_PUSH_REVISION_SQL} >= ${PUSH_BINDING_CREATED_ISO_SQL}
+       and ($3::text is null or ${NATIVE_PUSH_REVISION_SQL} >= $3)
        and (($4::text[] is null and ${NATIVE_PUSH_DELIVERY_DUE_SQL})
          or ($4::text[] is not null and delivery.status = 'processing' and exists (
            select 1 from unnest($4::text[], $5::integer[]) as claimed(subscription_id, attempt)
@@ -787,7 +810,7 @@ export function runMobilePushDeliverySweep() {
       left join alpha_exchange.mobile_push_deliveries delivery on delivery.subscription_id = push.id
         and delivery.notification_id = ${NATIVE_PUSH_DELIVERY_KEY_SQL}
       where ${NATIVE_PUSH_RECIPIENT_FILTER}
-        and ${NATIVE_PUSH_REVISION_SQL} >= greatest($1, ${PUSH_SUBSCRIPTION_CREATED_ISO_SQL})
+        and ${NATIVE_PUSH_REVISION_SQL} >= greatest($1, ${PUSH_BINDING_CREATED_ISO_SQL})
         and ${NATIVE_PUSH_DELIVERY_DUE_SQL}
       group by notification.id, notification.payload
       order by case notification.payload->>'priority' when 'critical' then 0 when 'high' then 1 else 2 end,

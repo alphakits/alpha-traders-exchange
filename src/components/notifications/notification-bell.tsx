@@ -24,6 +24,8 @@ import {
   getSafeInternalNotificationDestination,
 } from "@/lib/notification-action-destination";
 import { isNotificationActionRequired } from "@/lib/notification-action-required";
+import { NotificationReadReconciler, saveNotificationReadAction } from "@/lib/notification-read-reconciliation";
+import { reconcilePresentedBrowserNotifications } from "@/lib/browser-notification-dismissal";
 import { useAuthenticatedNotificationStream } from "@/components/notifications/use-authenticated-notification-stream";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { localizeNotificationActionLabel, localizeNotificationCopy } from "@/lib/notification-localization";
@@ -132,8 +134,8 @@ function NotificationBellSession({
   const [openNotificationsSnapshot, setOpenNotificationsSnapshot] = useState<AlphaExchangeNotification[] | null>(null);
   const loadControllerRef = useRef<AbortController | null>(null);
   const notificationMutationVersionRef = useRef(0);
-  const optimisticReadIdsRef = useRef(new Map<string, { version: number; confirmed: boolean }>());
-  const optimisticMarkAllRef = useRef<{ version: number; confirmed: boolean; unreadCount: number; ids: Set<string> } | null>(null);
+  const readReconcilerRef = useRef(new NotificationReadReconciler());
+  const notificationActionLocksRef = useRef(new Set<string>());
   const refreshSession = canonicalSession?.refresh;
   const canonicalUserId = canonicalSession?.user?.id;
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -147,6 +149,17 @@ function NotificationBellSession({
   const activeNotificationAccountScopeRef = useRef(notificationAccountScope);
   activeNotificationAccountScopeRef.current = notificationAccountScope;
   const canLoadNotifications = !canonicalSession || (!canonicalSession.isResolving && Boolean(canonicalSession.user));
+  const trayScopeRef = useRef({ allowed: canLoadNotifications, epoch: 0 });
+  if (trayScopeRef.current.allowed !== canLoadNotifications) {
+    trayScopeRef.current.allowed = canLoadNotifications;
+    ++trayScopeRef.current.epoch;
+  }
+  const captureTrayScope = useCallback((fallbackUserId?: string) => {
+    const epoch = trayScopeRef.current.epoch;
+    return { userId: canonicalUserId ?? fallbackUserId ?? "", isCurrent: () =>
+      trayScopeRef.current.allowed && trayScopeRef.current.epoch === epoch
+      && activeNotificationAccountScopeRef.current === notificationAccountScope };
+  }, [canonicalUserId, notificationAccountScope]);
 
   const applyUnreadCount = useCallback((value: number) => {
     const normalized = Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
@@ -159,46 +172,20 @@ function NotificationBellSession({
     incomingNotifications: AlphaExchangeNotification[],
     incomingUnreadCount: number,
   ) => {
-    const activeIncoming = activeBellNotifications(incomingNotifications);
-    const activeIds = new Set(activeIncoming.map((notification) => notification.id));
-    for (const [id, action] of optimisticReadIdsRef.current) {
-      if (action.confirmed && !activeIds.has(id)) optimisticReadIdsRef.current.delete(id);
-    }
-    const visibleIncoming = activeIncoming.filter((notification) => !optimisticReadIdsRef.current.has(notification.id));
-    const markAll = optimisticMarkAllRef.current;
-    if (markAll?.confirmed && !activeIncoming.some((notification) => markAll.ids.has(notification.id))) {
-      optimisticMarkAllRef.current = null;
-    }
-    // A stream snapshot is limited, while the bulk action clears every unread
-    // item. Account for the full count until the server acknowledges that clear.
-    const unreadCount = optimisticMarkAllRef.current
-      ? Math.max(visibleIncoming.length, incomingUnreadCount - optimisticMarkAllRef.current.unreadCount)
-      : Math.max(0, incomingUnreadCount - (activeIncoming.length - visibleIncoming.length));
-    return { notifications: visibleIncoming, unreadCount };
+    const reconciled = readReconcilerRef.current.reconcile(incomingNotifications, incomingUnreadCount);
+    return { notifications: activeBellNotifications(reconciled.notifications), unreadCount: reconciled.unreadCount };
   }, []);
 
-  function finishOptimisticRead(ids: string[], version: number, succeeded: boolean) {
-    for (const id of ids) {
-      const action = optimisticReadIdsRef.current.get(id);
-      if (action?.version !== version) continue;
-      if (succeeded) optimisticReadIdsRef.current.set(id, { version, confirmed: true });
-      else optimisticReadIdsRef.current.delete(id);
-    }
-  }
-
-  function finishOptimisticMarkAll(version: number, succeeded: boolean) {
-    const action = optimisticMarkAllRef.current;
-    if (action?.version !== version) return;
-    if (succeeded) action.confirmed = true;
-    else optimisticMarkAllRef.current = null;
-  }
-
-  useEffect(() => () => {
-    // Prevent a response owned by an unmounted account-scoped bell from
-    // publishing native or React state after an authentication change.
-    activeNotificationAccountScopeRef.current = "disposed";
-    loadControllerRef.current?.abort();
-  }, []);
+  useEffect(() => {
+    const trayScope = trayScopeRef.current;
+    activeNotificationAccountScopeRef.current = notificationAccountScope;
+    return () => {
+      // Old account instances cannot publish state after authentication changes.
+      activeNotificationAccountScopeRef.current = "disposed";
+      ++trayScope.epoch;
+      loadControllerRef.current?.abort();
+    };
+  }, [notificationAccountScope]);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
@@ -268,13 +255,7 @@ function NotificationBellSession({
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
     const operationScope = notificationAccountScope;
     const operationMutationVersion = notificationMutationVersionRef.current;
-    // A no-store read started after a successful write is authoritative. Let
-    // a later explicit unread change replace that confirmed local read.
-    const confirmedReadVersions = new Map(
-      [...optimisticReadIdsRef.current].filter(([, action]) => action.confirmed).map(([id, action]) => [id, action.version]),
-    );
-    const confirmedMarkAllVersion = optimisticMarkAllRef.current?.confirmed
-      ? optimisticMarkAllRef.current.version : null;
+    const trayScope = captureTrayScope();
     const startedAt = Date.now();
     const shouldPreserveList = options?.preserveOpenList && isOpenRef.current && notificationsCountRef.current > 0;
     if (!shouldPreserveList) {
@@ -294,12 +275,6 @@ function NotificationBellSession({
         || loadControllerRef.current !== controller
         || notificationMutationVersionRef.current !== operationMutationVersion
       ) return;
-      for (const [id, version] of confirmedReadVersions) {
-        if (optimisticReadIdsRef.current.get(id)?.version === version) optimisticReadIdsRef.current.delete(id);
-      }
-      if (confirmedMarkAllVersion !== null && optimisticMarkAllRef.current?.version === confirmedMarkAllVersion) {
-        optimisticMarkAllRef.current = null;
-      }
       const reconciled = reconcileIncomingNotifications(payload.notifications ?? [], payload.unreadCount ?? 0);
       const incoming = reconciled.notifications;
       forwardCompletedTradesToNative(incoming, canonicalUserId, locale);
@@ -313,6 +288,7 @@ function NotificationBellSession({
       }
       applyUnreadCount(reconciled.unreadCount);
       setLastLoadedAt(Date.now());
+      void reconcilePresentedBrowserNotifications(trayScope);
       appendLoginJourneyStep("Notifications loading (header bell)", startedAt, Date.now(), { limit, status: response.status });
     } catch {
       if (activeNotificationAccountScopeRef.current === operationScope && loadControllerRef.current === controller) {
@@ -326,14 +302,14 @@ function NotificationBellSession({
         setIsLoading(false);
       }
     }
-  }, [applyUnreadCount, canLoadNotifications, canonicalUserId, refreshSession, isAr, locale, notificationAccountScope, reconcileIncomingNotifications]);
+  }, [applyUnreadCount, canLoadNotifications, canonicalUserId, captureTrayScope, refreshSession, isAr, locale, notificationAccountScope, reconcileIncomingNotifications]);
 
   useEffect(() => {
     if (!canLoadNotifications) return;
     void loadNotifications(20);
   }, [canLoadNotifications, loadNotifications]);
 
-  const handleNotificationStream = useCallback((event: Event) => {
+  const handleNotificationStream = useCallback((event: Event, firstSnapshot?: boolean) => {
     if (activeNotificationAccountScopeRef.current !== notificationAccountScope) return;
     const messageEvent = event as MessageEvent<string>;
     try {
@@ -352,10 +328,13 @@ function NotificationBellSession({
         setNotifications(sortNotificationsNewestFirst(incoming));
       }
       applyUnreadCount(reconciled.unreadCount);
+      // The stream already reconnects on foreground/online. Reconcile once per
+      // connection, without adding another poll or visibility listener.
+      if (firstSnapshot) void reconcilePresentedBrowserNotifications(captureTrayScope());
     } catch {
       // Ignore malformed stream payloads and keep current state.
     }
-  }, [applyUnreadCount, canonicalSession?.user?.id, locale, notificationAccountScope, reconcileIncomingNotifications]);
+  }, [applyUnreadCount, canonicalSession?.user?.id, captureTrayScope, locale, notificationAccountScope, reconcileIncomingNotifications]);
   useAuthenticatedNotificationStream({ enabled: canLoadNotifications, onNotifications: handleNotificationStream });
 
   function handleToggleOpen() {
@@ -373,88 +352,89 @@ function NotificationBellSession({
   async function handleMarkOneRead(notificationId: string) {
     const target = notifications.find((item) => item.id === notificationId)
       ?? openNotificationsSnapshot?.find((item) => item.id === notificationId);
-    if (!target || target.isRead) return;
-    const actionVersion = ++notificationMutationVersionRef.current;
-    optimisticReadIdsRef.current.set(notificationId, { version: actionVersion, confirmed: false });
-    // The bell is an active-inbox surface. Read items remain available in the
-    // full Notification Center, but disappear from this quick-action list.
+    const actionKey = `read:${notificationId}`;
+    if (!target || target.isRead || notificationActionLocksRef.current.has(actionKey)) return;
+    notificationActionLocksRef.current.add(actionKey);
+    const operationScope = notificationAccountScope;
+    ++notificationMutationVersionRef.current;
+    const mutation = readReconcilerRef.current.begin([target], "read");
+    setError(null);
+    // Read history remains available in the Notification Center.
     setNotifications((prev) => prev.filter((item) => item.id !== notificationId));
     setOpenNotificationsSnapshot((prev) => (prev ?? notifications).filter((item) => item.id !== notificationId));
     applyUnreadCount(Math.max(0, unreadCountRef.current - 1));
     try {
-      const response = await fetch(`/api/alpha-exchange/notifications/${notificationId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isRead: true }),
-      });
-      finishOptimisticRead([notificationId], actionVersion, response.ok);
-      if (!response.ok) {
-        // Revert on failure with a fresh server fetch.
-        await loadNotifications(20, { forceListUpdate: true });
-      }
+      const receipt = await saveNotificationReadAction(`/api/alpha-exchange/notifications/${notificationId}`, { isRead: true }, captureTrayScope(target.userId));
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.confirm(mutation, receipt);
     } catch {
-      finishOptimisticRead([notificationId], actionVersion, false);
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.fail(mutation);
+      setError(isAr ? "تعذر حفظ الإشعار كمقروء. حاول مرة أخرى." : "Could not save this notification as read. Please try again.");
       await loadNotifications(20, { forceListUpdate: true });
+    } finally {
+      notificationActionLocksRef.current.delete(actionKey);
     }
   }
 
   async function handleDismissNotification(notification: AlphaExchangeNotification) {
     const actionKey = `${notification.id}:dismiss`;
-    if (actionLoading[actionKey]) return;
+    if (notificationActionLocksRef.current.has(actionKey)) return;
+    notificationActionLocksRef.current.add(actionKey);
     setActionLoading((prev) => ({ ...prev, [actionKey]: true }));
-    const actionVersion = ++notificationMutationVersionRef.current;
-    optimisticReadIdsRef.current.set(notification.id, { version: actionVersion, confirmed: false });
+    setError(null);
+    const operationScope = notificationAccountScope;
+    ++notificationMutationVersionRef.current;
+    const mutation = readReconcilerRef.current.begin([notification], "archived");
     setNotifications((prev) => prev.filter((item) => item.id !== notification.id));
     setOpenNotificationsSnapshot((prev) => (prev ?? notifications).filter((item) => item.id !== notification.id));
     if (!notification.isRead) applyUnreadCount(Math.max(0, unreadCountRef.current - 1));
     try {
-      const response = await fetch(`/api/alpha-exchange/notifications/${notification.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "dismiss" }),
-      });
-      if (!response.ok) throw new Error("notification_dismiss_failed");
-      finishOptimisticRead([notification.id], actionVersion, true);
+      const receipt = await saveNotificationReadAction(`/api/alpha-exchange/notifications/${notification.id}`, { action: "dismiss" }, captureTrayScope(notification.userId));
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.confirm(mutation, receipt);
     } catch {
-      finishOptimisticRead([notification.id], actionVersion, false);
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.fail(mutation);
       setError(isAr ? "تعذر حفظ الإشعار لوقت لاحق." : "Failed to save this notification for later.");
       await loadNotifications(20, { forceListUpdate: true });
     } finally {
-      setActionLoading((prev) => ({ ...prev, [actionKey]: false }));
+      notificationActionLocksRef.current.delete(actionKey);
+      if (activeNotificationAccountScopeRef.current === operationScope) setActionLoading((prev) => ({ ...prev, [actionKey]: false }));
     }
   }
 
   async function handleMarkAllRead() {
-    // The quick-action bell contains unread items only. Keep read history in
-    // the Notification Center and clear this surface immediately.
-    const actionVersion = ++notificationMutationVersionRef.current;
-    const actionIds = [...new Set([
-      ...notifications.map((notification) => notification.id),
-      ...(openNotificationsSnapshot ?? []).map((notification) => notification.id),
-      ...optimisticReadIdsRef.current.keys(),
-    ])];
-    optimisticMarkAllRef.current = {
-      version: actionVersion, confirmed: false, unreadCount: unreadCountRef.current, ids: new Set(actionIds),
-    };
-    for (const id of actionIds) optimisticReadIdsRef.current.set(id, { version: actionVersion, confirmed: false });
+    const actionKey = "mark-all-read";
+    if (notificationActionLocksRef.current.has(actionKey) || unreadCountRef.current === 0) return;
+    notificationActionLocksRef.current.add(actionKey);
+    setActionLoading((prev) => ({ ...prev, [actionKey]: true }));
+    setError(null);
+    const operationScope = notificationAccountScope;
+    ++notificationMutationVersionRef.current;
+    const targets = [...new Map([...notifications, ...(openNotificationsSnapshot ?? [])]
+      .filter((item) => !item.isRead && item.state !== "archived")
+      .map((item) => [item.id, item])).values()];
+    const mutation = readReconcilerRef.current.begin(targets, "read", unreadCountRef.current);
     setNotifications([]);
     setOpenNotificationsSnapshot([]);
     applyUnreadCount(0);
     try {
-      const response = await fetch("/api/alpha-exchange/notifications", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "mark_all_read" }),
-      });
-      finishOptimisticRead(actionIds, actionVersion, response.ok);
-      finishOptimisticMarkAll(actionVersion, response.ok);
-      if (!response.ok) {
+      const receipt = await saveNotificationReadAction("/api/alpha-exchange/notifications", { action: "mark_all_read" }, captureTrayScope(targets[0]?.userId));
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.confirm(mutation, receipt);
+      // The exact receipt can exclude a row changed after the bulk cutoff.
+      if (receipt?.notificationIds && targets.some((item) => !receipt.notificationIds?.includes(item.id))) {
         await loadNotifications(20, { forceListUpdate: true });
       }
     } catch {
-      finishOptimisticRead(actionIds, actionVersion, false);
-      finishOptimisticMarkAll(actionVersion, false);
+      if (activeNotificationAccountScopeRef.current !== operationScope) return;
+      readReconcilerRef.current.fail(mutation);
+      setError(isAr ? "تعذر حفظ الإشعارات كمقروءة. حاول مرة أخرى." : "Could not save notifications as read. Please try again.");
       await loadNotifications(20, { forceListUpdate: true });
+    } finally {
+      notificationActionLocksRef.current.delete(actionKey);
+      if (activeNotificationAccountScopeRef.current === operationScope) setActionLoading((prev) => ({ ...prev, [actionKey]: false }));
     }
   }
 
@@ -632,7 +612,7 @@ function NotificationBellSession({
                             <Button
                               type="button"
                               size="sm"
-                              variant="secondary"
+                              variant="exchange"
                               className="h-7 px-2.5 text-[11px] transition-none hover:translate-y-0 active:scale-100"
                               onMouseEnter={() => {
                                 if (!destination) return;
@@ -653,7 +633,7 @@ function NotificationBellSession({
                             <Button
                               type="button"
                               size="sm"
-                              variant="secondary"
+                              variant={notification.category === "listing" || getCommissionPaymentNotificationDestination(notification) ? (actionRequired ? "exchange" : "exchange-secondary") : "secondary"}
                               className="h-7 px-2.5 text-[11px]"
                               onClick={() => void handleOpenNotification(notification)}
                             >
@@ -700,7 +680,7 @@ function NotificationBellSession({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-3 py-2">
-          <Button type="button" size="sm" variant="secondary" onClick={() => void handleMarkAllRead()} className="h-8 px-3 text-xs">
+          <Button type="button" size="sm" variant="secondary" disabled={unreadCount === 0} loading={Boolean(actionLoading["mark-all-read"])} loadingLabel={isAr ? "جاري الحفظ..." : "Saving..."} onClick={() => void handleMarkAllRead()} className="h-8 px-3 text-xs">
             {isAr ? "تحديد الكل كمقروء" : "Mark all as read"}
           </Button>
           <Link href="/notifications" locale={locale} className="inline-flex h-8 items-center gap-1 rounded-full border border-white/20 px-3 text-xs text-[#D1D5DB] transition hover:border-[#C9A227] hover:text-[#C9A227]">

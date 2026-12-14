@@ -1,3 +1,4 @@
+import { commissionIsResolved } from "./commission-owner-resolution";
 import type { CommissionRecord, TradeDisputeCase } from "@/types/alpha-exchange";
 import type { MarketplaceOperationalIncident, MarketplaceOperationalSnapshot } from "@/lib/marketplace-operational-health";
 
@@ -11,6 +12,6 @@ export function ownerAttentionQueue(operations: MarketplaceOperationalSnapshot |
   return [
     ...(operations?.incidents ?? []).map(incident => ({ kind: "incident" as const, id: incident.id, incident, priority: incident.severity === "critical" ? 0 : 3, timestamp: "" })),
     ...disputes.filter(dispute => dispute.status === "open").map(dispute => ({ kind: "dispute" as const, id: dispute.id, dispute, priority: 1, timestamp: dispute.createdAt })),
-    ...commissions.filter(commission => commission.paymentStatus !== "paid" && (commission.paymentVerificationStatus === "failed" || commission.paymentVerificationStatus === "pending_verification")).map(commission => ({ kind: "commission" as const, id: commission.id, commission, priority: commission.paymentVerificationStatus === "failed" ? 2 : 4, timestamp: commission.paymentLastCheckedAt ?? commission.updatedAt })),
+    ...commissions.filter(commission => !commissionIsResolved(commission) && (commission.paymentVerificationStatus === "failed" || commission.paymentVerificationStatus === "pending_verification")).map(commission => ({ kind: "commission" as const, id: commission.id, commission, priority: commission.paymentVerificationStatus === "failed" ? 2 : 4, timestamp: commission.paymentLastCheckedAt ?? commission.updatedAt })),
   ].sort((a, b) => a.priority - b.priority || a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id));
 }

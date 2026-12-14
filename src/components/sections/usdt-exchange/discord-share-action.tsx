@@ -155,7 +155,7 @@ export const DiscordShareAction = memo(function DiscordShareAction({
 
   return (
     <div className="w-full rounded-xl border border-[#C9A227]/25 bg-[#C9A227]/[0.07] p-3 sm:w-auto sm:min-w-[240px]">
-      <Button
+      <Button variant="exchange"
         type="button"
         size="sm"
         className="min-h-11 w-full justify-center"

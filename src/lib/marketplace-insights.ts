@@ -29,12 +29,15 @@ export function calculateSellerMarketplaceInsights(input: {
 }): SellerMarketplaceInsights {
   const listingsById = new Map(input.listings.map((listing) => [listing.id, listing]));
   const completedRequests = input.requests.filter(isCompleted);
-  const completedMetrics = completedRequests.map((request) => ({
-    amount: amount(request.usdtAmount),
-    price: amount(listingsById.get(request.listingId)?.price),
-  }));
-  const totalUsdtSold = completedMetrics.reduce((sum, item) => sum + item.amount, 0);
-  const revenueGenerated = completedMetrics.reduce((sum, item) => sum + item.amount * item.price, 0);
+  const completedMetrics = completedRequests.map(request => {
+    const quantity = amount(request.usdtAmount);
+    const price = amount(request.pricePerUsdt ?? listingsById.get(request.listingId)?.price);
+    const recordedSellerFee = request.completionReceipt?.sellerFeeUsdt;
+    const sellerFee = recordedSellerFee == null ? quantity * 0.01 : amount(recordedSellerFee);
+    return { quantity, revenue: quantity * price, net: (quantity - sellerFee) * price };
+  });
+  const totalUsdtSold = completedMetrics.reduce((sum, item) => sum + item.quantity, 0);
+  const revenueGenerated = completedMetrics.reduce((sum, item) => sum + item.revenue, 0);
   const resolvedRequests = input.requests.filter((request) => !["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status));
   const successfulResolvedRequests = resolvedRequests.filter(isCompleted).length;
   const responseFacts = measureSellerActivity(input.requests);
@@ -42,7 +45,7 @@ export function calculateSellerMarketplaceInsights(input: {
     completedTrades: completedRequests.length,
     totalUsdtSold,
     revenueGenerated,
-    estimatedEarnings: revenueGenerated * 0.99,
+    estimatedEarnings: completedMetrics.reduce((sum, item) => sum + item.net, 0),
     averageTradeSize: completedRequests.length ? revenueGenerated / completedRequests.length : 0,
     averageResponseTimeMinutes: responseFacts.responseTimeMinutes,
     responseSampleCount: responseFacts.responseSampleCount,

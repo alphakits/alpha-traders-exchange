@@ -72,10 +72,11 @@ it.each(actions)("bank $name rechecks seller access before commit", async action
 });
 
 it("allows only one concurrent addition when one bank-account slot remains", async () => {
+  current().users[0].sellerBankAccounts = [account("bank-1"), account("bank-2")];
   const results = await Promise.allSettled([actions[0].run(), actions[0].run()]);
   expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
   expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
-  expect(current().users[0].sellerBankAccounts).toHaveLength(2);
+  expect(current().users[0].sellerBankAccounts).toHaveLength(3);
   expect(current().auditLogs).toHaveLength(1);
 });
 

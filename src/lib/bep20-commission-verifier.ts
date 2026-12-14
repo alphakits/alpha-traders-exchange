@@ -11,6 +11,7 @@ export async function verifyBep20Commission(input: {
   recipientWalletAddress: string;
   amountDueUsdt: number;
   earliestPaymentTimestampMs?: number;
+  beforeTimestamp?: number;
 }) {
   const result = (verified: boolean, notes: string, pending = false) => ({ verified, notes, pending, reference: input.txHash });
   if (!/^0x[0-9a-f]{64}$/i.test(input.txHash)) return result(false, "Paste the full BEP20 transaction hash (0x and 64 hexadecimal characters).");
@@ -39,6 +40,7 @@ export async function verifyBep20Commission(input: {
     if (BigInt(head) - BigInt(receipt.blockNumber) + BigInt(1) < BigInt(MIN_CONFIRMATIONS)) return result(false, "BEP20 transaction is awaiting final confirmations. Verification will retry automatically.", true);
     const block = await rpc("eth_getBlockByNumber", [receipt.blockNumber, false]) as { hash?: string; timestamp?: string } | null;
     if (!block?.hash || block.hash !== receipt.blockHash || !block.timestamp || !HEX.test(block.timestamp)) throw new Error("Canonical block unavailable");
+    if (input.beforeTimestamp !== undefined && Number(BigInt(block.timestamp)) * 1000 >= input.beforeTimestamp) return result(false, "Historical receipt needs support review.");
     if (Number(BigInt(block.timestamp)) * 1000 < input.earliestPaymentTimestampMs!) return result(false, "This BEP20 transfer predates the commission payment request.");
     const recipient = `0x${"0".repeat(24)}${CANONICAL_BEP20_COMMISSION_WALLET.slice(2)}`;
     const matching = (receipt.logs ?? []).filter((log) => !log.removed && log.address?.toLowerCase() === BSC_USDT_CONTRACT && log.topics?.length === 3 && log.topics[0]?.toLowerCase() === TRANSFER_TOPIC && log.topics[2]?.toLowerCase() === recipient && /^0x[0-9a-f]{64}$/i.test(log.data ?? ""));

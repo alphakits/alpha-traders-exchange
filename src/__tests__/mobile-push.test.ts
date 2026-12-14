@@ -27,6 +27,15 @@ function notification(overrides: Partial<AlphaExchangeNotification> = {}): Alpha
 }
 
 describe("native lock-screen push payloads", () => {
+  it("includes the exact owner and canonical revision for individual native tray reconciliation", () => {
+    const createdAt = "2026-11-28T10:00:00.000Z";
+    const updatedAt = "2026-11-28T10:05:00.000Z";
+    const subscription = { expoPushToken: "ExponentPushToken[abcdefghijklmnop]", locale: "en" as const };
+    expect(buildExpoPushMessage(notification({ createdAt, updatedAt }), subscription).data).toMatchObject({
+      userId: "buyer-1", notificationId: "notif-123", notificationRevision: updatedAt,
+    });
+    expect(buildExpoPushMessage(notification({ createdAt }), subscription).data.notificationRevision).toBe(createdAt);
+  });
   it.each(["en", "ar"] as const)("uses fixed private test copy and the notification inbox in %s", locale => {
     const message = buildExpoPushMessage(notification({
       id: "push-test:11111111-1111-4111-8111-111111111111", category: "system", title: "Test notification",
@@ -42,6 +51,7 @@ describe("native lock-screen push payloads", () => {
   it.each([
     ["New USDT request", "New USDT request", "طلب USDT جديد"],
     ["New response to your USDT request", "New response to your USDT request", "رد جديد على طلب USDT الخاص بك"],
+    ["USDT request terms changed", "Request terms changed", "تغيّرت شروط الطلب"],
     ["USDT request cancelled", "USDT request cancelled", "تم إلغاء طلب USDT"],
     ["Response to your USDT request withdrawn", "Response withdrawn", "تم سحب رد على طلبك"],
     ["Your USDT request expired", "Your USDT request expired", "انتهت صلاحية طلب USDT الخاص بك"],
@@ -80,11 +90,26 @@ describe("native lock-screen push payloads", () => {
       locale: "en",
     });
     const serialized = JSON.stringify(message);
-    expect(message.title).toBe("New Trade Room message");
-    expect(message.body).toBe("Open Alpha Traders to read it securely.");
+    expect(message.title).toBe("New Trade Room message 💬");
+    expect(message.body).toBe("There’s a message for you in the Trade Room. Open the chat to read it.");
     expect(serialized).not.toContain("SENSITIVE_CONTACT_MARKER");
     expect(serialized).not.toContain("SENSITIVE_PAYMENT_MARKER");
     expect(message.data.url).toBe("https://www.alphatraders.co.il/en/trade-room/request-123");
+  });
+
+  it.each([
+    ["New trade request", "New trade request 🤝", "طلب صفقة جديد 🤝"],
+    ["New price offer", "A price offer for your listing 🤝", "عرض سعر جديد لإعلانك 🤝"],
+    ["New Trade Room message", "New Trade Room message 💬", "رسالة جديدة في غرفة الصفقة 💬"],
+    ["Trade proposal — your response needed", "New terms to review 🤝", "شروط جديدة للاطلاع عليها 🤝"],
+    ["Counter-offer accepted", "Your counteroffer was accepted 🤝", "وافق المشتري على عرضك المقابل 🤝"],
+    ["Trade proposal updated", "Your trade terms were updated", "تحديث على شروط صفقتك"],
+  ])("labels %s in both languages without including private trade details", (title, en, ar) => {
+    for (const locale of ["en", "ar"] as const) {
+      const push = buildExpoPushMessage(notification({ title }), { expoPushToken: "ExponentPushToken[abcdefghijklmnop]", locale });
+      expect(push.title).toBe(locale === "ar" ? ar : en);
+      expect(JSON.stringify(push)).not.toContain("SENSITIVE_");
+    }
   });
 
   it("marks the shared buyer/seller completion notification as review eligible", () => {

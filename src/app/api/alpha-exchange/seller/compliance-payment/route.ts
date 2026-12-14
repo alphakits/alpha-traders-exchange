@@ -21,7 +21,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action?: string;
-      note?: string;
+      caseId?: string;
+      previousTransferReference?: string;
       appealMessage?: string;
     };
 
@@ -29,7 +30,8 @@ export async function POST(request: NextRequest) {
     if (action === "submit_payment") {
       const enforcement = await submitMarketplaceEnforcementPaymentBySeller({
         sellerId: user.id,
-        note: typeof body.note === "string" ? body.note : undefined,
+        caseId: typeof body.caseId === "string" ? body.caseId : undefined,
+        previousTransferReference: typeof body.previousTransferReference === "string" ? body.previousTransferReference : undefined,
       });
       return NextResponse.json({ enforcement });
     }

@@ -54,7 +54,7 @@ describe("admin compliance recovery wallet route", () => {
     expect(mocks.updateOwnerMarketplaceComplianceRecoveryWallet).not.toHaveBeenCalled();
   });
 
-  it("saves owner recovery wallet config", async () => {
+  it("rejects a legacy recovery recipient before calling the owner store", async () => {
     const request = new NextRequest("http://localhost/api/alpha-exchange/admin/compliance/recovery-wallet", {
       method: "POST",
       body: JSON.stringify({
@@ -66,16 +66,7 @@ describe("admin compliance recovery wallet route", () => {
     });
 
     const response = await POST(request);
-    const payload = await response.json() as { config?: { network: string; walletAddress: string } };
-
-    expect(response.status).toBe(200);
-    expect(payload.config?.network).toBe("TRC20");
-    expect(payload.config?.walletAddress).toBe("TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE");
-    expect(mocks.updateOwnerMarketplaceComplianceRecoveryWallet).toHaveBeenCalledWith({
-      actorUserId: "owner-1",
-      network: "TRC20",
-      walletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-      defaultPaymentRail: "manual_wallet_transfer",
-    });
+    expect(response.status).toBe(409);
+    expect(mocks.updateOwnerMarketplaceComplianceRecoveryWallet).not.toHaveBeenCalled();
   });
 });

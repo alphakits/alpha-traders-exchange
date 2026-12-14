@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { isCommissionRecipientCutoverActive } from "@/lib/commission-tron-storage";
 import {
   getSellerCommissionStatus,
   submitSellerCommissionWalletPayment,
@@ -30,8 +31,13 @@ function isCommissionNetwork(value: string): value is CommissionNetworkId {
   return value === "TRC20" || value === "BEP20";
 }
 
-function paymentNetworks() {
+function paymentNetworks(checkoutRequired: boolean, locale: string) {
   return COMMISSION_NETWORKS.map((network) => {
+    if (checkoutRequired) return {
+      network: network.id, label: network.label, available: false,
+      error: locale === "ar" ? "افتح صفحة دفع العمولات على موقع Alpha Traders لعرض تعليمات هذه الفاتورة."
+        : "Open Seller Commission Checkout on the Alpha Traders website for this invoice’s payment instructions.",
+    };
     const resolved = resolveCommissionWalletForNetwork(network.id);
     return resolved.available
       ? {
@@ -49,11 +55,13 @@ function paymentNetworks() {
   });
 }
 
-async function responsePayload(sellerId: string) {
-  const status = await getSellerCommissionStatus(sellerId);
+async function responsePayload(sellerId: string, locale: string) {
+  const [status, retired] = await Promise.all([getSellerCommissionStatus(sellerId), isCommissionRecipientCutoverActive()]);
   return {
     status: status.status,
     pendingCount: status.pendingCount,
+    legacyPaymentInstructionsRetired: retired,
+    checkoutPath: "/" + (locale === "ar" ? "ar" : "en") + "/seller/commission-checkout",
     totalAmountDue: status.totalAmountDue,
     // `amountDue` existed before exact per-payment suffixes were introduced.
     // Keep old installed clients safe by returning the exact transfer amount
@@ -62,7 +70,7 @@ async function responsePayload(sellerId: string) {
       ...record,
       amountDue: record.paymentAmountDue ?? record.amountDue,
     })),
-    paymentNetworks: paymentNetworks(),
+    paymentNetworks: paymentNetworks(retired || status.payableRecords.some(record => record.onchainCheckoutRequired === true), locale),
   };
 }
 
@@ -94,7 +102,7 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await requireSeller(request, requestId);
     if (auth.response) return auth.response;
-    return mobileJson(await responsePayload(auth.user.id), requestId);
+    return mobileJson(await responsePayload(auth.user.id, locale), requestId);
   } catch (error) {
     logEvent("error", {
       event: "mobile_seller_commissions",
@@ -135,7 +143,7 @@ export async function POST(request: NextRequest) {
       paymentSignature,
     });
     return mobileJson({
-      ...await responsePayload(auth.user.id),
+      ...await responsePayload(auth.user.id, locale),
       verification: submission.verification,
     }, requestId);
   } catch (error) {

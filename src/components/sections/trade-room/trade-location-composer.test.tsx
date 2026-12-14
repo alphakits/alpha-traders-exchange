@@ -31,6 +31,7 @@ describe("location consent and confirmation", () => {
     expect(getPosition).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
     act(() => success(position)); expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByText("Preview only — not sent")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Location at time of sharing" }).querySelector("a")).toBeNull();
     const button = confirm(); fireEvent.click(button); fireEvent.click(button);
     expect(onSend).toHaveBeenCalledTimes(1); expect(onSend).toHaveBeenCalledWith({ version: 1, latitude: 32.123456, longitude: 35.654321, source: "current", accuracyMeters: 10 });
     await act(async () => { finish(true); });
@@ -40,6 +41,26 @@ describe("location consent and confirmation", () => {
     const onSend = vi.fn(); render(<TradeLocationComposer isAr={false} disabled={false} onSend={onSend} />); open(); locate();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" })); act(() => success(position)); open();
     expect(confirm().disabled).toBe(true); expect(screen.queryByTestId("trade-location-card")).toBeNull(); expect(onSend).not.toHaveBeenCalled();
+  });
+  it("keeps a late GPS fix from replacing a meeting point being entered", () => {
+    render(<TradeLocationComposer isAr={false} disabled={false} onSend={vi.fn()} />);
+    open(); locate();
+    fireEvent.change(screen.getByLabelText("Latitude"), { target: { value: "44.4" } });
+    act(() => success(position));
+    expect(confirm().disabled).toBe(true);
+    expect(screen.queryByTestId("trade-location-card")).toBeNull();
+  });
+  it("opens the pin and coordinates in Waze and offers Google Maps for the same point", () => {
+    render(<TradeLocationCard isAr={false} location={{ version: 1, latitude: -32.1, longitude: 35.2, source: "meeting_point" }} />);
+    const waze = screen.getByRole("link", { name: "Open in Waze" });
+    expect(screen.getByText("Meeting point").closest("a")).toBe(waze);
+    expect(screen.getByText("-32.100000, 35.200000").closest("a")).toBe(waze);
+    const destination = new URL((waze as HTMLAnchorElement).href);
+    expect(destination.origin).toBe("https://www.waze.com");
+    expect(destination.searchParams.get("ll")).toBe("-32.1,35.2");
+    expect(destination.searchParams.get("navigate")).toBe("yes");
+    const google = new URL((screen.getByRole("link", { name: "Google Maps" }) as HTMLAnchorElement).href);
+    expect(google.searchParams.get("destination")).toBe(destination.searchParams.get("ll"));
   });
   it("offers a non-GPS fallback after permission denial, with a second confirmation", async () => {
     const onSend = vi.fn().mockResolvedValue(true); render(<TradeLocationComposer isAr={false} disabled={false} onSend={onSend} />); open(); locate();

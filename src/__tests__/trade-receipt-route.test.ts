@@ -40,3 +40,13 @@ it("returns a private, self-contained Arabic attachment with restrictive securit
 it("does not issue a receipt before completion", async () => {
   mocks.room.mockResolvedValue({ request: {} }); expect((await call()).status).toBe(404);
 });
+it("serves the room-local Hebrew receipt without changing authorization or financial values", async () => {
+  const response = await call("?format=html&download=1&locale=he&role=owner");
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('lang="he" dir="rtl"');
+  expect(html).toContain("קבלת העסקה");
+  expect(html).toContain("405.25");
+  expect(html).not.toContain("PRIVATE");
+  expect(mocks.room).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: "buyer", actorRole: "buyer", markMessagesRead: false }));
+});

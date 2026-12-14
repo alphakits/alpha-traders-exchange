@@ -107,15 +107,30 @@ describe("phone verification delivery selection", () => {
     for (const privateValue of ["+972541234567", "+15551234567", "482901", "ACprivate", "private-token", "private provider message"]) expect(logged).not.toContain(privateValue);
   });
 
-  it("keeps legacy WhatsApp configuration unavailable even when its provider is ready", async () => {
+  it("uses the reviewed authentication sender when WhatsApp is selected and ready", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", "whatsapp");
     mocks.getWhatsAppAuthenticationReadiness.mockReturnValue({ readyToSend: true });
-    expect(getPhoneVerificationProvider()).toBe("disabled");
-    expect(await sendPhoneVerificationCode({ phone: "+972541234567", code: "482901", locale: "ar" })).toMatchObject({ ok: false });
-    expect(mocks.sendWhatsAppAuthenticationCodeWithRetry).not.toHaveBeenCalled();
+    mocks.sendWhatsAppAuthenticationCodeWithRetry.mockResolvedValue({ ok: true, status: "accepted", messageId: "synthetic", attempts: 1 });
+    expect(getPhoneVerificationProvider()).toBe("whatsapp");
+    expect(await sendPhoneVerificationCode({ phone: "+972541234567", code: "482901", locale: "ar" }))
+      .toEqual({ ok: true, provider: "whatsapp", channel: "whatsapp", providerStatus: "accepted" });
+    expect(mocks.sendWhatsAppAuthenticationCodeWithRetry).toHaveBeenCalledExactlyOnceWith({ to: "+972541234567", code: "482901", locale: "ar", maxAttempts: 1 });
     expect(mocks.sendTwilioMessageWithRetry).not.toHaveBeenCalled();
   });
+  it("does not switch to SMS or expose private details after an ambiguous WhatsApp result", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
+    vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", "whatsapp");
+    mocks.getWhatsAppAuthenticationReadiness.mockReturnValue({ readyToSend: true });
+    mocks.sendWhatsAppAuthenticationCodeWithRetry.mockResolvedValue({ ok: false, retryable: true, reason: "timeout",
+      error: "private details +972541234567 482901", attempts: 1 });
+    const result = await sendPhoneVerificationCode({ phone: "+972541234567", code: "482901", channel: "whatsapp" });
+    expect(result).toMatchObject({ ok: false, provider: "whatsapp", supportCode: "OTP_PROVIDER_DELIVERY", retryable: true });
+    expect(mocks.sendTwilioMessageWithRetry).not.toHaveBeenCalled();
+    const publicAndLogText = JSON.stringify([result, mocks.logEvent.mock.calls]);
+    for (const hidden of ["+972541234567", "482901", "private details"]) expect(publicAndLogText).not.toContain(hidden);
+  });
+
   it("fails closed without falling back when WhatsApp approval is not ready", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
     vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", "whatsapp");

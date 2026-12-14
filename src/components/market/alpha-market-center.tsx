@@ -23,7 +23,7 @@ const MarketPriceCharts = dynamic(
 type Locale = "ar" | "en";
 
 function formatPrice(value: number, key: "ethUsdt" | "btcUsdt" | "usdtIls") {
-  if (key === "btcUsdt" || key === "ethUsdt") return `$${value.toLocaleString("en-US", { maximumFractionDigits: key === "ethUsdt" ? 2 : 0 })}`;
+  if (key === "btcUsdt" || key === "ethUsdt") return `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return value > 0 ? `₪${value.toFixed(5)}` : "—";
 }
 
@@ -141,7 +141,7 @@ export function AlphaMarketCenterView({
             <div className="mt-6 flex flex-wrap items-end justify-between gap-4">
               <div>
                 <p className="text-xs uppercase tracking-[0.14em] text-[#9CA3AF]">{currencyText("USD / ILS")}</p>
-                <p className="mt-2 text-4xl font-semibold tracking-tight text-white md:text-5xl"><bdi dir="ltr">{moneyText(formatPrice(heroPair.price, heroPair.key))}</bdi></p>
+                <p className="mt-2 text-4xl font-semibold tracking-tight text-white md:text-5xl"><bdi dir="ltr">{moneyText(formatPrice(heroPair.price, heroPair.key), { preserveMoneyPrecision: true })}</bdi></p>
                 <div className={`mt-3 inline-flex items-center gap-1.5 text-sm ${heroPair.changePercent !== null && heroPair.changePercent >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
                   <ArrowUpRight className={`h-4 w-4 ${heroPair.changePercent !== null && heroPair.changePercent >= 0 ? "" : "rotate-90"}`} />
                   <bdi dir="ltr">{currencyText(formatChange(heroPair.changePercent))}</bdi>
@@ -161,7 +161,7 @@ export function AlphaMarketCenterView({
                 <div key={pair.key} className="rounded-[1.5rem] border border-white/10 bg-black/25 p-4 md:p-5">
                   <p className="text-xs uppercase tracking-[0.14em] text-[#9CA3AF]"><bdi dir="ltr">{currencyText(pair.label)}</bdi></p>
                   <div className="mt-3 flex items-end justify-between gap-3">
-                    <p className="text-2xl font-semibold text-white"><bdi dir="ltr">{moneyText(formatPrice(pair.price, pair.key))}</bdi></p>
+                    <p className="text-2xl font-semibold text-white"><bdi dir="ltr">{moneyText(formatPrice(pair.price, pair.key), { preserveMoneyPrecision: true })}</bdi></p>
                     <div className={`inline-flex items-center gap-1 text-xs ${positive ? "text-emerald-300" : "text-rose-300"}`}>
                       <ArrowUpRight className={`h-3.5 w-3.5 ${positive ? "" : "rotate-90"}`} />
                       <bdi dir="ltr">{currencyText(formatChange(pair.changePercent))}</bdi>

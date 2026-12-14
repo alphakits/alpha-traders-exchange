@@ -109,6 +109,24 @@ describe("trade evidence route privacy and post-commit reliability", () => {
     }));
   });
 
+  it("acknowledges evidence saved during a pause without scheduling lifecycle emails", async () => {
+    mocks.uploadTradeEvidence.mockResolvedValue({
+      request: { id: "request-1", status: "usdt_release_pending", sellerEvidence: { id: "evidence-paused" } },
+      metrics: { autoAdvancedToPaymentSent: false, autoAdvancedToUsdtSent: false, replayed: false },
+    });
+
+    const response = await POST(evidenceRequest({ side: "seller" }), routeContext);
+
+    expect(response.status).toBe(200);
+    expectPrivateNoStore(response);
+    await expect(response.json()).resolves.toMatchObject({
+      request: { status: "usdt_release_pending", sellerEvidence: { id: "evidence-paused" } },
+      metrics: { autoAdvancedToPaymentSent: false, autoAdvancedToUsdtSent: false },
+    });
+    expect(mocks.prepareTradeEventEmails).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
   it("marks successful evidence reads as private and non-cacheable", async () => {
     const response = await GET(readEvidenceRequest(), routeContext);
 

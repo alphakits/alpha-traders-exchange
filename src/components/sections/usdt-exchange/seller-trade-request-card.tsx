@@ -53,6 +53,8 @@ export function SellerTradeRequestCard({ request, workspace }: {
   const dateLocale = isAr ? "ar-IL" : "en-IL";
   const updatedAt = request.updatedAt || request.createdAt;
   const processingLabel = isAr ? "جارٍ التنفيذ..." : "Processing...";
+  const pendingProposal = request.termsProposal?.status === "pending" && !isClosed ? request.termsProposal : null;
+  const currentListing = myListingsById.get(request.listingId);
 
   return (
     <article id={`trade-${request.id}`} className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
@@ -65,13 +67,18 @@ export function SellerTradeRequestCard({ request, workspace }: {
           <span className={`max-w-full rounded-full border px-2.5 py-1 text-[10px] font-semibold leading-4 ${presentation.badgeTone}`}>{currencyText(presentation.badge)}</span>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <p className="text-base font-semibold tabular-nums">{currencyText(`${request.usdtAmount} USDT`)}</p>
-          <p className="text-sm tabular-nums">{currencyText(`${toNumber(request.fiatAmount).toLocaleString("en-IL")} ${request.currency}`)}</p>
+          <p className="text-base font-semibold tabular-nums">{currencyText(`${pendingProposal?.usdtAmount ?? request.usdtAmount} USDT`)}</p>
+          <p className="text-sm tabular-nums">{currencyText(`${toNumber(pendingProposal?.fiatAmount ?? request.fiatAmount).toLocaleString("en-IL")} ${request.currency}`)}</p>
           <time dateTime={updatedAt} className="ms-auto text-xs text-[#9CA3AF]">{new Date(updatedAt).toLocaleDateString(dateLocale)}</time>
         </div>
         {request.priceMode === "buyer_offer" ? (
-          <p className="text-xs font-medium text-[#F4D87A]">{currencyText(isAr ? "عرض سعر" : "Price offer")} · {currencyText(`₪${toNumber(request.pricePerUsdt).toFixed(2)}`)}/<span className="currency-money currency-usdt">USDT</span></p>
+          <p className="text-xs font-medium text-[#F4D87A]">{currencyText(pendingProposal ? (isAr ? "عرضك المقابل" : "Your counter-offer") : (isAr ? "عرض سعر" : "Price offer"))} · {currencyText(`₪${toNumber(pendingProposal?.pricePerUsdt ?? request.pricePerUsdt).toFixed(2)}`)}/<span className="currency-money currency-usdt">USDT</span></p>
         ) : null}
+        {pendingProposal ? <div data-testid="seller-pending-counter-offer" className="rounded-xl border border-sky-300/25 bg-sky-400/10 p-3 text-sm">
+          <p className="font-semibold text-sky-100">{isAr ? "تم إرسال عرضك — بانتظار رد المشتري" : "Offer sent — waiting for the buyer’s response"}</p>
+          <p dir="ltr" className="mt-2 break-words tabular-nums">{currencyText(`${pendingProposal.usdtAmount} USDT · ${pendingProposal.pricePerUsdt} ${request.currency}/USDT · ${pendingProposal.fiatAmount} ${request.currency}`)}</p>
+          <p className="mt-1 text-xs text-[#D1D5DB]">{isAr ? "ستظهر موافقة المشتري هنا تلقائيًا." : "The buyer’s response will appear here automatically."}</p>
+        </div> : null}
         {isCardlessAtm ? (
           <p className="break-words text-sm text-[#D1D5DB]">
             {isAr ? "بنك السحب" : "Withdrawal bank"}: <bdi dir="auto" className="font-semibold text-white">{request.bankName?.trim()
@@ -80,11 +87,11 @@ export function SellerTradeRequestCard({ request, workspace }: {
           </p>
         ) : null}
         <div className="flex gap-2">
-          <Button type="button" size="sm" variant={isClosed ? "secondary" : "default"} className="min-h-11 min-w-0 flex-1 whitespace-normal px-3 text-center"
+          <Button type="button" size="sm" variant={isClosed ? "exchange-secondary" : "exchange"} className="min-h-11 min-w-0 flex-1 whitespace-normal px-3 text-center"
             onMouseEnter={() => handlePrefetchTradeRoom(request.id)} onFocus={() => handlePrefetchTradeRoom(request.id)} onClick={() => handleOpenTradeRoom(request.id)}>
-            {isClosed ? (isAr ? "عرض غرفة التداول" : "View trade room") : isCashTrade ? (isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade") : (isAr ? "فتح غرفة التداول" : "Open trade room")}
+            {isClosed ? (isAr ? "عرض غرفة التداول" : "View trade room") : pendingProposal ? (isAr ? "عرض الاقتراح والمحادثة" : "View offer and chat") : isCashTrade ? (isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade") : (isAr ? "فتح غرفة التداول" : "Open trade room")}
           </Button>
-          <Button type="button" size="sm" variant="secondary" className="min-h-11 gap-1.5 px-3"
+          <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11 gap-1.5 px-3"
             aria-expanded={isExpanded} aria-controls={`seller-trade-details-${request.id}`}
             onClick={() => setSellerExpandedTradeId((previous) => previous === request.id ? null : request.id)}>
             {isExpanded ? (isAr ? "إخفاء" : "Hide") : (isAr ? "التفاصيل" : "Details")}
@@ -111,37 +118,37 @@ export function SellerTradeRequestCard({ request, workspace }: {
               <Link href="/safety-trust" locale={locale} className="inline-flex min-h-11 items-center text-[#93C5FD] underline underline-offset-2">{isAr ? "مركز الأمان والثقة" : "Safety & Trust Center"}</Link>
             </div>
           ) : null}
-          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
+          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} liveListingPrice={currentListing?.price} maximumCounterUsdt={currentListing?.availableAmount} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
           {isPending && commissionBlocked ? (
             <div className="rounded-xl border border-yellow-300/30 bg-yellow-300/10 p-3 text-xs text-yellow-200">
               <p>{isAr ? "سدّد العمولة المستحقة لقبول هذا الطلب." : "Settle your outstanding commission to accept this request."}</p>
-              <Button type="button" size="sm" variant="secondary" className="mt-2 min-h-11" onClick={reviewPayableCommissions}>{isAr ? "عرض العمولة" : "View commission"}</Button>
+              <Button type="button" size="sm" variant="exchange-secondary" className="mt-2 min-h-11" onClick={reviewPayableCommissions}>{isAr ? "دفع العمولة" : "Pay commission"}</Button>
             </div>
           ) : null}
           {isPending ? (
             <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" className="min-h-11"
+              <Button variant="exchange" type="button" size="sm" className="min-h-11"
                 disabled={request.termsProposal?.status === "pending" || commissionBlocked || Boolean(requestActionKey) || (isFaceToFace && !(sellerSafetyAcknowledgements[request.id] ?? false))}
                 onClick={() => handleSellerRequestAction(request.id, "accepted", { safetyAcknowledged: sellerSafetyAcknowledgements[request.id] ?? false })}>
                 {requestActionKey === `${request.id}:accepted` ? processingLabel : request.priceMode === "buyer_offer" ? (isAr ? "قبول عرض السعر" : "Accept Price Offer") : (isAr ? "قبول" : "Accept")}
               </Button>
-              <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "declined")}>
+              <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "declined")}>
                 {requestActionKey === `${request.id}:declined` ? processingLabel : request.priceMode === "buyer_offer" ? (isAr ? "رفض عرض السعر" : "Decline Price Offer") : (isAr ? "رفض" : "Decline")}
               </Button>
             </div>
           ) : null}
           {!isClosed && !isCashTrade && request.status === "payment_sent" ? (
-            <Button type="button" size="sm" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "funds_received")}>
+            <Button variant="exchange" type="button" size="sm" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "funds_received")}>
               {requestActionKey === `${request.id}:funds_received` ? processingLabel : (isAr ? "تأكيد استلام الأموال" : "Confirm Funds Received")}
             </Button>
           ) : null}
           {!isClosed && !isCashTrade && request.status === "funds_received" ? (
-            <Button type="button" size="sm" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "usdt_release_pending")}>
+            <Button variant="exchange" type="button" size="sm" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "usdt_release_pending")}>
               {currencyText(requestActionKey === `${request.id}:usdt_release_pending` ? processingLabel : (isAr ? "بدء إرسال USDT" : "Start USDT Release"))}
             </Button>
           ) : null}
           {!isClosed && !isCashTrade && request.status === "usdt_release_pending" ? (
-            <Button type="button" size="sm" className="min-h-11" disabled={!request.sellerEvidence || Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "usdt_sent")}>
+            <Button variant="exchange" type="button" size="sm" className="min-h-11" disabled={!request.sellerEvidence || Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "usdt_sent")}>
               {currencyText(requestActionKey === `${request.id}:usdt_sent` ? processingLabel : (isAr ? "تحديد USDT كمُرسل" : "Mark USDT Sent"))}
             </Button>
           ) : null}
@@ -152,7 +159,7 @@ export function SellerTradeRequestCard({ request, workspace }: {
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <LocalizedEvidenceFileInput id={`seller-evidence-file-${request.id}`} isAr={isAr} selectedFile={sellerEvidenceFiles[request.id] ?? null}
                   onSelect={(file) => setSellerEvidenceFiles((prev) => ({ ...prev, [request.id]: file }))} />
-                <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={!sellerEvidenceFiles[request.id] || evidenceUploading[`${request.id}:seller`]}
+                <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={!sellerEvidenceFiles[request.id] || evidenceUploading[`${request.id}:seller`]}
                   onClick={() => { const file = sellerEvidenceFiles[request.id]; if (file) void uploadTradeEvidenceFile(request.id, "seller", file); }}>
                   {evidenceUploading[`${request.id}:seller`] ? (isAr ? "جارٍ الرفع..." : "Uploading...") : (isAr ? "رفع الإثبات" : "Upload Evidence")}
                 </Button>
@@ -196,7 +203,7 @@ export function SellerTradeRequestCard({ request, workspace }: {
                 <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void handleSubmitSellerResponse(request); }}>
                   <Textarea aria-label={isAr ? "الرد على تقييم المشتري" : "Respond to buyer review"} placeholder={isAr ? "اكتب ردك على تقييم المشتري" : "Respond to buyer review"}
                     value={sellerResponseDrafts[request.id] ?? ""} onChange={(event) => setSellerResponseDrafts((prev) => ({ ...prev, [request.id]: event.target.value }))} />
-                  <Button type="submit" size="sm" variant="secondary" className="min-h-11 justify-self-start">{isAr ? "إرسال الرد" : "Submit response"}</Button>
+                  <Button type="submit" size="sm" variant="exchange-secondary" className="min-h-11 justify-self-start">{isAr ? "إرسال الرد" : "Submit response"}</Button>
                 </form>
               ) : null}
               {request.sellerResponse ? <div className="text-xs"><p className="font-medium text-white">{isAr ? "رد البائع" : "Seller response"}</p><p className="mt-1 whitespace-pre-wrap break-words">{currencyText(request.sellerResponse.message)}</p></div> : null}

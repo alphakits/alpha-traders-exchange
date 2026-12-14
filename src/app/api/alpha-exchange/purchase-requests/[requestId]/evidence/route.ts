@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { getTradeEvidenceForRequest, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { prepareTradeEventEmails } from "@/lib/marketplace-email-events";
 import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
@@ -40,7 +41,7 @@ function normalizeBase64Payload(value: string) {
 export async function GET(_request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return withPrivateNoStoreHeaders(unauthorized);
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return withPrivateNoStoreHeaders(emailVerificationRequired);
   try {
     const { requestId } = await context.params;
@@ -61,7 +62,13 @@ export async function GET(_request: NextRequest, context: RouteContext) {
 export async function POST(request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return withPrivateNoStoreHeaders(unauthorized);
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, {
+      status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
+    });
+  }
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return withPrivateNoStoreHeaders(emailVerificationRequired);
   const rate = await checkSharedRateLimit({
     headers: request.headers,
@@ -126,19 +133,23 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // Evidence, lifecycle state, in-app notifications, and realtime updates
       // are already committed. Provider preparation must not turn that durable
       // success into a misleading upload failure and a duplicate user retry.
-      logEvent("error", {
-        event: "trade_lifecycle_email_schedule",
-        actorUserId: user.id,
-        actorRole: user.role,
-        resourceId: uploaded.request.id,
-        outcome: "failed",
-        reason: "evidence_post_commit_schedule_failed",
-        metadata: {
-          autoAdvancedToPaymentSent: uploaded.metrics.autoAdvancedToPaymentSent,
-          autoAdvancedToUsdtSent: uploaded.metrics.autoAdvancedToUsdtSent,
-          errorType: emailScheduleError instanceof Error ? emailScheduleError.name : typeof emailScheduleError,
-        },
-      });
+      try {
+        logEvent("error", {
+          event: "trade_lifecycle_email_schedule",
+          actorUserId: user.id,
+          actorRole: user.role,
+          resourceId: uploaded.request.id,
+          outcome: "failed",
+          reason: "evidence_post_commit_schedule_failed",
+          metadata: {
+            autoAdvancedToPaymentSent: uploaded.metrics.autoAdvancedToPaymentSent,
+            autoAdvancedToUsdtSent: uploaded.metrics.autoAdvancedToUsdtSent,
+            errorType: emailScheduleError instanceof Error ? emailScheduleError.name : typeof emailScheduleError,
+          },
+        });
+      } catch {
+        // Diagnostics cannot turn a committed evidence upload into a failure.
+      }
     }
     const routeMs = Date.now() - routeStartedAt;
     if (allowsRuntimeDiagnostics() && process.env.ALPHA_EXCHANGE_DEBUG_TRADE_ROOM === "1") {

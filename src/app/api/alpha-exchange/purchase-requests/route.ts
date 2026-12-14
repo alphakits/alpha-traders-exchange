@@ -11,6 +11,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/structured-logging";
 import { prepareTradeEventEmails } from "@/lib/marketplace-email-events";
 import { tradeDestination } from "@/lib/action-destinations";
+import { ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
 
 // These are deliberately fixed messages for typed canonical trade blockers.
 // Do not expose arbitrary error.details or storage/driver exception text.
@@ -51,7 +52,10 @@ export async function GET() {
   const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
   if (emailVerificationRequired) return emailVerificationRequired;
   const requests = await getMyPurchaseRequests(user.id, user.role);
-  return NextResponse.json({ requests }, {
+  // The collection uses references only after actor sanitization; Trade Room
+  // reads retain their original media and complete conversation history.
+  const responseRequests = user.role === "owner" ? ownerDashboardPurchaseRequests(requests) : requests;
+  return NextResponse.json({ requests: responseRequests }, {
     status: 200,
     headers: { "Cache-Control": "private, no-store, max-age=0", Pragma: "no-cache" },
   });
@@ -192,6 +196,7 @@ export async function POST(request: NextRequest) {
       buyerName,
       buyerReceivingWalletAddress,
       receivingNetwork: body?.receivingNetwork == null ? undefined : String(body.receivingNetwork),
+      cardlessReleaseOnAcceptance: body?.cardlessReleaseOnAcceptance === true,
       cardlessWithdrawalCode: String(body?.cardlessWithdrawalCode ?? ""),
       cardlessVerificationKind: String(body?.cardlessVerificationKind ?? ""),
       cardlessVerificationValue: String(body?.cardlessVerificationValue ?? ""),
@@ -256,6 +261,13 @@ export async function POST(request: NextRequest) {
       },
     );
   } catch (error) {
+    if (error instanceof TradeBlockedError && ["WHATSAPP_VERIFICATION_REQUIRED", "TRADE_PARTICIPANT_UNAVAILABLE"].includes(error.code)) {
+      const self = error.code === "WHATSAPP_VERIFICATION_REQUIRED";
+      const message = resolveSupportedRequestLocale(request.headers, "en") === "ar"
+        ? self ? "تحقّق من رقم واتساب قبل بدء صفقة جديدة." : "الطرف الآخر غير متاح حاليًا لصفقات جديدة."
+        : error.message;
+      return denied(message, self ? 403 : 409, error.code);
+    }
     if (error instanceof PrivateContactError) {
       const message = resolveSupportedRequestLocale(request.headers, "en") === "ar"
         ? "أضف رقم هاتف أو واتساب صالحًا في ملفك الشخصي حتى يتمكن المالك من التواصل معك عند الحاجة. الرقم خاص بك وبالمالك فقط."

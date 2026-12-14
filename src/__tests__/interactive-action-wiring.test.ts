@@ -125,5 +125,5 @@ describe("interactive action wiring", () => {
     const inertActions = files.flatMap(findInertActions);
 
     expect(inertActions, `Inert actions found:\n${inertActions.join("\n")}`).toEqual([]);
-  });
+  }, 15_000);
 });

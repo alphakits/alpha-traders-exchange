@@ -1,7 +1,9 @@
 // @vitest-environment node
 
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import mobilePackage from "../../apps/mobile/package.json";
 import { describe, expect, it } from "vitest";
 
 function source(path: string) {
@@ -15,7 +17,8 @@ describe("mobile website parity", () => {
     const websiteBridge = source("src/components/mobile/native-app-bridge.tsx");
     const navigation = source("apps/mobile/src/web/website-navigation.ts");
     const nativeNotifications = source("apps/mobile/src/notifications/native-notifications.ts");
-    const mobilePackage = source("apps/mobile/package.json");
+    const mobileRequire = createRequire(join(process.cwd(), "apps/mobile/package.json"));
+    const sdkNotifications = mobileRequire("expo/bundledNativeModules.json")["expo-notifications"];
     const mobileConfig = source("apps/mobile/app.json");
     const installedIphoneWorkflow = source("apps/mobile/.eas/workflows/iphone-installed-preview.yml");
 
@@ -61,9 +64,10 @@ describe("mobile website parity", () => {
     expect(shell).toContain("setSource({ uri: targetUrl })");
     expect(nativeNotifications).toContain("ExecutionEnvironment.StoreClient");
     expect(navigation).toContain('https://www.alphatraders.co.il');
-    expect(mobilePackage).toContain('"react-native-webview": "13.16.1"');
-    expect(mobilePackage).toContain('"expo-notifications": "~57.0.25"');
-    expect(mobilePackage).toContain('"expo-store-review": "~57.0.3"');
+    expect(mobilePackage.dependencies["react-native-webview"]).toBe("13.16.1");
+    expect(sdkNotifications).toMatch(/^~\d+\.\d+\.\d+$/);
+    expect(mobilePackage.dependencies["expo-notifications"]).toBe(sdkNotifications);
+    expect(mobilePackage.dependencies["expo-store-review"]).toBe("~57.0.3");
     expect(mobileConfig).toContain('"icon": "../../public/images/brand/alpha-traders-app-icon-1024.png"');
     expect(mobileConfig).toContain('"foregroundImage": "../../public/images/brand/alpha-traders-app-icon-maskable-1024.png"');
     expect(mobileConfig).toContain('"expo-notifications"');

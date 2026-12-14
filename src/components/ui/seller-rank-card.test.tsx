@@ -9,15 +9,15 @@ describe("seller rank card", () => {
     const { container } = render(<SellerRankCard summary={summary} locale={locale} />);
     expect(screen.getByRole("heading", { name: locale === "ar" ? "بائع فضي" : "Silver Seller" })).toBeTruthy();
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("66");
-    expect(container.textContent).toContain("38,000 USDT");
-    expect(container.textContent).toContain("12,000 USDT");
+    expect(container.textContent).toContain("38,000.00 USDT");
+    expect(container.textContent).toContain("12,000.00 USDT");
     expect(container.querySelectorAll(".currency-usdt")).toHaveLength(2);
     expect(screen.getByText(locale === "ar" ? "بائع ذهبي" : "Gold Seller")).toBeTruthy();
   });
   it("does not invent zero sales while loading or after a failed initial read", () => {
     const { container, rerender } = render(<SellerRankCard locale="en" />);
     expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
-    expect(container.textContent).not.toContain("0 USDT");
+    expect(container.textContent).not.toContain("0.00 USDT");
     rerender(<SellerRankCard locale="en" error />);
     expect(screen.getByRole("status").textContent).toContain("could not be loaded");
   });

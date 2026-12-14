@@ -4,7 +4,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { BadgeDollarSign, BookOpen, CalendarCheck, Check, ChevronDown, Copy, ExternalLink, Flag, Info, Landmark, ListChecks, Shield, Target, Wallet } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import { currencyText } from "@/components/ui/currency-text";
-import { REVIEWED_ON, usd, type Localized, type PropFirm } from "@/lib/prop-firms/types";
+import { REVIEWED_ON, reviewedDate, usd, type Localized, type PropFirm } from "@/lib/prop-firms/types";
 import { PayoutCalculator } from "./payout-calculator";
 import s from "./prop-firms.module.css";
 
@@ -25,6 +25,7 @@ export function FirmGuide({ firm, navigation, locale, initialProgram, initialSiz
   const tier = program.tiers.find(t => t.size === size) ?? program.tiers[0];
   const direct = tier.targets.length === 0;
   const topstep = firm.slug === "topstep";
+  const monthlyPrice = topstep || program.pricePeriod === "monthly";
   const currentPrice = topstep && billing === "no-activation" ? tier.noActivationPrice : tier.price;
   const sources = [...new Map([...program.sources, ...firm.sources].map(source => [source.url, source])).values()];
   function select(programValue: string, sizeValue: number) {
@@ -50,7 +51,7 @@ export function FirmGuide({ firm, navigation, locale, initialProgram, initialSiz
       <p className={s.eyebrow}>{choose("THE ALPHA GUIDE", "دليل ألفا")}<span>•</span>{firm.market[locale]}</p>
       <div className={s.firmTitle}><span className={s.monogram}>{firm.short}</span><h1 dir="ltr">{firm.name}</h1></div>
       <p>{firm.description[locale]}</p>
-      <div className={s.meta}><span><CalendarCheck size={14} />{choose("Reviewed", "آخر مراجعة")} <time dateTime={REVIEWED_ON}>28 Sep 2026</time></span><span><BookOpen size={14} />{choose("Linked to official rules", "مرتبط بالمصادر الرسمية")}</span></div>
+      <div className={s.meta}><span><CalendarCheck size={14} />{choose("Reviewed", "آخر مراجعة")} <time dateTime={REVIEWED_ON}>{reviewedDate(locale)}</time></span><span><BookOpen size={14} />{choose("Linked to official rules", "مرتبط بالمصادر الرسمية")}</span></div>
       <div className={s.actions}>
         <a href="#payout-calculator" className={`${s.button} ${s.primary}`}><Wallet size={15} />{choose("Estimate my payout", "احسب سحبك")}</a>
         <a href={firm.website} target="_blank" rel="noopener noreferrer" className={s.button}>{choose("Official website", "موقع الشركة")}<ExternalLink size={14} /></a>
@@ -77,7 +78,7 @@ export function FirmGuide({ firm, navigation, locale, initialProgram, initialSiz
       <div className={s.sections}>
         <Panel icon={<BadgeDollarSign />} title={choose("What does it cost?", "قديش تكلفة الحساب؟")} open>
           {topstep && <label className={s.field} htmlFor="topstep-billing">{choose("Combine billing path", "مسار دفع Combine")}<select id="topstep-billing" value={billing} onChange={event => setBilling(event.target.value)}><option value="standard">Standard · {choose("activation fee", "رسوم تفعيل")}</option><option value="no-activation">No Activation Fee · {choose("no activation charge", "بدون رسوم تفعيل")}</option></select></label>}
-          {currentPrice !== undefined ? <div className={s.price}><span className={s.money}>{usd(currentPrice)}</span><small>{currencyText(choose(topstep ? "/ month · base price" : "base price · one time", topstep ? "/ شهر · السعر الأساسي" : "سعر أساسي · مرة واحدة"))}</small></div> : <p className={s.notice}>{currencyText(choose("The current price is quoted in the official account selector. Check your size, platform and add-ons before payment.", "السعر الحالي يظهر باختيار الحساب على موقع الشركة. تأكد من الحجم والمنصة والإضافات قبل الدفع."))}</p>}
+          {currentPrice !== undefined ? <div className={s.price}><span className={s.money}>{new Intl.NumberFormat(locale, { style: "currency", currency: program.priceCurrency ?? "USD" }).format(currentPrice)}</span><small>{currencyText(choose(monthlyPrice ? "/ month · base price" : "base price · one time", monthlyPrice ? "/ شهر · السعر الأساسي" : "سعر أساسي · مرة واحدة"))}</small></div> : <p className={s.notice}>{currencyText(choose("The current price is quoted in the official account selector. Check your size, platform and add-ons before payment.", "السعر الحالي يظهر باختيار الحساب على موقع الشركة. تأكد من الحجم والمنصة والإضافات قبل الدفع."))}</p>}
           {topstep && <p>{currencyText(choose(`Activation after passing: ${billing === "standard" ? "$149" : "$0"} per XFA.`, `التفعيل بعد النجاح: ${billing === "standard" ? "$149" : "$0"} لكل XFA.`))}</p>}
           {list([program.pricing, program.activation])}
           <a className={s.button} style={{ marginTop: 16 }} href={firm.website} target="_blank" rel="noopener noreferrer">{currencyText(choose("Check the current quote", "افحص السعر الحالي"))}<ExternalLink size={13} /></a>
@@ -106,8 +107,15 @@ export function FirmGuide({ firm, navigation, locale, initialProgram, initialSiz
         </Panel>
         <Panel icon={<Landmark />} title={choose("04 · Where the money arrives", "04 · كيف ووين بتستلم المصاري؟")}>{list(firm.receiving)}</Panel>
         <Panel icon={<ListChecks />} title={choose("Rules you should not miss", "قواعد مهم ما تفوتك")}>{list([...program.cautions, ...firm.important])}</Panel>
+        <section aria-labelledby="firm-faq">
+          <h2 className={s.sectionTitle} id="firm-faq">{choose("Frequently asked questions", "الأسئلة الشائعة")}</h2>
+          {firm.faqs.map(({ question, answer }) => <Panel key={question.en} icon={<BookOpen />} title={question[locale]}>
+            <p>{currencyText(answer[locale])}</p>
+          </Panel>)}
+        </section>
         <Panel icon={<BookOpen />} title={choose("Official sources & review date", "المصادر الرسمية وتاريخ المراجعة")}>
-          <p className={s.subtle}>{currencyText(choose("Reviewed on 28 September 2026. Prices, availability and account versions can change. This guide does not automatically update when a firm changes its terms.", "تمت المراجعة في 28 سبتمبر 2026. الأسعار والتوافر ونسخ الحسابات ممكن تتغير. الدليل لا يتحدث تلقائياً عند تغيير الشركة لشروطها."))}</p>
+          <p className={s.subtle}>{currencyText(choose("Check the terms for your purchase date and account version in the official sources below. Prices and availability can change.", "راجع المصادر الرسمية أدناه للشروط الخاصة بتاريخ الشراء ونسخة حسابك. الأسعار والتوافر قد يتغيّران."))}</p>
+          <p>{choose("Sources checked", "تاريخ مراجعة المصادر")} <time dateTime={REVIEWED_ON}>{reviewedDate(locale)}</time></p>
           <ul className={s.sourceList}>{sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer"><span dir="ltr">{source.title}</span><ExternalLink size={14} /></a></li>)}</ul>
         </Panel>
       </div>

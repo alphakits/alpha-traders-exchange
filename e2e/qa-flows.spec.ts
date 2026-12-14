@@ -1,6 +1,7 @@
 import { test, expect, request as playwrightRequest, type APIRequestContext, type Page } from "@playwright/test";
 import { resolveBuyerFixture, cleanupBuyerFixture, type BuyerFixture } from "./support/buyer-fixture";
 import { provisionQaWorld, cleanupQaWorld, type QaWorld } from "./support/qa-accounts";
+import { confirmMobileCommissionPayment } from "./support/owner-commission-payment";
 import { E2E_BASE_URL } from "./support/base-url";
 
 const TEST_SUPPORT_HEADERS = { "x-alpha-test-support": "enabled" };
@@ -111,7 +112,7 @@ test.describe("Admin flow · Listing Reliability", () => {
 });
 
 test.describe("Admin flow · mobile commission settlement", () => {
-  test("keeps each commission and its Mark Paid action together on an iPhone viewport", async ({ page }) => {
+  test("keeps the unpaid balance and shows why manual confirmation requires durable storage on an iPhone viewport", async ({ page }) => {
     const state = await readState(page.request);
     const now = new Date();
     const commissionId = `qa-mobile-commission-${world!.seller.id}`;
@@ -138,39 +139,17 @@ test.describe("Admin flow · mobile commission settlement", () => {
     ];
     await writeState(page.request, state);
     await login(page.request, process.env.E2E_OWNER_EMAIL!, process.env.E2E_OWNER_PASSWORD!);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/en/admin/alpha-exchange?section=commissions&commission=${encodeURIComponent(commissionId)}`);
-
-    const card = page.getByTestId(`commission-card-${commissionId}`);
-    await expect(card).toBeVisible();
-    await expect(card.getByText("QA Seller")).toBeVisible();
-    await expect(card.getByText("4.180001 USDT")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Mark Paid" })).toBeVisible();
-    const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(horizontalOverflow, "admin commissions must not overflow horizontally on iPhone").toBeLessThanOrEqual(1);
-
-    await card.getByRole("button", { name: "Mark Paid" }).click();
-    const dialog = page.getByRole("dialog", { name: "Confirm commission payment" });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByText("QA Seller")).toBeVisible();
-    await dialog.getByLabel("Payment reference or reason").fill("Received via Binance internal transfer 410678442518.");
-    await dialog.getByRole("button", { name: "Confirm & Mark Paid" }).click();
-
-    await expect(dialog).toBeHidden();
-    await expect(card.getByText("Payment settled")).toBeVisible();
-    await expect(page.getByText("Commission marked paid.", { exact: true })).toBeVisible();
-
+    const { card, dialog, response } = await confirmMobileCommissionPayment(page, commissionId);
+    expect(response.status()).toBe(400);
+    expect(await response.json()).toMatchObject({ commandOutcome: "rejected", mutationAttempted: false });
+    await expect(dialog.getByRole("alert")).toContainText("Manual commission resolution is temporarily unavailable");
+    await expect(card.getByText("Payment settled")).toHaveCount(0);
     const persisted = await readState(page.request);
-    const savedCommission = ((persisted.commissionRecords as Array<Record<string, unknown>> | undefined) ?? [])
-      .find((record) => record.id === commissionId);
-    expect(savedCommission).toMatchObject({
-      paymentStatus: "paid",
-      paymentVerificationStatus: "verified",
-      paymentVerificationNotes: "Received via Binance internal transfer 410678442518.",
-    });
-    const confirmation = ((persisted.notifications as Array<Record<string, unknown>> | undefined) ?? [])
-      .find((notification) => notification.userId === world!.seller.id && notification.title === "Commission marked paid");
-    expect(confirmation).toBeTruthy();
+    const saved = (persisted.commissionRecords as Array<Record<string, unknown>>).find(record => record.id === commissionId);
+    expect(saved).toMatchObject({ paymentStatus: "overdue", commissionAmount: 4.18, paymentExpectedAmount: 4.180001 });
+    expect(saved).not.toHaveProperty("ownerResolution");
+    const notices = (persisted.notifications as Array<Record<string, unknown>>).filter(item => item.userId === world!.seller.id && item.reason === "commission_owner_resolution");
+    expect(notices).toHaveLength(0);
   });
 });
 

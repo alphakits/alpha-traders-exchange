@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { openTradeDispute } from "@/lib/alpha-exchange-store";
 import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { canContinueFundedTrade } from "@/lib/funded-trade-access";
+import { isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 
 const PRIVATE_NO_STORE_HEADERS = {
@@ -12,7 +14,7 @@ export async function POST(request: NextRequest) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
   const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
-  if (emailVerificationRequired) return emailVerificationRequired;
+  if (emailVerificationRequired && !isMarketplaceWhatsAppVerificationRequired()) return emailVerificationRequired;
   const rate = await checkSharedRateLimit({
     headers: request.headers,
     key: "exchange:dispute-open",
@@ -30,6 +32,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const purchaseRequestId = String(body.purchaseRequestId ?? "").trim();
+    if (emailVerificationRequired && !await canContinueFundedTrade(user, purchaseRequestId)) return emailVerificationRequired;
     const reason = String(body.reason ?? "").trim().slice(0, 2000);
     if (!purchaseRequestId) {
       return NextResponse.json({ error: "purchaseRequestId is required." }, { status: 400, headers: PRIVATE_NO_STORE_HEADERS });

@@ -9,9 +9,10 @@ import { accountRoleIdentity } from "@/lib/account-role-identity";
 
 const PROFILE_RESPONSE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
 
-type ProfileErrorCode = "PRIVATE_CONTACT_REQUIRED" | "PROFILE_NAME_COOLDOWN" | "PROFILE_RATE_LIMITED" | "FULL_NAME_REQUIRED" | "PROFILE_UPDATE_FAILED";
+type ProfileErrorCode = "PRIVATE_CONTACT_REQUIRED" | "PROFILE_NAME_COOLDOWN" | "PROFILE_RATE_LIMITED" | "FULL_NAME_REQUIRED" | "PROFILE_UPDATE_FAILED" | "PROFILE_ACCOUNT_CHANGED";
 
 const PROFILE_ERROR_COPY: Record<ProfileErrorCode, { ar: string; en: string }> = {
+  PROFILE_ACCOUNT_CHANGED: { ar: "تغيّر الحساب. حدّث الصفحة وحاول مجددًا.", en: "Account changed. Refresh the page and try again." },
   PRIVATE_CONTACT_REQUIRED: { ar: "أدخل رقم هاتف أو واتساب صالحًا مع رمز الدولة. الرقم خاص بك وبمالك المنصة فقط.", en: "Enter a valid phone or WhatsApp number with its country code. Only you and the owner can see it." },
   PROFILE_NAME_COOLDOWN: {
     ar: "يمكنك تغيير اسم ملفك الشخصي مرة واحدة كل 7 أيام.",
@@ -67,7 +68,7 @@ function roleLabelFor(variant: RoleBadgeVariant): "Guest" | "Student" | "Buyer" 
   return "Guest";
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const routeStartedAt = Date.now();
   const timeline: Array<{ name: string; startTime: number; endTime: number; durationMs: number }> = [];
   const authStartedAt = Date.now();
@@ -80,6 +81,8 @@ export async function GET() {
     durationMs: Math.max(0, authEndedAt - authStartedAt),
   });
   if (!user) return unauthorized;
+  const expectedUserId = request?.headers.get("x-alpha-expected-user-id");
+  if (request && expectedUserId && expectedUserId !== user.id) return profileError(request, "PROFILE_ACCOUNT_CHANGED", 409);
 
   const profileLoadStartedAt = Date.now();
   const payload = await getAccountProfileData(user.id);
@@ -117,6 +120,8 @@ export async function PATCH(request: NextRequest) {
   const routeStartedAt = Date.now();
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) return profileError(request, "PROFILE_ACCOUNT_CHANGED", 409);
   const rate = await checkSharedRateLimit({ headers: request.headers, key: "auth:profile-update", identifier: user.id, maxRequests: 20, windowMs: 60_000 });
   if (!rate.allowed) {
     return profileError(request, "PROFILE_RATE_LIMITED", 429, { "Retry-After": String(rate.retryAfterSeconds) });

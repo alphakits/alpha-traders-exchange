@@ -1,15 +1,18 @@
+import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest } from "next/server";
 import {
   canPublishListings,
-  createMarketplaceListing,
+  createMarketplaceListingWithOutcome,
   getMyMarketplaceListings,
   getSellerListingWorkspaceSummary,
 } from "@/lib/alpha-exchange-store";
+import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { requireMobileApiUser } from "@/lib/mobile-api-auth";
 import {
   createMobileRequestId,
   mobileError,
+  mobileMarketplaceAccessError,
   mobileJson,
   mobilePaginationResult,
   parseMobileClientMetadata,
@@ -18,7 +21,7 @@ import {
   resolveMobileLocale,
 } from "@/lib/mobile-api";
 import {
-  MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+  getListingBankSelectionLimit,
   parseIsraeliBankSelection,
   serializeIsraeliBankSelection,
 } from "@/lib/israeli-banks";
@@ -97,6 +100,7 @@ export async function GET(request: NextRequest) {
         openTradeCount: rawSummary.openTradeCount,
         pendingCommissionCount: rawSummary.pendingCommissionCount,
         canCreateListing: rawSummary.canCreateListing,
+        ...(!rawSummary.canCreateListing && needsMarketplaceWhatsAppVerification(auth.user) ? { requiresWhatsAppVerification: true } : {}),
       },
     }, requestId);
   } catch (error) {
@@ -137,6 +141,8 @@ export async function POST(request: NextRequest) {
     const body = await readMobileJsonBody(request);
     if (body?.bankTransferProvider === "wise" || body?.wiseAccountId) return mobileError("INVALID_REQUEST", requestId, locale, 400);
     if (!body) return mobileError("INVALID_REQUEST", requestId, locale, 400);
+    const clientOperationId = body.clientOperationId;
+    if (clientOperationId !== undefined && typeof clientOperationId !== "string") return mobileError("INVALID_REQUEST", requestId, locale, 400);
     const availableAmount = String(body.availableAmount ?? "").trim();
     const price = normalizeListingPrice(String(body.price ?? "").trim()) ?? "";
     const currency = String(body.currency ?? "ILS").trim().slice(0, 10).toUpperCase() || "ILS";
@@ -170,16 +176,17 @@ export async function POST(request: NextRequest) {
       return mobileError("INVALID_REQUEST", requestId, locale, 400);
     }
     if (requiresIsraeliBankSelection(paymentMethods)) {
-      if (!banks.length || banks.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
+      if (!banks.length || banks.length > getListingBankSelectionLimit(paymentMethods)) {
         return mobileError("INVALID_REQUEST", requestId, locale, 400);
       }
     }
-    const marketRate = currency === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
-    if (getListingPriceValidationError({ price, currency, marketRate })) {
-      return mobileError("INVALID_REQUEST", requestId, locale, 400);
+    if (clientOperationId === undefined) {
+      const marketRate = currency === "ILS" ? await fetchUsdIlsMarketRate() : undefined;
+      if (getListingPriceValidationError({ price, currency, marketRate })) return mobileError("INVALID_REQUEST", requestId, locale, 400);
     }
 
-    const listing = await createMarketplaceListing({
+    const { listing, created } = await createMarketplaceListingWithOutcome({
+      clientOperationId,
       sellerId: auth.user.id,
       sellerDisplayName: auth.user.fullName,
       availableAmount,
@@ -198,9 +205,17 @@ export async function POST(request: NextRequest) {
       acceptedCommissionPolicy: true,
       actorUserId: auth.user.id,
     });
-    return mobileJson({ listing: toMobileSellerListing(listing) }, requestId, { status: 201 });
+    if (created) scheduleListingPublicationEmails(listing);
+    return mobileJson({ listing: toMobileSellerListing(listing) }, requestId, { status: created ? 201 : 200 });
   } catch (error) {
     if (error instanceof FxReferenceUnavailableError) return mobileError("SERVICE_UNAVAILABLE", requestId, locale, 503);
+    if (error instanceof Error && error.name === "ListingPublicationConflictError") {
+      return mobileError("LISTING_ACTION_NOT_ALLOWED", requestId, locale, 409, {
+        message: locale === "ar" ? "سبق نشر إعلان ببيانات مختلفة باستخدام هذا الطلب. تحقق من إعلاناتك." : "This publish request was already used with different details. Check your listings.",
+      });
+    }
+    const access = mobileMarketplaceAccessError(error);
+    if (access) return mobileError(access.code, requestId, locale, access.status);
     logEvent("error", {
       event: "mobile_seller_listing_create",
       outcome: "failed",

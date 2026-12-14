@@ -1,3 +1,5 @@
+import type { MobileSellerListingStatus } from "@alpha-traders/contracts";
+
 export const messages = {
   en: {
     brand: "ALPHA TRADERS",
@@ -940,3 +942,18 @@ export const messages = {
 } as const;
 
 export type MessageKey = keyof typeof messages.en;
+
+export function listingStatusKey(status: MobileSellerListingStatus): MessageKey {
+  const keys: Record<MobileSellerListingStatus, MessageKey> = {
+    draft: "statusDraft",
+    active: "statusActive",
+    paused: "statusPaused",
+    matched: "statusMatched",
+    in_trade: "statusInTrade",
+    expired: "statusExpired",
+    completed: "statusCompleted",
+    cancelled: "statusCancelled",
+    closed: "statusClosed",
+  };
+  return keys[status];
+}

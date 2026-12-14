@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { RealtimeEvent } from "@/lib/realtime";
+
 const mocks = vi.hoisted(() => {
   const unsubscribe = vi.fn();
   return {
     getNotificationsForUser: vi.fn(),
     getNotificationRevisionForUser: vi.fn(),
     requireApiUser: vi.fn(),
-    subscribeRealtimeEvents: vi.fn(() => unsubscribe),
+    subscribeRealtimeEvents: vi.fn<(handler: (event: RealtimeEvent) => void) => typeof unsubscribe>(() => unsubscribe),
     unsubscribe,
   };
 });
@@ -118,6 +120,24 @@ describe("notification SSE reconciliation", () => {
 
     controller.abort();
     await reader.cancel();
+  });
+
+  it.each([false, true])("sends a public listing refresh signal only on opted-in market connections (%s)", async optedIn => {
+    const controller = new AbortController();
+    const url = "http://localhost/api/alpha-exchange/notifications/stream" + (optedIn ? "?marketplace=1" : "");
+    const response = await GET(new NextRequest(url, { signal: controller.signal }));
+    const reader = response.body!.getReader();
+    await reader.read(); // Initial notification snapshot.
+    const handler = mocks.subscribeRealtimeEvents.mock.calls[0][0];
+    handler({ type: "listing.status_changed", recipientUserId: "private-seller", payload: { listingId: "private", status: "active" } });
+    handler({ type: "listing.status_changed", payload: { listingId: "draft", status: "draft" } });
+    handler({ type: "listing.status_changed", payload: { listingId: "new-live-listing", status: "active" } });
+    controller.abort();
+    if (optedIn) {
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("event: marketplace-changed\ndata: {}\n\n");
+    }
+    expect((await reader.read()).done).toBe(true);
+    expect(mocks.getNotificationsForUser).toHaveBeenCalledTimes(1);
   });
 
   it("skips the enriched snapshot while the recipient revision is unchanged", async () => {

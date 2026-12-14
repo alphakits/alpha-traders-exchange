@@ -1,11 +1,15 @@
 "use client";
 
+import { recoveryFeeCollectionAvailable } from "@/lib/recovery-fee-payments";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { currencyText } from "@/components/ui/currency-text";
 import { GroupedDecimalInput } from "@/components/sections/usdt-exchange/usdt-number-input";
 import { useActionDialog } from "@/components/ui/use-action-dialog";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
-import { useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { acknowledgesOwnerDashboardAction, executeOwnerDashboardAction, isOwnerDashboardActionInFlight, ownerDashboardRequestForOperation, prepareOwnerDashboardAction } from "@/lib/owner-dashboard-action";
+import { finishOwnerPendingOperation, readOwnerPendingOperations } from "@/lib/owner-pending-operation";
+import { readOwnerDashboardJson } from "@/lib/owner-dashboard-read";
 import { AlertTriangle, CheckCircle2, FileText, Gavel, ShieldAlert, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -92,6 +96,14 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
   const { actionDialog, confirmAction } = useActionDialog(isAr, sellerId);
   const [status, setStatus] = useState<EnforcementStatus>(initialStatus);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef<string | null>(null);
+  const activeSeller = useRef(sellerId);
+  activeSeller.current = sellerId;
+  const mounted = useRef(true);
+  const readGeneration = useRef(0);
+  const [recoveryPending, setRecoveryPending] = useState(false);
+  const [accessLost, setAccessLost] = useState(false);
+  const [notice, setNotice, noticeFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [error, setError, errorFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [issueFeeOpen, setIssueFeeOpen] = useState(false);
   const [issueFeeAmount, setIssueFeeAmount] = useState("150");
@@ -101,18 +113,93 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
   const evidenceInputId = useId();
   const evidenceInputRef = useRef<HTMLInputElement>(null);
 
+  const updateRecovery = useCallback(() => {
+    try {
+      const pending = readOwnerPendingOperations().find(operation =>
+        operation.targetId === "dashboard:/api/alpha-exchange/admin/sellers/" + encodeURIComponent(sellerId) + "/enforcement");
+      setRecoveryPending(Boolean(pending));
+      return pending;
+    } catch {
+      setRecoveryPending(true);
+      return undefined;
+    }
+  }, [sellerId]);
+
+  const refreshStatus = useCallback(async () => {
+    const generation = ++readGeneration.current;
+    try {
+      const response = await readOwnerDashboardJson("/api/alpha-exchange/admin/sellers/" + encodeURIComponent(sellerId) + "/profile" as `/api/alpha-exchange/admin/sellers/${string}/profile`);
+      if (!mounted.current || generation !== readGeneration.current || activeSeller.current !== sellerId) return;
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) {
+          setAccessLost(true);
+          setStatus({ restricted: false, blockReason: null, recentAuditEntries: [], totalCases: 0 });
+        }
+        throw new Error("read_failed");
+      }
+      const data = response.payload as { profile?: { sellerId?: string; ownerTools?: { marketplaceEnforcement?: EnforcementStatus } } } | null;
+      const current = data?.profile?.ownerTools?.marketplaceEnforcement;
+      if (data?.profile?.sellerId !== sellerId || !current || typeof current.restricted !== "boolean"
+        || (current.blockReason !== null && typeof current.blockReason !== "string")
+        || !Array.isArray(current.recentAuditEntries) || !Number.isFinite(current.totalCases)
+        || [current.activeRecord, current.latestRecord].some(record => record && (record.sellerId !== sellerId
+          || !Number.isFinite(record.feeAmount) || record.feeCurrency !== "USDT"))
+        || current.recentAuditEntries.some(entry => !entry || entry.sellerId !== sellerId
+          || typeof entry.id !== "string" || typeof entry.action !== "string" || typeof entry.createdAt !== "string"
+          || (entry.reason !== undefined && typeof entry.reason !== "string"))) throw new Error("invalid_response");
+      setStatus(current);
+      const pending = updateRecovery();
+      const request = pending ? ownerDashboardRequestForOperation(pending) : null;
+      if (pending && request && !isOwnerDashboardActionInFlight(pending.id)
+        && acknowledgesOwnerDashboardAction(request, { enforcement: current })) {
+        finishOwnerPendingOperation(pending.id, "clear");
+        updateRecovery();
+        setError(null);
+        setNotice(isAr ? "✅ تم تحديث حالة البائع." : "✅ Seller status updated.");
+        setIssueFeeOpen(false);
+      }
+    } catch {
+      if (mounted.current && generation === readGeneration.current) setError(isAr
+        ? "تعذّر تحديث الحالة الآن. لن يُعاد تنفيذ أي إجراء تلقائيًا."
+        : "Could not refresh the status yet. No action will be repeated automatically.");
+    }
+  }, [isAr, sellerId, setError, setNotice, updateRecovery]);
+
+  useEffect(() => {
+    mounted.current = true;
+    setStatus(initialStatus);
+    setBusy(busyRef.current === sellerId);
+    setAccessLost(false);
+    updateRecovery();
+    return () => { mounted.current = false; readGeneration.current += 1; };
+  }, [initialStatus, sellerId, updateRecovery]);
+
+  useEffect(() => {
+    if (!recoveryPending) return;
+    let cancelled = false, attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      await refreshStatus();
+      if (!cancelled && ++attempts < 3) timer = setTimeout(check, 4000);
+    };
+    timer = setTimeout(check, 1000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [recoveryPending, refreshStatus]);
+
   async function fileToDataUrl(file: File) {
     return new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
+      const fail = () => reject(new Error(isAr ? "تعذرت قراءة ملف الإثبات." : "Could not read evidence file."));
+      const timer = window.setTimeout(() => { fail(); reader.abort(); }, 10_000);
       reader.onload = () => {
-        if (typeof reader.result === "string") {
-          resolve(reader.result);
-          return;
-        }
-        reject(new Error(isAr ? "تعذرت قراءة ملف الإثبات." : "Could not read evidence file."));
+        window.clearTimeout(timer);
+        if (typeof reader.result === "string") resolve(reader.result);
+        else fail();
       };
-      reader.onerror = () => reject(new Error(isAr ? "تعذرت قراءة ملف الإثبات." : "Could not read evidence file."));
-      reader.readAsDataURL(file);
+      reader.onerror = () => { window.clearTimeout(timer); fail(); };
+      reader.onabort = () => { window.clearTimeout(timer); fail(); };
+      try { reader.readAsDataURL(file); }
+      catch { window.clearTimeout(timer); fail(); }
     });
   }
 
@@ -126,9 +213,13 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
   }
 
   async function runAction(action: "issue_fee" | "mark_paid" | "confirm_payment" | "remove_restriction" | "revoke_seller" | "appeal_accept" | "appeal_reject") {
-    if (busy) return;
+    if (busyRef.current === sellerId || recoveryPending || accessLost) return;
+    busyRef.current = sellerId;
+    setBusy(true);
     setError(null);
-
+    setNotice(null);
+    readGeneration.current += 1;
+    try {
     let payload: Record<string, unknown> = { action };
     if (action === "issue_fee") {
       const feeAmount = Number(issueFeeAmount);
@@ -201,28 +292,33 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
       payload = { action: "appeal_decision", decision, notes: notes.trim() };
     }
 
-    try {
-      setBusy(true);
-      const response = await fetch(`/api/alpha-exchange/admin/sellers/${sellerId}/enforcement`, {
+      const request = prepareOwnerDashboardAction("/api/alpha-exchange/admin/sellers/" + encodeURIComponent(sellerId) + "/enforcement", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await response.json() as { enforcement?: EnforcementStatus; error?: string };
-      if (!response.ok || !data.enforcement) {
-        setError(isAr ? "تعذر تطبيق إجراء الامتثال." : (data.error ?? "Failed to apply compliance action."));
-        return;
-      }
-      setStatus(data.enforcement);
-      if (action === "issue_fee") {
-        resetIssueFeeForm();
+      const result = await executeOwnerDashboardAction(request);
+      if (!mounted.current || activeSeller.current !== sellerId) return;
+      if (result.outcome === "saved") {
+        setStatus(result.payload!.enforcement as EnforcementStatus);
+        setNotice(isAr ? "✅ تم تطبيق الإجراء وحفظه." : "✅ Action applied and saved.");
+        if (action === "issue_fee") resetIssueFeeForm();
+      } else if (result.outcome === "rejected") {
+        setError(isAr ? "لم يُقبل الإجراء. تحقق من صلاحياتك والبيانات المدخلة." : "The action was not accepted. Check your access and the entered details.");
+        void refreshStatus();
+      } else {
+        setError(isAr ? "جارٍ التحقق تلقائيًا من الحالة. لن يُعاد تنفيذ الإجراء." : "Checking the latest status automatically. Your action will not be repeated.");
+        updateRecovery();
       }
     } catch {
-      setError(isAr ? "تعذر تطبيق إجراء الامتثال." : "Failed to apply compliance action.");
+      if (mounted.current && activeSeller.current === sellerId) setError(isAr ? "تعذّر تجهيز الإجراء. تحقق من البيانات وملفات الإثبات." : "Could not prepare the action. Check the entered details and evidence files.");
     } finally {
-      setBusy(false);
+      if (busyRef.current === sellerId) busyRef.current = null;
+      if (mounted.current && activeSeller.current === sellerId) setBusy(false);
     }
   }
+
+  if (accessLost) return <Card><CardContent className="p-4"><p role="alert">{isAr ? "انتهت صلاحية الوصول. سجّل الدخول مجددًا لعرض أدوات الامتثال." : "Access is no longer available. Sign in again to view compliance controls."}</p></CardContent></Card>;
 
   return (
     <Card className="border-red-500/25 bg-[#0B0B0B]/95">
@@ -274,21 +370,27 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
         )}
 
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" disabled={busy || status.restricted} onClick={() => setIssueFeeOpen((current) => !current)}>{isAr ? "فرض رسوم استعادة" : "Issue Recovery Fee"}</Button>
-          <Button type="button" variant="secondary" disabled={busy || status.activeRecord?.recoveryPaymentStatus !== "awaiting_verification"} onClick={() => void runAction("confirm_payment")}>{isAr ? "تأكيد الدفع" : "Confirm Payment"}</Button>
-          <Button type="button" variant="secondary" disabled={busy || !status.restricted} onClick={() => void runAction("mark_paid")}>{isAr ? "تحديد كمدفوع (يدوي)" : "Mark Paid (Manual)"}</Button>
-          <Button type="button" variant="secondary" disabled={busy || !status.restricted} onClick={() => void runAction("remove_restriction")}>{isAr ? "إزالة التقييد" : "Remove Restriction"}</Button>
-          <Button type="button" disabled={busy} onClick={() => void runAction("revoke_seller")} className="bg-red-600 text-white hover:bg-red-500">
+          {recoveryFeeCollectionAvailable ? (
+            <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || status.restricted} onClick={() => setIssueFeeOpen((current) => !current)}>{isAr ? "فرض رسوم استعادة" : "Issue Recovery Fee"}</Button>
+          ) : <p className="w-full text-sm">{isAr ? "تحصيل رسوم جديدة متوقف. راجع إيصالات الدفعات السابقة فقط." : "New recovery fees are paused. Review receipts for existing transfers only."}</p>}
+          {status.activeRecord?.recoveryPaymentStatus === "awaiting_verification" && status.activeRecord.recoveryPaymentSubmissionNote && (
+            <p className="w-full break-all text-sm">{isAr ? "مرجع الدفعة السابقة" : "Previous transfer reference"} · {status.activeRecord.recoveryPaymentSubmissionNote}</p>
+          )}
+          <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || status.activeRecord?.recoveryPaymentStatus !== "awaiting_verification"} onClick={() => void runAction("confirm_payment")}>{isAr ? "تأكيد الدفع" : "Confirm Payment"}</Button>
+          <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || !status.restricted} onClick={() => void runAction("mark_paid")}>{isAr ? "تحديد كمدفوع (يدوي)" : "Mark Paid (Manual)"}</Button>
+          <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || !status.restricted} onClick={() => void runAction("remove_restriction")}>{isAr ? "إزالة التقييد" : "Remove Restriction"}</Button>
+          <Button type="button" disabled={busy || recoveryPending || accessLost} onClick={() => void runAction("revoke_seller")} className="bg-red-600 text-white hover:bg-red-500">
             <Gavel className="me-1.5 h-4 w-4" />
             {isAr ? "إلغاء صلاحيات البائع" : "Revoke Seller"}
           </Button>
-          <Button type="button" variant="secondary" disabled={busy || status.activeRecord?.appealStatus !== "submitted"} onClick={() => void runAction("appeal_accept")}>{isAr ? "قبول الاستئناف" : "Accept Appeal"}</Button>
-          <Button type="button" variant="secondary" disabled={busy || status.activeRecord?.appealStatus !== "submitted"} onClick={() => void runAction("appeal_reject")}>{isAr ? "رفض الاستئناف" : "Reject Appeal"}</Button>
+          <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || status.activeRecord?.appealStatus !== "submitted"} onClick={() => void runAction("appeal_accept")}>{isAr ? "قبول الاستئناف" : "Accept Appeal"}</Button>
+          <Button type="button" variant="secondary" disabled={busy || recoveryPending || accessLost || status.activeRecord?.appealStatus !== "submitted"} onClick={() => void runAction("appeal_reject")}>{isAr ? "رفض الاستئناف" : "Reject Appeal"}</Button>
         </div>
 
+        {notice ? <ActionFeedback revealKey={noticeFeedbackKey} role="status" className="text-sm text-emerald-300">{notice}</ActionFeedback> : null}
         {error ? <ActionFeedback revealKey={errorFeedbackKey} as="p" role="alert" className="text-sm text-red-300">{currencyText(error)}</ActionFeedback> : null}
 
-        {issueFeeOpen ? (
+        {recoveryFeeCollectionAvailable && issueFeeOpen ? (
           <form className="space-y-3 rounded-2xl border border-white/10 bg-black/30 p-4" onSubmit={(event) => { event.preventDefault(); void runAction("issue_fee"); }}>
             <div>
               <p className="text-sm font-semibold text-white">{isAr ? "فرض رسوم استعادة السوق" : "Issue Marketplace Recovery Fee"}</p>
@@ -371,8 +473,8 @@ export function MarketplaceEnforcementOwnerPanel({ locale, sellerId, initialStat
               ) : null}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="secondary" onClick={resetIssueFeeForm}>{isAr ? "إلغاء" : "Cancel"}</Button>
-              <Button type="submit" disabled={busy}>{isAr ? "فرض رسوم الاستعادة" : "Issue Recovery Fee"}</Button>
+              <Button type="button" variant="secondary" disabled={busy} onClick={resetIssueFeeForm}>{isAr ? "إلغاء" : "Cancel"}</Button>
+              <Button type="submit" disabled={busy || recoveryPending || accessLost}>{isAr ? "فرض رسوم الاستعادة" : "Issue Recovery Fee"}</Button>
             </div>
           </form>
         ) : null}

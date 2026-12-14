@@ -1,7 +1,7 @@
 import { ISRAELI_BANK_OPTIONS, type IsraeliBankOption } from "@alpha-traders/contracts";
 export type { IsraeliBankOption } from "@alpha-traders/contracts";
 
-export const MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS = 2;
+export { getListingBankSelectionLimit, MAX_SELLER_BANK_ACCOUNTS } from "@alpha-traders/contracts";
 
 const BANK_NAME_ALIASES: Record<string, string> = {
   leumi: "Bank Leumi",
@@ -73,6 +73,5 @@ export function serializeIsraeliBankSelection(rawValues: string[]) {
         .filter(Boolean),
     ),
   )
-    .slice(0, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS)
     .join(", ");
 }

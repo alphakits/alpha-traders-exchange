@@ -74,6 +74,37 @@ describe("Buy Request withdrawal and cancellation push", () => {
     expect(snapshot().notifications.filter(item => item.reason === "buy_request_offer_withdrawn")).toHaveLength(1);
   });
 
+  it.each(["edit", "renew"] as const)("alerts only sellers whose open quote was invalidated when %s changed the terms", async action => {
+    snapshot().users.push(demandTestUser("unrelated-seller", true));
+    const { demand } = await requestWithOffer();
+    const inactiveOffer = await offerDemand("seller-two", demand.id, {
+      listingId: "listing-seller-two", revision: demand.revision, price: "3.10", operationId: randomUUID(),
+    });
+    await withdrawOffer("seller-two", demand.id, inactiveOffer.id);
+    storedDemand().offers.push({ ...storedDemand().offers[0], id: `offer-${randomUUID()}` });
+    vi.clearAllMocks();
+    const terms = { ...demandTestTerms(), amount: "1100" };
+    await editDemand("buyer", demand.id, { action, revision: demand.revision, terms: demandTestTerms() });
+    expectNoPublication();
+    vi.mocked(scheduleMobilePushDelivery).mockImplementation(() => {
+      expect(storedDemand().offers.every(offer => offer.state !== "open")).toBe(true);
+    });
+    const updated = await editDemand("buyer", demand.id, { action, revision: demand.revision, terms });
+    const notices = snapshot().notifications.filter(item => item.reason === "buy_request_edited");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ userId: "seller", state: "unread", titleAr: "تغيّرت شروط طلب USDT" });
+    expect(notices[0].demandEmail).toBeUndefined();
+    expect(getSafeInternalNotificationDestination(notices[0])).toBe(`/usdt-exchange/requests/${demand.id}`);
+    expect(scheduleMobilePushDelivery).toHaveBeenCalledExactlyOnceWith(notices[0]);
+    expect(scheduleBrowserPushDelivery).toHaveBeenCalledTimes(1);
+    expect(publishRealtimeEvent).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    await expect(editDemand("buyer", demand.id, { action, revision: demand.revision, terms })).rejects.toMatchObject({ code: "REQUEST_CHANGED" });
+    await editDemand("buyer", demand.id, { action, revision: updated.revision, terms });
+    await editDemand("buyer", demand.id, { action, revision: updated.revision, terms: { ...terms, amount: "1200" } });
+    expectNoPublication();
+  });
+
   it("alerts each current respondent once on cancellation, excluding the actor, withdrawn responses and the seller feed", async () => {
     snapshot().users.push(demandTestUser("seller-three", true), demandTestUser("unrelated-seller", true));
     snapshot().marketplaceListings.push(demandTestListing("seller-three"));
@@ -115,16 +146,19 @@ describe("Buy Request withdrawal and cancellation push", () => {
     }
   });
 
-  it.each(["disabled", "vacation", "blocked", "in-app-off"])("honors cancellation respondent eligibility: %s", async mode => {
+  it.each((["cancel", "edit"] as const).flatMap(action => ["disabled", "vacation", "blocked", "in-app-off"].map(mode => ({ action, mode }))))("honors $action respondent eligibility: $mode", async ({ action, mode }) => {
     const { demand } = await requestWithOffer();
     const seller = snapshot().users.find(user => user.id === "seller")!;
     if (mode === "disabled") seller.disabled = true;
     if (mode === "vacation") seller.availabilityStatus = "vacation";
     if (mode === "blocked") seller.blockedUserIds = ["buyer"];
     if (mode === "in-app-off") seller.notificationPreferences = { inApp: false, email: true, sms: false };
-    await editDemand("buyer", demand.id, { action: "cancel", revision: demand.revision });
+    const change = action === "cancel"
+      ? { action, revision: demand.revision }
+      : { action, revision: demand.revision, terms: { ...demandTestTerms(), amount: "1100" } };
+    await editDemand("buyer", demand.id, change);
     expectNoPublication();
-    const notices = snapshot().notifications.filter(item => item.reason === "buy_request_cancelled");
+    const notices = snapshot().notifications.filter(item => item.reason === (action === "cancel" ? "buy_request_cancelled" : "buy_request_edited"));
     expect(notices).toHaveLength(mode === "in-app-off" ? 1 : 0);
     if (mode === "in-app-off") expect(notices[0].demandEmail).toBeUndefined();
   });
@@ -161,6 +195,54 @@ describe("Buy Request withdrawal and cancellation push", () => {
 });
 
 describe("Scheduled buyer expiry notices", () => {
+  it("reads only demand rows and avoids locking or saving when nothing is due", async () => {
+    await requestWithOffer();
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    const save = vi.spyOn(repository, "saveSnapshot");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 0 });
+    expect(read).toHaveBeenCalledExactlyOnceWith(["usdt_demands"]);
+    expect(lock).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expectNoPublication();
+  });
+
+  it("rechecks a positive probe against current demand state inside the existing mutation", async () => {
+    await requestWithOffer();
+    const repository = await getAlphaExchangeRepository();
+    const stale = structuredClone(snapshot());
+    makeDue(stale.usdtDemands![0]);
+    vi.spyOn(repository, "loadSelectedSnapshot").mockResolvedValueOnce(stale);
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 0 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(storedDemand().expiryNotifiedRevision).toBeUndefined();
+    expectNoPublication();
+  });
+
+  it.each(["failed", "incomplete", "empty"])("keeps the existing locked sweep after a %s probe", async mode => {
+    await requestWithOffer();
+    makeDue(storedDemand());
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    if (mode === "failed") read.mockRejectedValueOnce(new Error("probe failed"));
+    else read.mockResolvedValueOnce({ ...snapshot(), usdtDemands: mode === "empty" ? [] : undefined });
+    const lock = vi.spyOn(repository, "beginTradeLifecycleTransaction");
+    expect(await runDemandExpiryNotifications()).toEqual({ notified: 1 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(storedDemand().expiryNotifiedRevision).toBe(storedDemand().revision);
+    expect(scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the feature flag before probing request storage", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const read = vi.spyOn(repository, "loadSelectedSnapshot");
+    vi.stubEnv("ALPHA_USDT_REQUESTS_ENABLED", "0");
+    await expect(runDemandExpiryNotifications()).rejects.toMatchObject({ code: "FEATURE_UNAVAILABLE" });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("uses the existing 12-hour policy, notifies only the buyer once and leaves all financial/request state unchanged", async () => {
     await requestWithOffer();
     makeDue(storedDemand());

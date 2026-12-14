@@ -54,6 +54,7 @@ export type UsdtDemand = DemandTerms & {
   history: Array<{ action: string; actorId: string; at: string; revision: number; purchaseRequestId?: string; offerId?: string }>;
 };
 export type DemandView = DemandTerms & {
+  settlement?: { usdtAmount: string; fiatAmount: string; pricePerUsdt: string; currency: string };
   id: string;
   requesterName: string;
   requester?: DemandPublicIdentity;

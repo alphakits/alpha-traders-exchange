@@ -185,7 +185,7 @@ export function SellerListingPurchaseAction({
     <Link
       href={href}
       locale={locale}
-      className={cn(buttonVariants(), "mt-4 w-full")}
+      className={cn(buttonVariants({ variant: "exchange" }), "mt-4 w-full")}
     >
       {viewerOwnsProfile
         ? (locale === "ar" ? "إدارة العرض" : "Manage listing")
@@ -614,11 +614,11 @@ export function PremiumSellerProfilePage({ locale, viewerOwnsProfile = false, vi
             </CardHeader>
             <CardContent className="space-y-4">
               {data.sellerListings.length ? data.sellerListings.map((listing) => (
-                <div key={listing.id} className="surface-panel-subtle p-4 transition duration-300 hover:-translate-y-0.5 hover:border-[#C9A227]/25">
+                <div key={listing.id} data-preserve-number-format className="surface-panel-subtle p-4 transition duration-300 hover:-translate-y-0.5 hover:border-[#C9A227]/25">
                   <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : ""}`}>
                     <div>
-                      <p className="text-lg font-semibold text-white"><bdi dir="ltr">{currencyText(`${listing.price} ILS / USDT`)}</bdi></p>
-                      <p className="inline-flex items-center gap-1.5 text-sm text-[#9CA3AF]"><UsdtIcon />{isAr ? "المتاح" : "Available"}: <bdi dir="ltr">{currencyText(`${formatListingCardUsdt(listing.availableAmount)} USDT`)}</bdi></p>
+                      <p className="text-lg font-semibold text-white"><bdi dir="ltr">{currencyText(`${listing.price} ILS / USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</bdi></p>
+                      <p className="inline-flex items-center gap-1.5 text-sm text-[#9CA3AF]"><UsdtIcon />{isAr ? "المتاح" : "Available"}: <bdi dir="ltr">{currencyText(`${formatListingCardUsdt(listing.availableAmount)} USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</bdi></p>
                     </div>
                     <span className="rounded-full border border-[#C9A227]/20 bg-[#C9A227]/10 px-3 py-1 text-xs text-[#FDE68A]"><bdi dir="ltr">{currencyText(listing.network)}</bdi></span>
                   </div>

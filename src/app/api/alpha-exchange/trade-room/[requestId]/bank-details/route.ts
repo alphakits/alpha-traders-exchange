@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTradeRoomBankDetails } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 
 type RouteContext = {
   params: Promise<{ requestId: string }>;
@@ -9,7 +10,7 @@ type RouteContext = {
 export async function POST(_request: NextRequest, context: RouteContext) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (emailVerificationRequired) return emailVerificationRequired;
 
   try {

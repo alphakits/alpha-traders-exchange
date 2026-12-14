@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { AccountVerificationGate } from "@/components/auth/account-verification-gate";
 import { getCurrentSessionUser } from "@/lib/auth";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { buildPageMetadata } from "@/lib/seo";
 import { getPhoneVerificationChannels } from "@/lib/phone-verification-delivery";
 import { isAdultConfirmationRequired } from "@/lib/age-eligibility";
@@ -36,6 +36,9 @@ export default async function VerifyAccountPage({
     redirect(`/${locale}/login?redirectTo=/${locale}/verify-account`);
   }
 
+  const whatsappRequired = isMarketplaceWhatsAppVerificationRequired();
+  const phoneRequired = isMarketplacePhoneVerificationRequired() || whatsappRequired;
+  const channels = getPhoneVerificationChannels();
   return (
     <AccountVerificationGate
       locale={locale as "ar" | "en"}
@@ -45,9 +48,10 @@ export default async function VerifyAccountPage({
       initialName={user.fullName}
       initialPhone={user.whatsappNumber}
       initialPhoneVerificationRecovery={getPhoneVerificationRecovery(user)}
-      phoneVerificationEnabled={isMarketplacePhoneVerificationRequired()}
-      phoneVerificationChannels={getPhoneVerificationChannels()}
-      phoneVerificationRequired={isMarketplacePhoneVerificationRequired()}
+      phoneVerificationEnabled={phoneRequired || channels.whatsapp}
+      phoneVerificationChannels={channels}
+      phoneVerificationRequired={phoneRequired}
+      whatsappVerificationRequired={whatsappRequired}
       adultConfirmationRequired={isAdultConfirmationRequired()}
     />
   );

@@ -5,10 +5,12 @@ const ALPHA_TRADERS_WEB_ORIGIN = "https://www.alphatraders.co.il";
 const trustedRoutes = {
   forgotPassword: "forgot-password",
   accountSettings: "settings",
+  accountVerification: "verify-account",
   accountDeletion: "account-deletion",
   privacyPolicy: "privacy-policy",
   terms: "terms",
   support: "support",
+  commissionCheckout: "seller/commission-checkout",
   sellerApplication: "usdt-exchange",
   sellerWorkspace: "usdt-exchange#my-listings-section",
 } as const;

@@ -35,7 +35,7 @@ describe("guided mentorship enquiry", () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(screen.queryByText("Your interest has been recorded")).toBeNull();
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ learningDetails: { experience: "studied", availability: "Evenings, 3 hours a week" }, message: initialValues.message });
-    await act(async () => { resolve({ ok: true, status: 200 }); });
+    await act(async () => { resolve(Response.json({ ok: true })); });
     expect(screen.getByRole("link", { name: "Explore the Free Academy" }).getAttribute("href")).toBe("/en/learn-trading-free");
     expect(screen.getByRole("link", { name: "Hear Mark’s explanation · 7:44" }).getAttribute("href")).toBe("/en/learn-with-mark#mark-explains");
     fireEvent.click(screen.getByRole("button", { name: "Send another message" }));
@@ -43,8 +43,8 @@ describe("guided mentorship enquiry", () => {
     expect((screen.getByLabelText(/Available study time/) as HTMLInputElement).value).toBe("");
   });
 
-  it("preserves the complete Arabic enquiry when saving fails", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 503 }));
+  it("preserves the complete Arabic enquiry when storage explicitly rejects it before saving", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "service_unavailable" }, { status: 503 })));
     render(<ContactForm locale="ar" topic="learning-with-mark" initialValues={initialValues} />);
     fireEvent.change(screen.getByLabelText(/خبرتك الحالية/), { target: { value: "practising" } });
     fireEvent.change(screen.getByLabelText(/الوقت المتاح للدراسة/), { target: { value: "مساءً بتوقيت إسرائيل" } });

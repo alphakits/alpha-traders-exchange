@@ -3,6 +3,7 @@ import type { AlphaExchangeDb, AlphaExchangeUser } from "@/types/alpha-exchange"
 import type { DemandTerms, UsdtDemand, DemandWorkspace } from "@/types/usdt-demand";
 import type { MarketSnapshot } from "@/types/market";
 import { hasSellerOperationalAccess } from "@/lib/seller-approval-verification";
+import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { formatIls, formatUsdt } from "@/lib/usdt-demand-format";
 import { demandIdentityProjector } from "@/lib/usdt-demand-identity";
 import { isWisePaymentsEnabled, getWisePaymentsMode } from "@/lib/wise-payments-capability";
@@ -52,34 +53,52 @@ function notice(db: AlphaExchangeDb, user: AlphaExchangeUser, d: UsdtDemand, off
 function notifySellers(db: AlphaExchangeDb, d: UsdtDemand) {
   for (const user of db.users) if (canRespond(db, user, d.requesterId)) notice(db, user, d);
 }
+const demandStatusCopy = {
+  cancelled: {
+    title: "USDT request cancelled",
+    message: "The buyer cancelled the USDT request you responded to. Your response is no longer available.",
+    titleAr: "تم إلغاء طلب USDT",
+    messageAr: "ألغى المشتري طلب USDT الذي رددت عليه. لم يعد ردك متاحاً.",
+  },
+  edited: {
+    title: "USDT request terms changed",
+    message: "The buyer changed the request terms. Review the updated request before submitting a new response.",
+    titleAr: "تغيّرت شروط طلب USDT",
+    messageAr: "غيّر المشتري شروط الطلب. راجع الشروط الجديدة قبل تقديم رد جديد.",
+  },
+  expired: {
+    title: "Your USDT request expired",
+    message: "Your USDT request expired. Open it to review the terms and publish it again if you still need USDT.",
+    titleAr: "انتهت صلاحية طلب USDT الخاص بك",
+    messageAr: "انتهت صلاحية طلب USDT الخاص بك. افتحه لمراجعة الشروط ونشره مجدداً إذا كنت لا تزال بحاجة إلى USDT.",
+  },
+  withdrawn: {
+    title: "Response to your USDT request withdrawn",
+    message: "A seller withdrew their response to your USDT request. Open the request to review other responses.",
+    titleAr: "تم سحب رد على طلب USDT الخاص بك",
+    messageAr: "سحب أحد البائعين رده على طلب USDT الخاص بك. افتح الطلب لمراجعة الردود الأخرى.",
+  },
+};
+
 /** Status changes go only to an existing counterparty, never the seller feed.
  * Keep these separate from demandEmail, whose templates require an open offer. */
 function statusNotice(db: AlphaExchangeDb, demand: UsdtDemand, actorId: string | null, recipientId: string,
-  event: "cancelled" | "withdrawn" | "expired", offerId?: string) {
+  event: keyof typeof demandStatusCopy, offerId?: string) {
   const recipient = db.users.find(user => user.id === recipientId);
   const actor = db.users.find(user => user.id === actorId);
   if (!recipient || recipient.disabled || recipientId === actorId
     || (actorId && recipient.blockedUserIds?.includes(actorId)) || actor?.blockedUserIds?.includes(recipientId)) return false;
   try { assertDemandActor(recipient); } catch { return false; }
-  if (event === "cancelled" && !canRespond(db, recipient, demand.requesterId)) return false;
+  if ((event === "cancelled" || event === "edited") && !canRespond(db, recipient, demand.requesterId)) return false;
   const kind = event === "withdrawn" ? `withdrawn-${offerId}` : event;
   const id = `demand-notice:${demand.id}:${demand.revision}:${kind}:${recipientId}`;
   if (db.notifications.some(notification => notification.id === id)) return false;
   const href = `/usdt-exchange/requests/${encodeURIComponent(demand.id)}${event === "withdrawn" && offerId ? `?offer=${encodeURIComponent(offerId)}` : ""}`;
-  const title = event === "cancelled" ? "USDT request cancelled" : event === "expired"
-    ? "Your USDT request expired" : "Response to your USDT request withdrawn";
-  const message = event === "cancelled"
-    ? "The buyer cancelled the USDT request you responded to. Your response is no longer available."
-    : event === "expired" ? "Your USDT request expired. Open it to review the terms and publish it again if you still need USDT."
-    : "A seller withdrew their response to your USDT request. Open the request to review other responses.";
+  const { title, message, titleAr, messageAr } = demandStatusCopy[event];
   const at = new Date().toISOString();
   db.notifications.push({
     id, userId: recipientId, category: "listing", title, titleEn: title, message, messageEn: message,
-    titleAr: event === "cancelled" ? "تم إلغاء طلب USDT" : event === "expired" ? "انتهت صلاحية طلب USDT الخاص بك" : "تم سحب رد على طلب USDT الخاص بك",
-    messageAr: event === "cancelled"
-      ? "ألغى المشتري طلب USDT الذي رددت عليه. لم يعد ردك متاحاً."
-      : event === "expired" ? "انتهت صلاحية طلب USDT الخاص بك. افتحه لمراجعة الشروط ونشره مجدداً إذا كنت لا تزال بحاجة إلى USDT."
-      : "سحب أحد البائعين رده على طلب USDT الخاص بك. افتح الطلب لمراجعة الردود الأخرى.",
+    titleAr, messageAr,
     reason: event === "withdrawn" ? "buy_request_offer_withdrawn" : `buy_request_${event}`,
     priority: event === "withdrawn" ? "high" : "normal",
     isRead: false, createdAt: at, relatedHref: href, actionHref: href, actionLabel: "View USDT request",
@@ -91,19 +110,22 @@ function statusNotice(db: AlphaExchangeDb, demand: UsdtDemand, actorId: string |
 
 export const DEMAND_EXPIRY_NOTIFICATION_BATCH = 100;
 export const DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+export function isDemandExpiryNotificationDue(demand: UsdtDemand, now: number) {
+  const expiresAt = demandExpiresAtMs(demand);
+  return ["open", "expired"].includes(demand.state) && expiresAt > 0 && expiresAt <= now
+    && expiresAt >= now - DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS
+    && (demand.expiryNotifiedRevision ?? 0) < demand.revision
+    && !demandAcceptedMatch(demand) && !demand.offers.some(offer => offer.state === "accepted");
+}
+
 /** Observe the existing expiry policy without changing request, offer or trade
  * state. The revision marker survives inbox pruning/deletion. The lookback
  * permits delayed cron recovery without alerting historical requests on rollout. */
 export function appendDueDemandExpiryNotifications(db: AlphaExchangeDb, now = Date.now()) {
   let notified = 0;
   let processed = 0;
-  const due = (db.usdtDemands ?? []).filter(demand => {
-    const expiresAt = demandExpiresAtMs(demand);
-    return ["open", "expired"].includes(demand.state) && expiresAt > 0 && expiresAt <= now
-      && expiresAt >= now - DEMAND_EXPIRY_NOTIFICATION_LOOKBACK_MS
-      && (demand.expiryNotifiedRevision ?? 0) < demand.revision
-      && !demandAcceptedMatch(demand) && !demand.offers.some(offer => offer.state === "accepted");
-  }).sort((a, b) => demandExpiresAtMs(a) - demandExpiresAtMs(b) || a.id.localeCompare(b.id));
+  const due = (db.usdtDemands ?? []).filter(demand => isDemandExpiryNotificationDue(demand, now))
+    .sort((a, b) => demandExpiresAtMs(a) - demandExpiresAtMs(b) || a.id.localeCompare(b.id));
   const existingIds = new Set(db.notifications.map(notification => notification.id));
   for (const demand of due) {
     const existing = existingIds.has(`demand-notice:${demand.id}:${demand.revision}:expired:${demand.requesterId}`);
@@ -166,13 +188,11 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
   }
   const now = Date.now(); expire(db, now);
   if (input.action === "cancel" && demand.state === "cancelled") return demand;
-  const cancelledRecipients = input.action === "cancel" && demand.state === "open"
-    ? [...new Set(demand.offers.filter(offer => offer.state === "open" && offer.revision === demand.revision).map(offer => offer.sellerId))]
-    : [];
+  const wasOpen = demand.state === "open";
   // Older clients used renew for both editing and publishing again. A request
   // that is still open always follows edit rules, so retries/old clients cannot
   // extend its lifetime or consume an additional publication by editing it.
-  const editing = input.action !== "cancel" && demand.state === "open";
+  const editing = input.action !== "cancel" && wasOpen;
   if (input.action === "edit" && !editing) throw new DemandError("REQUEST_CHANGED", "This request has closed. Publish it again to receive new responses.");
   if (input.action !== "cancel") {
     if (!market) throw new DemandError("QUOTE_UNAVAILABLE", "A fresh USD/ILS reference is required. Please try again shortly.");
@@ -190,9 +210,14 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
   demand.revision += 1; demand.updatedAt = new Date(now).toISOString();
   const priorTrade = { purchaseRequestId: demand.purchaseRequestId, offerId: demand.acceptedOfferId };
   delete demand.purchaseRequestId; delete demand.acceptedOfferId;
-  for (const offer of demand.offers) if (offer.state === "open") offer.state = "superseded";
+  const affectedSellers = new Set<string>();
+  for (const offer of demand.offers) {
+    if (offer.state !== "open") continue;
+    if (wasOpen && offer.revision === input.revision) affectedSellers.add(offer.sellerId);
+    offer.state = "superseded";
+  }
   demand.history.push({ action: input.action === "cancel" ? "cancelled" : editing ? "edited" : "renewed", actorId: userId, at: demand.updatedAt, revision: demand.revision, ...priorTrade });
-  for (const recipientId of cancelledRecipients) statusNotice(db, demand, userId, recipientId, "cancelled");
+  for (const sellerId of affectedSellers) statusNotice(db, demand, userId, sellerId, editing ? "edited" : "cancelled");
   // Editing is unrestricted by publication quota, so it must not rebroadcast
   // a new-request notice to every seller. Existing cards refresh by revision.
   if (input.action === "renew" && !editing) notifySellers(db, demand);
@@ -200,6 +225,7 @@ export function changeDemand(db: AlphaExchangeDb, userId: string, id: string, bo
 }
 export function respondToDemand(db: AlphaExchangeDb, userId: string, id: string, body: unknown, market: MarketSnapshot) {
   const input = demandOfferSchema.parse(body); const seller = actor(db, userId);
+  if (needsMarketplaceWhatsAppVerification(seller)) throw new DemandError("WHATSAPP_VERIFICATION_REQUIRED", "Verify your WhatsApp number before making an offer.", 403);
   const demand = (db.usdtDemands ?? []).find(d => d.id === id);
   if (!demand || !canRespond(db, seller, demand.requesterId)) throw new DemandError("NOT_FOUND", "Request not found.", 404);
   const previous = demand.offers.find(o => o.sellerId === userId && o.operationId === input.operationId);
@@ -268,7 +294,13 @@ export function readDemandWorkspace(db: AlphaExchangeDb, userId: string, market:
     });
     const accepted = demandAcceptedMatch(d);
     const canSeeTrade = d.requesterId === userId || d.offers.some(o => o.id === accepted?.offerId && o.sellerId === userId);
-    return { id: d.id, amount: d.amount, price: d.price, network: d.network, paymentMethod: d.paymentMethod, city: d.city,
+    const offer = d.offers.find(o => o.id === accepted?.offerId);
+    const settled = canSeeTrade && state === "fulfilled" && offer ? db.purchaseRequests.find(r =>
+      r.id === accepted?.purchaseRequestId && r.buyerId === d.requesterId && r.sellerId === offer.sellerId
+      && r.listingId === offer.listingId && (!r.usdtDemandId || r.usdtDemandId === d.id)) : undefined;
+    const settlement = settled?.pricePerUsdt && (settled.completedAt || settled.status === "completed" || settled.completionReceipt?.completedAt)
+      ? { usdtAmount: settled.usdtAmount, fiatAmount: settled.fiatAmount, pricePerUsdt: settled.pricePerUsdt, currency: settled.currency } : undefined;
+    return { id: d.id, amount: d.amount, price: d.price, settlement, network: d.network, paymentMethod: d.paymentMethod, city: d.city,
       ...(d.currency ? { currency: d.currency } : {}), ...(d.bankTransferProvider ? { bankTransferProvider: d.bankTransferProvider } : {}),
       revision: d.revision, state, updatedAt: d.updatedAt, expiresAt: new Date(demandExpiresAtMs(d)).toISOString(), isMine: d.requesterId === userId,
       requesterName: identity(d.requesterId).displayName, requester: identity(d.requesterId),

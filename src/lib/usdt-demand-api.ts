@@ -55,6 +55,9 @@ export async function demandApi(request: NextRequest, mutation: boolean, run: (u
   } catch (error) {
     if (error instanceof ZodError) return finish(NextResponse.json({ error: "Check the request amount, price, network and payment details.", code: "INVALID_INPUT" }, { status: 400, headers }), "INVALID_INPUT");
     if (error instanceof DemandError) return finish(NextResponse.json({ error: error.message, code: error.code }, { status: error.status, headers }), error.code);
+    if (error instanceof Error && "code" in error && error.code === "WHATSAPP_VERIFICATION_REQUIRED") {
+      return finish(NextResponse.json({ error: error.message, code: error.code }, { status: 403, headers }), error.code);
+    }
     // Existing financial eligibility errors contain safe user-facing messages.
     if (error instanceof Error && "code" in error && ["ACTIVE_TRADE_EXISTS", "PENDING_BUYER_FEEDBACK", "SELLER_COMMISSION_DUE"].includes(String(error.code))) return finish(NextResponse.json({ error: error.message, code: error.code }, { status: 409, headers }), String(error.code));
     return finish(NextResponse.json({ error: "The request could not be completed. Refresh and try again.", code: "REQUEST_UNAVAILABLE" }, { status: 503, headers }), "REQUEST_UNAVAILABLE");

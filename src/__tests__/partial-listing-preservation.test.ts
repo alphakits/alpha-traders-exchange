@@ -23,7 +23,6 @@ import {
   getMyPurchaseRequests,
   invalidateAlphaExchangeStoreCache,
   renewMarketplaceListing,
-  reviewMarketplaceListingByOwner,
   submitBuyerTradeReview,
   TradeBlockedError,
   updateCommissionPaymentStatus,
@@ -150,14 +149,6 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
     sellerReviews: [],
     __runtimeVersion: 0,
   };
-}
-
-async function approveListing(listingId: string) {
-  await reviewMarketplaceListingByOwner({
-    listingId,
-    ownerUserId: OWNER_ID,
-    decision: "approve",
-  });
 }
 
 async function completeTrade(input: {
@@ -300,6 +291,83 @@ describe("partial listing preservation", () => {
     invalidateAlphaExchangeStoreCache();
   });
 
+  it("defers listing expiry until its final active trade is cancelled", async () => {
+    const listing = await createMarketplaceListing({
+      sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
+      currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
+      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
+    });
+    for (const buyerId of [BUYER_ONE_ID, BUYER_TWO_ID]) {
+      const created = await createPurchaseRequest({
+        buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
+        buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+        bankName: "Bank Hapoalim", actorUserId: buyerId,
+      });
+      await updatePurchaseRequestStatus({ requestId: created.request.id, actorUserId: SELLER_ID,
+        actorRole: "approved_seller", nextStatus: "accepted" });
+    }
+    const initial = globalThis.__alphaExchangeMemorySnapshot!;
+    const liveListing = initial.marketplaceListings.find((entry) => entry.id === listing.id)!;
+    liveListing.expiresAt = new Date(Date.now() - 60_000).toISOString();
+    const representativeId = liveListing.activeTradeRequestId!;
+    const remainingId = initial.purchaseRequests.find((entry) => entry.id !== representativeId)!.id;
+    invalidateAlphaExchangeStoreCache();
+
+    await updatePurchaseRequestStatus({ requestId: representativeId, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "cancelled" });
+    const afterFirstCancellation = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "matched", activeTradeRequestId: remainingId, availableAmount: "1000",
+    });
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.expiredAt).toBeUndefined();
+    expect(afterFirstCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.expirationEmailPendingAt).toBeUndefined();
+    expect(afterFirstCancellation.notifications.filter((entry) => entry.title === "Listing expired")).toHaveLength(0);
+    expect(afterFirstCancellation.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(0);
+
+    await updatePurchaseRequestStatus({ requestId: remainingId, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "cancelled" });
+    const afterFinalCancellation = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(afterFinalCancellation.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "expired", availableAmount: "1000",
+    });
+    expect(afterFinalCancellation.marketplaceListings.find((entry) => entry.id === listing.id)?.activeTradeRequestId).toBeUndefined();
+    expect(afterFinalCancellation.notifications.filter((entry) => entry.title === "Listing expired")).toHaveLength(2);
+    expect(afterFinalCancellation.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(1);
+  });
+
+  it("keeps an overdue listing reserved when one of multiple active trades completes", async () => {
+    const listing = await createMarketplaceListing({
+      sellerId: SELLER_ID, sellerDisplayName: "Seller One", availableAmount: "1000", price: "3.20",
+      currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
+      minimumTrade: "50", maximumTrade: "1000", responseTime: "5 min",
+      acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
+    });
+    const createRequest = (buyerId: string) => createPurchaseRequest({
+      buyerId, listingId: listing.id, usdtAmount: "200", buyerName: buyerId,
+      buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+      bankName: "Bank Hapoalim", actorUserId: buyerId,
+    });
+    const completing = await createRequest(BUYER_ONE_ID);
+    await advanceTradeToUsdtSent({ requestId: completing.request.id, buyerId: BUYER_ONE_ID });
+    const remaining = await createRequest(BUYER_TWO_ID);
+    await updatePurchaseRequestStatus({ requestId: remaining.request.id, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "accepted" });
+    const liveListing = globalThis.__alphaExchangeMemorySnapshot!.marketplaceListings.find((entry) => entry.id === listing.id)!;
+    liveListing.expiresAt = new Date(Date.now() - 60_000).toISOString();
+    invalidateAlphaExchangeStoreCache();
+
+    await updatePurchaseRequestStatus({ requestId: completing.request.id, actorUserId: SELLER_ID,
+      actorRole: "approved_seller", nextStatus: "completed", completionMode: "seller" });
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot!;
+    expect(snapshot.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
+      status: "matched", activeTradeRequestId: remaining.request.id, availableAmount: "800", maximumTrade: "800",
+    });
+    expect(snapshot.marketplaceListings.find((entry) => entry.id === listing.id)?.expiredAt).toBeUndefined();
+    expect(snapshot.auditLogs.filter((entry) => entry.action === "listing_expired")).toHaveLength(0);
+    expect(snapshot.commissionRecords.filter((entry) => entry.purchaseRequestId === completing.request.id)).toHaveLength(1);
+  });
+
   it.each([
     { previousMaximum: "500", explicitMaximum: undefined, expectedMaximum: "2000", purchaseAllowed: true },
     { previousMaximum: "400", explicitMaximum: undefined, expectedMaximum: "400", purchaseAllowed: false },
@@ -311,7 +379,6 @@ describe("partial listing preservation", () => {
       minimumTrade: "200", maximumTrade: previousMaximum, responseTime: "5 min",
       acceptedCommissionPolicy: true, actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const edited = await updateMarketplaceListingForSeller({
       listingId: listing.id, sellerId: SELLER_ID, actorUserId: SELLER_ID,
       availableAmount: "2000", maximumTrade: explicitMaximum,
@@ -345,7 +412,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -431,7 +497,7 @@ describe("partial listing preservation", () => {
     });
   });
 
-  it("persists all three seller payment methods and up to two supported banks on a listing", async () => {
+  it("persists all three seller payment methods and three supported banks on a listing", async () => {
     const listing = await createMarketplaceListing({
       sellerId: SELLER_ID,
       sellerDisplayName: "Seller One",
@@ -440,7 +506,7 @@ describe("partial listing preservation", () => {
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"],
-      bankName: "Bank Hapoalim, Bank Leumi",
+      bankName: "Bank Hapoalim, Bank Leumi, Discount",
       minimumTrade: "50",
       maximumTrade: "1000",
       responseTime: "5 min",
@@ -449,7 +515,7 @@ describe("partial listing preservation", () => {
     });
 
     expect(listing.paymentMethods).toEqual(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"]);
-    expect(listing.bankName).toBe("Bank Hapoalim, Bank Leumi");
+    expect(listing.bankName).toBe("Bank Hapoalim, Bank Leumi, Discount");
   });
 
   it("persists a full seller edit for buyers while adding Cardless ATM without a payout account", async () => {
@@ -467,7 +533,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(original.id);
 
     const updated = await updateMarketplaceListingForSeller({
       listingId: original.id,
@@ -537,7 +602,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -573,7 +637,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const beforeSeller = await getAccountProfileData(SELLER_ID);
     const beforeBuyer = await getAccountProfileData(BUYER_ONE_ID);
@@ -618,7 +681,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     await completeTrade({
       listingId: listing.id,
@@ -690,7 +752,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const firstRequestId = await completeTrade({
       listingId: listing.id,
@@ -771,7 +832,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const completedRequestId = await completeTrade({
       listingId: listing.id,
@@ -865,8 +925,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_TWO_ID,
     });
-    await approveListing(sellerOneListing.id);
-    await approveListing(sellerTwoListing.id);
 
     const completedSaleId = await completeTrade({
       listingId: sellerOneListing.id,
@@ -956,7 +1014,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const requestIds: string[] = [];
     for (let index = 0; index < 100; index += 1) {
@@ -1033,7 +1090,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1127,8 +1183,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(lockedListing.id);
-    await approveListing(freshListing.id);
 
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1204,7 +1258,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     const sellerDeclined = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
@@ -1289,7 +1342,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1350,7 +1402,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_TWO_ID,
       listingId: listing.id,
@@ -1400,7 +1451,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_THREE_ID,
       listingId: listing.id,
@@ -1455,7 +1505,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1506,10 +1555,9 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const listingOwnerNotifications = await getNotificationsForUser({ userId: SELLER_ID });
     const unrelatedSellerNotifications = await getNotificationsForUser({ userId: SELLER_TWO_ID });
-    expect(listingOwnerNotifications.notifications.some((notification) => notification.title === "Listing submitted" && notification.relatedListingId === listing.id)).toBe(true);
+    expect(listingOwnerNotifications.notifications.some((notification) => notification.title === "Listing published" && notification.relatedListingId === listing.id)).toBe(true);
     expect(unrelatedSellerNotifications.notifications.some((notification) => notification.title === "🟢 New USDT Listing Available" && notification.relatedListingId === listing.id)).toBe(false);
 
     const request = await createPurchaseRequest({
@@ -1628,8 +1676,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(primaryListing.id);
-    await approveListing(secondaryListing.id);
 
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1684,7 +1730,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(firstListing.id);
 
     const submit = (listingId: string) => createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -1730,7 +1775,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1799,8 +1843,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_TWO_ID,
     });
-    await approveListing(firstListing.id);
-    await approveListing(secondListing.id);
     const first = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: firstListing.id,
@@ -1845,7 +1887,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -1959,8 +2000,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(firstListing.id);
-    await approveListing(secondListing.id);
 
     await Promise.all([
       renewMarketplaceListing({
@@ -2002,7 +2041,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -2054,7 +2092,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
 
     await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
@@ -2093,7 +2130,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,
@@ -2136,7 +2172,6 @@ describe("partial listing preservation", () => {
       acceptedCommissionPolicy: true,
       actorUserId: SELLER_ID,
     });
-    await approveListing(listing.id);
     const created = await createPurchaseRequest({
       buyerId: BUYER_ONE_ID,
       listingId: listing.id,

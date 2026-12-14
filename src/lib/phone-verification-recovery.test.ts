@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getPhoneVerificationRecovery } from "./phone-verification-recovery";
 
 type Account = NonNullable<Parameters<typeof getPhoneVerificationRecovery>[0]>;
@@ -14,6 +14,17 @@ const account: Account = {
 };
 
 describe("private phone challenge recovery metadata", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("resumes a dispatched WhatsApp code for an SMS-verified account without restoring a superseded SMS challenge", () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const oldVerified = { ...account, verifiedPhone: account.phoneOtpPhone, phoneVerifiedAt: account.phoneOtpRequestedAt };
+    expect(getPhoneVerificationRecovery(oldVerified, now)?.pendingChallenge).toBeNull();
+    const whatsapp = { ...oldVerified, phoneOtpChannel: "whatsapp" as const, phoneOtpDispatchConfirmedAt: account.phoneOtpRequestedAt };
+    expect(getPhoneVerificationRecovery(whatsapp, now)?.pendingChallenge?.phone).toBe(account.phoneOtpPhone);
+    expect(getPhoneVerificationRecovery({ ...whatsapp, whatsappPhoneVerification: { phone: account.phoneOtpPhone!, verifiedAt: account.phoneOtpRequestedAt! } }, now)).toBeNull();
+  });
+
   it("returns only account-bound display metadata, never the code digest or salt", () => {
     const recovery = getPhoneVerificationRecovery(account, now);
     expect(recovery).toEqual({

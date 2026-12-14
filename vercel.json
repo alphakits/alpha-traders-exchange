@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "container",
+  "git": { "deploymentEnabled": { "recovery/refresh-network-lists-20261212": false } },
   "installCommand": null,
   "buildCommand": null,
   "env": { "ALPHA_EXCHANGE_COMMISSION_BATCH_V1": "1", "ALPHA_EXCHANGE_COMMISSION_CHECKOUT_V1": "1" },

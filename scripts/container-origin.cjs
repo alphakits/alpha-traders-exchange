@@ -8,6 +8,22 @@ function assertContainerNodeRuntime(version = process.versions.node) {
   }
 }
 
+const privateWorkerHost = "web.railway.internal:8080";
+const privateWorkerPaths = new Set([
+  "/api/internal/scheduler-readiness",
+  "/api/cron/mobile-push-delivery",
+  "/api/cron/browser-push",
+  "/api/cron/journal-cleanup",
+  "/api/cron/economic-news",
+  "/api/cron/trade-action-reminders",
+  "/api/cron/buy-request-notifications",
+  "/api/cron/commission-payment-verification",
+  "/api/cron/commission-checkout",
+  "/api/cron/whatsapp-delivery",
+  "/api/cron/marketplace-email-delivery",
+  "/api/cron/mentorship-email-delivery",
+]);
+
 function isPublicHostname(value) {
   return typeof value === "string" && value.length <= 253 && value === value.trim() && value === value.toLowerCase()
     && value.split(".").length > 1
@@ -25,6 +41,40 @@ function deploymentHostname(value) {
 
 /** The public origin comes from deployment configuration, never request input. */
 function resolveContainerOrigin(env = process.env) {
+  if (env.RAILWAY_PROJECT_ID || env.RAILWAY_ENVIRONMENT_ID) {
+    if (env.NODE_ENV !== "production" || env.PORT !== "8080"
+      || !env.RAILWAY_PROJECT_ID || !env.RAILWAY_ENVIRONMENT_ID
+      || env.ALPHA_TRUSTED_INGRESS !== "railway-public"
+      || env.VERCEL || env.VERCEL_ENV
+      || !["preview", "production"].includes(env.ALPHA_DEPLOYMENT_ENV)
+      || !isPublicHostname(env.RAILWAY_PUBLIC_DOMAIN)) {
+      throw new Error("Railway web runtime configuration is invalid.");
+    }
+    let origin;
+    try { origin = new URL(env.NEXT_PUBLIC_SITE_URL); } catch {
+      throw new Error("Railway site origin is invalid.");
+    }
+    if (origin.protocol !== "https:" || origin.username || origin.password || origin.port
+      || origin.pathname !== "/" || origin.search || origin.hash
+      || !isPublicHostname(origin.hostname)
+      || (env.ALPHA_DEPLOYMENT_ENV === "preview" && origin.hostname !== env.RAILWAY_PUBLIC_DOMAIN)) {
+      throw new Error("Railway site origin is invalid.");
+    }
+    const ingressHostnames = [origin.hostname, env.RAILWAY_PUBLIC_DOMAIN];
+    if (env.ALPHA_CONTAINER_PRODUCTION_ALIAS !== undefined) {
+      if (env.ALPHA_DEPLOYMENT_ENV !== "production" || !isPublicHostname(env.ALPHA_CONTAINER_PRODUCTION_ALIAS)) {
+        throw new Error("Railway production alias is invalid.");
+      }
+      ingressHostnames.push(env.ALPHA_CONTAINER_PRODUCTION_ALIAS);
+    }
+    return Object.freeze({ origin: origin.origin, hostname: origin.hostname, port: 443,
+      production: env.ALPHA_DEPLOYMENT_ENV === "production", platform: "railway",
+      privateWorkerIngress: env.ALPHA_DEPLOYMENT_ENV === "production"
+        && env.RAILWAY_PROJECT_ID === "c3c9e98d-d371-40f8-91f0-63c9e7d0a262"
+        && env.RAILWAY_ENVIRONMENT_ID === "c8e5aa0e-4dc1-4149-9926-770e502c4f98"
+        && env.RAILWAY_SERVICE_ID === "e995e76b-b2fe-48ff-a7c8-a96b49cc6709",
+      ingressHostnames: Object.freeze([...new Set(ingressHostnames)]) });
+  }
   if (env.NODE_ENV !== "production" || env.VERCEL !== "1" || env.PORT !== "8080") {
     throw new Error("Container production runtime configuration is invalid.");
   }
@@ -69,9 +119,37 @@ function matchesHost(value, expected) {
     (value.toLowerCase() === expected || value.toLowerCase() === `${expected}:443`);
 }
 
-/** Validate Vercel ingress before giving Next its pinned logical HTTPS origin. */
+/**
+ * A database-free startup probe. The special Railway probe host never grants
+ * access to application routes, redirects, mutations, or customer state.
+ */
+function isContainerHealthRequest(request, expected) {
+  if (expected.platform !== "railway" || request.url !== "/health/live"
+    || !["GET", "HEAD"].includes(request.method)) return false;
+  const allowedHosts = ["healthcheck.railway.app", ...expected.ingressHostnames];
+  if (!allowedHosts.some(host => matchesHost(request.headers.host, host))) return false;
+  if (Array.isArray(request.rawHeaders)) {
+    let hosts = 0;
+    for (let i = 0; i < request.rawHeaders.length; i += 2) {
+      if (request.rawHeaders[i].toLowerCase() === "host") hosts++;
+    }
+    if (hosts !== 1) return false;
+  }
+  return true;
+}
+
+/** Validate public ingress before giving Next its pinned logical HTTPS origin. */
 function validateContainerRequest(request, expected) {
   const headers = request.headers;
+  if (headers.host === privateWorkerHost) {
+    if (!expected.privateWorkerIngress || request.method !== "GET" || !privateWorkerPaths.has(request.url)) return 421;
+    const names = (request.rawHeaders ?? []).filter((_, index) => index % 2 === 0).map(name => name.toLowerCase());
+    if (names.filter(name => name === "host").length !== 1 || names.filter(name => name === "authorization").length !== 1) return 421;
+    if (Object.keys(headers).some(name => name === "forwarded" || name.startsWith("x-forwarded-")
+      || name === "cookie" || name === "origin" || name === "sec-fetch-site")) return 421;
+    // Preserve the private Host and bearer for the route-specific authentication check.
+    return null;
+  }
   const incomingHostname = expected.ingressHostnames.find(host => matchesHost(headers.host, host));
   if (!incomingHostname) return 421;
   if (Array.isArray(request.rawHeaders)) {
@@ -105,4 +183,4 @@ function containerCanonicalRedirect(request, expected) {
   return target.href;
 }
 
-module.exports = { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect };
+module.exports = { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect, isContainerHealthRequest };

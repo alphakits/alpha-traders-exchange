@@ -3,6 +3,9 @@ vi.mock("@/lib/market-service", () => ({ DEFAULT_USD_ILS_RATE: 3.05, getUsdtIlsR
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calculateTradeFinancialBreakdown } from "@alpha-traders/contracts";
+import type { Pool } from "pg";
+import { APPROVED_TRON_CHECKOUT_RECIPIENTS } from "@/lib/commission-config";
+import * as postgresRuntime from "@/lib/postgres-runtime";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequestStatus, UserRole } from "@/types/alpha-exchange";
 import { createTestSellerApprovalVerification } from "@/test-utils/seller-verification";
 
@@ -26,6 +29,7 @@ import {
   getMarketplaceListings,
   getListingBroadcastEmailRecipients,
   invalidateAlphaExchangeStoreCache,
+  issueSellerCommissionByAdmin,
   runAlphaExchangeMaintenance,
   reconcilePendingTradeTrust,
   submitBuyerTradeReview,
@@ -34,7 +38,7 @@ import {
   uploadTradeEvidence,
 } from "@/lib/alpha-exchange-store";
 import { isBuyerEvidenceRequiredForPaymentMethod, isCashTradeCompletionAvailable, isCashTradeUsdtSentConfirmationAvailable, isFaceToFaceCompletionAvailable } from "@/lib/marketplace-payment-methods";
-import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
+import { getAlphaExchangeRepository, type ExchangeDatabaseClient } from "@/lib/alpha-exchange-repository";
 import * as tradeRealtime from "@/lib/realtime";
 import * as marketplaceEmail from "@/lib/marketplace-email-delivery";
 
@@ -190,6 +194,99 @@ function completeFaceToFace(actor: "buyer" | "seller") {
   });
 }
 
+
+type FinancialPolicyMode = "evm" | "tron" | "legacy";
+
+function configureFinancialPolicy(mode: FinancialPolicyMode) {
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_RECEIVE_ADDRESS", mode === "tron" ? APPROVED_TRON_CHECKOUT_RECIPIENTS[0] : "");
+  vi.stubEnv("ALPHA_EXCHANGE_TRUST_WALLET_TRC20_ACTIVATED_AT", mode === "tron" ? "2020-01-01T00:00:00.000Z" : "");
+}
+
+async function financialPoolHarness(mode: FinancialPolicyMode, kind: "completion" | "manual", provideClient = true) {
+  configureFinancialPolicy(mode);
+  // Initialize the in-memory adapter before exposing a synthetic runtime pool.
+  const repository = await getAlphaExchangeRepository();
+  const save = repository.saveSnapshot.bind(repository);
+  const state = { held: false, settled: false, fail: "" as "" | "policy" | "commit", commits: 0, rollbacks: 0 };
+  const policyQuery = vi.fn(async (sql: string) => {
+    if (state.held && state.fail === "policy") throw new Error("Controlled financial policy failure");
+    if (sql.includes("commission_evm_rail_policy") && sql.includes("AS available")) return { rows: [{ available: mode === "evm" }] };
+    if (sql.startsWith("SELECT network FROM")) return { rows: mode === "evm" ? [{ network: "BEP20" }] : [] };
+    if (sql.includes("AS ready")) return { rows: [{ ready: true }] };
+    if (sql.includes("AS active")) return { rows: [{ active: true }] };
+    if (sql.includes("AS exists")) return { rows: [{ exists: true }] };
+    if (sql.startsWith("SELECT true AS confirmed")) return { rows: [{ confirmed: true, cutoff_ms: "1704067200000" }] };
+    throw new Error("Unexpected financial policy query");
+  });
+  const databaseClient = { query: policyQuery } as unknown as ExchangeDatabaseClient;
+  // The holder plus four waiting transactions occupy all five pool slots.
+  // Reject immediately instead of waiting for a real five-second checkout timeout.
+  const sharedPoolQuery = vi.fn(async () => { throw new Error("Shared pool is saturated behind the financial lock"); });
+  const runtime = vi.spyOn(postgresRuntime, "getRuntimePostgresPool").mockImplementation(() => {
+    if (state.held) return { query: provideClient ? sharedPoolQuery : policyQuery } as unknown as Pool;
+    // Manual assignment has a speculative pre-lock pass as well as a locked rebase.
+    return kind === "manual" && !state.settled ? { query: policyQuery } as unknown as Pool : null;
+  });
+  const transaction = kind === "completion" ? vi.spyOn(repository, "beginTradeLifecycleTransaction").mockImplementation(async () => {
+    const snapshot = await repository.loadSnapshot();
+    state.held = true;
+    return {
+      snapshot,
+      ...(provideClient ? { databaseClient } : {}),
+      commit: async (next, options) => {
+        if (state.fail === "commit") throw new Error("Controlled financial commit failure");
+        await save(next, options);
+        state.commits += 1;
+        state.held = false;
+        state.settled = true;
+      },
+      close: async () => {
+        if (state.held) state.rollbacks += 1;
+        state.held = false;
+      },
+    };
+  }) : undefined;
+  const rebase = kind === "manual" ? vi.spyOn(repository, "saveSnapshot").mockImplementation(async (incoming, options) => {
+    if (!options?.rebaseOnLatest) return save(incoming, options);
+    const canonical = await repository.loadSnapshot();
+    state.held = true;
+    try {
+      const next = await options.rebaseOnLatest(canonical, provideClient ? databaseClient : undefined);
+      if (state.fail === "commit") throw new Error("Controlled financial commit failure");
+      await save(next, { ...options, rebaseOnLatest: undefined });
+      Object.assign(incoming, next);
+      state.commits += 1;
+      state.settled = true;
+    } catch (error) {
+      state.rollbacks += 1;
+      throw error;
+    } finally {
+      state.held = false;
+    }
+  }) : undefined;
+  return {
+    state, policyQuery, sharedPoolQuery,
+    restore: () => { transaction?.mockRestore(); rebase?.mockRestore(); runtime.mockRestore(); },
+  };
+}
+
+function preparePoolCompletion() {
+  const { requestId, listingId } = seedTrade({ status: "usdt_sent" });
+  Object.assign(currentSnapshot().purchaseRequests[0], {
+    feePolicyVersion: "buyer_seller_1pct_v1", commissionCalculationVersion: "usdt_6dp_v2", fiatAmount: "808.00",
+  });
+  return { listingId, command: { requestId, actorUserId: SELLER_ID, actorRole: "approved_seller" as const,
+    nextStatus: "completed" as const, completionMode: "seller" as const, usdtSentConfirmed: true } };
+}
+
+function expectFinancialRoute(mode: FinancialPolicyMode) {
+  const commission = currentSnapshot().commissionRecords[0];
+  if (mode === "evm") expect(commission.checkoutPolicy).toEqual({ version: 3, id: "owner_wallet_usdt_v3" });
+  else expect(commission.checkoutPolicy).toBeUndefined();
+  if (mode === "tron") expect(commission.onchainRoute).toEqual({ version: 2, network: "TRC20", recipient: APPROVED_TRON_CHECKOUT_RECIPIENTS[0] });
+  else expect(commission.onchainRoute).toBeUndefined();
+}
+
 describe("guided cash-trade completion", () => {
   it("records simultaneous face-to-face cash confirmations once without settling the trade", async () => {
     seedTrade({ paymentMethod: FACE_TO_FACE, status: "accepted" });
@@ -232,6 +329,28 @@ describe("guided cash-trade completion", () => {
   });
 
   afterEach(() => vi.unstubAllEnvs());
+  it("checks both participants before acceptance and permits settlement after payment", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const { requestId } = seedTrade({ status: "pending" });
+    const seller = currentSnapshot().users.find(user => user.id === SELLER_ID)!;
+    const buyer = currentSnapshot().users.find(user => user.id === BUYER_ID)!;
+    const verifiedAt = new Date().toISOString();
+    Object.assign(seller, { verifiedPhone: "+972501111111", phoneVerifiedAt: verifiedAt });
+    Object.assign(buyer, { verifiedPhone: "+972502222222", phoneVerifiedAt: verifiedAt });
+    const accept = { requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" } as const;
+    await expect(updatePurchaseRequestStatus(accept)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
+    await expect(updatePurchaseRequestStatus({ ...accept, actorUserId: OWNER_ID, actorRole: "owner" })).rejects.toMatchObject({ code: "admin-dedicated-action-required" });
+    seller.whatsappPhoneVerification = { phone: seller.verifiedPhone!, verifiedAt };
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus(accept)).rejects.toMatchObject({ code: "TRADE_PARTICIPANT_UNAVAILABLE" });
+    buyer.whatsappPhoneVerification = { phone: buyer.verifiedPhone!, verifiedAt };
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus(accept)).resolves.toMatchObject({ statusChanged: true });
+    const paid = seedTrade({ status: "payment_sent", requestId: "already-paid" });
+    for (const user of currentSnapshot().users) delete user.whatsappPhoneVerification;
+    invalidateAlphaExchangeStoreCache();
+    await expect(updatePurchaseRequestStatus({ requestId: paid.requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "funds_received" })).resolves.toMatchObject({ statusChanged: true });
+  });
   it("does not settle inventory or assessed fees without a verifiable financial receipt", async () => {
     const { requestId } = seedTrade({ status: "usdt_sent" });
     currentSnapshot().purchaseRequests[0].fiatAmount = "unavailable";
@@ -248,6 +367,97 @@ describe("guided cash-trade completion", () => {
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
     invalidateAlphaExchangeStoreCache();
   });
+
+  it.each(["evm", "tron", "legacy"] as const)("completes once using the held client when the shared pool is saturated (%s)", async mode => {
+    const { command, listingId } = preparePoolCompletion();
+    const pool = await financialPoolHarness(mode, "completion");
+    try {
+      const result = await updatePurchaseRequestStatus(command);
+      expect(result.request.status).toBe("review_open");
+      expect(currentSnapshot().marketplaceListings.find(row => row.id === listingId)?.availableAmount).toBe("750");
+      expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({
+        commissionAmount: 5, sellerFeeAmount: 2.5, buyerFeeCollectedAmount: 2.5, paymentStatus: "pending",
+      })]);
+      expectFinancialRoute(mode);
+      const reads = pool.policyQuery.mock.calls.length;
+      expect(reads).toBeGreaterThan(0);
+      expect((await updatePurchaseRequestStatus(command)).statusChanged).toBe(false);
+      expect(pool.policyQuery).toHaveBeenCalledTimes(reads);
+      expect(pool.sharedPoolQuery).not.toHaveBeenCalled();
+      expect(pool.state.commits).toBe(1);
+      expect(currentSnapshot().commissionRecords).toHaveLength(1);
+      expect(currentSnapshot().marketplaceListings.find(row => row.id === listingId)?.availableAmount).toBe("750");
+    } finally { pool.restore(); }
+  });
+
+  it.each(["policy", "commit"] as const)("rolls back a failed %s and settles one fee on retry without another pool checkout", async fail => {
+    const { command, listingId } = preparePoolCompletion();
+    const pool = await financialPoolHarness("evm", "completion");
+    const before = structuredClone(currentSnapshot());
+    try {
+      pool.state.fail = fail;
+      await expect(updatePurchaseRequestStatus(command)).rejects.toThrow("Controlled financial");
+      expect(currentSnapshot().purchaseRequests).toEqual(before.purchaseRequests);
+      expect(currentSnapshot().marketplaceListings).toEqual(before.marketplaceListings);
+      expect(currentSnapshot().commissionRecords).toEqual(before.commissionRecords);
+      expect(currentSnapshot().notifications).toEqual(before.notifications);
+      expect(pool.state.rollbacks).toBe(1);
+      pool.state.fail = "";
+      await updatePurchaseRequestStatus(command);
+      await updatePurchaseRequestStatus(command);
+      expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({ commissionAmount: 5 })]);
+      expect(currentSnapshot().marketplaceListings.find(row => row.id === listingId)?.availableAmount).toBe("750");
+      expect(pool.sharedPoolQuery).not.toHaveBeenCalled();
+    } finally { pool.restore(); }
+  });
+
+  it.each([
+    { mode: "evm" as const, fail: "policy" as const },
+    { mode: "evm" as const, fail: "commit" as const },
+    { mode: "tron" as const, fail: "policy" as const },
+    { mode: "tron" as const, fail: "commit" as const },
+  ])("rebases an owner manual fee using its held client and preserves retry identity ($mode/$fail)", async ({ mode, fail }) => {
+    const pool = await financialPoolHarness(mode, "manual");
+    const input = { sellerId: SELLER_ID, actorUserId: OWNER_ID, commissionAmount: 12.34,
+      reason: "Synthetic pool-saturation regression", clientOperationId: "11111111-1111-4111-8111-111111111111" };
+    const before = structuredClone(currentSnapshot());
+    try {
+      pool.state.fail = fail;
+      await expect(issueSellerCommissionByAdmin(input)).rejects.toThrow("Controlled financial");
+      expect(currentSnapshot().commissionRecords).toEqual(before.commissionRecords);
+      expect(currentSnapshot().notifications).toEqual(before.notifications);
+      expect(currentSnapshot().auditLogs).toEqual(before.auditLogs);
+      expect(pool.state.rollbacks).toBe(1);
+      pool.state.fail = "";
+      const issued = await issueSellerCommissionByAdmin(input);
+      expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({
+        id: issued.id, source: "admin_manual", commissionAmount: 12.34, issueOperationId: input.clientOperationId,
+      })]);
+      expectFinancialRoute(mode);
+      const reads = pool.policyQuery.mock.calls.length;
+      const notificationCount = currentSnapshot().notifications.length;
+      expect((await issueSellerCommissionByAdmin(input)).id).toBe(issued.id);
+      expect(pool.policyQuery).toHaveBeenCalledTimes(reads);
+      expect(pool.sharedPoolQuery).not.toHaveBeenCalled();
+      expect(currentSnapshot().commissionRecords).toHaveLength(1);
+      expect(currentSnapshot().notifications).toHaveLength(notificationCount);
+    } finally { pool.restore(); }
+  });
+
+  it.each(["completion", "manual"] as const)("retains runtime-policy compatibility for a custom %s adapter without a client", async kind => {
+    const completion = kind === "completion" ? preparePoolCompletion() : undefined;
+    const pool = await financialPoolHarness("evm", kind, false);
+    try {
+      if (completion) await updatePurchaseRequestStatus(completion.command);
+      else await issueSellerCommissionByAdmin({ sellerId: SELLER_ID, actorUserId: OWNER_ID, commissionAmount: 12.34,
+        reason: "Synthetic adapter compatibility", clientOperationId: "22222222-2222-4222-8222-222222222222" });
+      expect(currentSnapshot().commissionRecords).toHaveLength(1);
+      expectFinancialRoute("evm");
+      expect(pool.policyQuery).toHaveBeenCalled();
+      expect(pool.sharedPoolQuery).not.toHaveBeenCalled();
+    } finally { pool.restore(); }
+  });
+
 
   it.each([
     { from: "pending", to: "accepted", actor: "seller", method: FACE_TO_FACE, title: "Trade request accepted", recipients: [BUYER_ID] },
@@ -503,6 +713,35 @@ describe("guided cash-trade completion", () => {
       await runAlphaExchangeMaintenance();
       expect(notices()).toHaveLength(2);
     } finally { save.mockRestore(); unsubscribe(); }
+  });
+
+  it("settles only the bilateral delivery, debits inventory once and retains both attestations", async () => {
+    const { requestId } = seedTrade({ amount: "250", status: "funds_received" });
+    const initial = currentSnapshot().purchaseRequests[0];
+    initial.feePolicyVersion = "buyer_seller_1pct_v1";
+    initial.commissionCalculationVersion = "usdt_6dp_v2";
+    initial.fiatAmount = "808.00";
+    const complete = (actualSoldAmount: string) => updatePurchaseRequestStatus({
+      requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "completed", completionMode: "seller",
+      usdtSentConfirmed: true, actualSoldAmount,
+    });
+    await expect(complete("200")).rejects.toMatchObject({ code: "actual-delivery-mismatch" });
+    const reported = await updateTradeTerms({ requestId, actorUserId: SELLER_ID, action: "report_partial_delivery", value: "200", actualCash: "646.40", expectedUpdatedAt: initial.updatedAt });
+    expect(reported).toMatchObject({ usdtAmount: "250", fiatAmount: "808.00", termsProposal: { status: "pending" } });
+    await expect(complete("250")).rejects.toMatchObject({ code: "trade-terms-pending" });
+    const response = { requestId, actorUserId: BUYER_ID, value: "200", actualCash: "646.40", proposalId: reported.termsProposal!.id, expectedUpdatedAt: reported.updatedAt };
+    await expect(updateTradeTerms({ ...response, action: "accept_amount" })).rejects.toThrow(/locked/);
+    const agreed = await updateTradeTerms({ ...response, action: "confirm_partial_delivery" });
+    expect(agreed).toMatchObject({ status: "funds_received", usdtAmount: "200", fiatAmount: "646.40" });
+    await expect(complete("250")).rejects.toMatchObject({ code: "actual-delivery-mismatch" });
+    await complete("200");
+    await complete("200");
+    const result = currentSnapshot();
+    expect(result.marketplaceListings[0].availableAmount).toBe("800");
+    expect(result.purchaseRequests[0].completionReceipt).toMatchObject({ usdtAmount: "200", fiatAmount: "646.40", totalPlatformFeeUsdt: "4" });
+    expect(result.commissionRecords).toHaveLength(1);
+    expect(result.commissionRecords[0]).toMatchObject({ grossAmount: 646.4, sellerFeeAmount: 2, buyerFeeCollectedAmount: 2, commissionAmount: 4 });
+    expect(result.auditLogs.filter(entry => entry.action === "trade_delivery_attestation").map(entry => entry.actorUserId).sort()).toEqual([SELLER_ID, BUYER_ID].sort());
   });
 
   it("lets the face-to-face seller confirm full cash directly, reveal the wallet, and complete exactly once", async () => {
@@ -953,6 +1192,24 @@ describe("guided cash-trade completion", () => {
   });
 
   describe.each(["Bank Transfer", "Cardless ATM Withdrawal", FACE_TO_FACE])("%s seller cancellation", (paymentMethod) => {
+    it.each(["pending", "accepted"] as const)("rejects stale %s cancellation when payment exists only in timeline history", async (status) => {
+      const { requestId, listingId } = seedTrade({ paymentMethod, status });
+      currentSnapshot().purchaseRequests[0].timeline.push({
+        id: "cash-confirmed-history", type: "buyer_confirmed_funds", actorUserId: BUYER_ID, actorRole: "buyer",
+        message: "Buyer confirmed cash payment", createdAt: currentSnapshot().purchaseRequests[0].createdAt,
+      });
+      const listingBefore = structuredClone(currentSnapshot().marketplaceListings.find((item) => item.id === listingId));
+      await expect(updatePurchaseRequestStatus({ requestId, actorUserId: SELLER_ID,
+        actorRole: "approved_seller", nextStatus: "cancelled" })).rejects.toMatchObject({ code: "payment-progress-exists" });
+      expect(currentSnapshot().purchaseRequests[0].status).toBe(status);
+      expect(currentSnapshot().marketplaceListings.find((item) => item.id === listingId)).toEqual(listingBefore);
+      expect(currentSnapshot().notifications.filter((item) => item.title === "Trade cancelled")).toHaveLength(0);
+      const ownerReason = "Owner reviewed the historical payment and authorized closure";
+      const closed = await forceCloseTradeByOwner({ requestId, actorUserId: OWNER_ID, reason: ownerReason });
+      expect(closed).toMatchObject({ status: "cancelled", closedByUserId: OWNER_ID, closeReason: ownerReason });
+      expect(currentSnapshot().commissionRecords).toHaveLength(0);
+    });
+
     it.each(["pending", "accepted"] as const)("cancels %s exactly once, releases the listing and names the seller", async (status) => {
       const { requestId, listingId } = seedTrade({ paymentMethod, status });
       await expect(updatePurchaseRequestStatus({ requestId, actorUserId: OUTSIDER_ID, actorRole: "buyer", nextStatus: "cancelled" })).rejects.toMatchObject({ code: "actor-not-allowed" });
@@ -1133,8 +1390,16 @@ describe("guided cash-trade completion", () => {
     expect(result.request.termsProposal?.status).toBe("accepted");
     expect((await updatePurchaseRequestStatus(accept)).statusChanged).toBe(false);
     expect(currentSnapshot().marketplaceListings[0].activeTradeRequestId).toBe(offer.id);
+    expect(currentSnapshot().notifications.some(entry => entry.userId === BUYER_ID && entry.whatsappEvent === "request_accepted")).toBe(false);
+    expect(result.request.timeline).toEqual(expect.arrayContaining([expect.objectContaining({
+      type: "price_offer_accepted", actorUserId: BUYER_ID, message: "Buyer accepted the seller's counteroffer.",
+    })]));
+    expect(currentSnapshot().notifications).toEqual(expect.arrayContaining([expect.objectContaining({
+      userId: SELLER_ID, titleEn: "Your counteroffer was accepted 🤝",
+      titleAr: "وافق المشتري على عرضك المقابل 🤝", eventKey: `trade-terms:${offer.id}:${offer.termsProposal!.id}:accepted:${SELLER_ID}`,
+    })]));
     expect(currentSnapshot().notifications.filter((entry) => entry.userId === BUYER_ID && entry.title === "Trade proposal — your response needed"))
-      .toEqual([expect.objectContaining({ whatsappEvent: "trade_update", relatedRequestId: offer.id })]);
+      .toEqual([expect.objectContaining({ centerCategory: "trades", actionLabel: "Open Trade Room", relatedRequestId: offer.id, whatsappEvent: "trade_update" })]);
     expect(currentSnapshot().notifications.filter((entry) => entry.userId === SELLER_ID && entry.title === "Counter-offer accepted"))
       .toEqual([expect.objectContaining({ whatsappEvent: "trade_update", relatedRequestId: offer.id })]);
   });
@@ -1572,6 +1837,49 @@ describe("guided cash-trade completion", () => {
   it("requires a wallet matching the buyer-selected network", async () => {
     await expect(readyRequest({ receivingNetwork: "TRC20" })).rejects.toThrow();
     expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+  });
+
+  it.each(["listing_price", "buyer_offer"] as const)("releases authorized ATM details once on seller acceptance of the original %s", async priceMode => {
+    const { request } = await readyRequest({ cardlessReleaseOnAcceptance: true, priceMode,
+      ...(priceMode === "buyer_offer" ? { offeredPrice: "3.20" } : {}) });
+    const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
+    const read = () => getTradeRoomData({ purchaseRequestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller", markMessagesRead: false });
+    expect(JSON.stringify(await read())).not.toContain("482913");
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
+    const result = await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
+    expect(result.request).toMatchObject({ status: "payment_sent", sensitivePaymentKind: "cardless_code", cardlessCodeAwaitingBuyerConfirmation: false });
+    const room = await read();
+    expect(room.request.paymentSentAt).toBeTruthy();
+    expect(room.request.sensitivePaymentSharedAt).toBe(room.request.paymentSentAt);
+    expect(room.request.fundsReceivedAt).toBeUndefined();
+    expect(room.request.buyerReceivingWalletAddress).toBeFalsy();
+    const details = room.messages.filter(message => message.credentialKind === "cardless_code");
+    expect(details).toHaveLength(1);
+    expect(details[0].message).toContain("482913");
+    expect(details[0].message).toContain("25/08/1995");
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
+    for (const id of [OUTSIDER_ID, OWNER_ID]) {
+      expect(JSON.stringify(sanitizePurchaseRequestForActor(result.request, id, id === OWNER_ID ? "owner" : "approved_seller"))).not.toContain("482913");
+    }
+    const replay = await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
+    expect(replay.statusChanged).toBe(false);
+    expect(replay.request.timeline.filter(entry => entry.type === "payment_sent")).toHaveLength(1);
+    await expect(updatePurchaseRequestStatus({ ...seller, nextStatus: "cancelled" })).rejects.toThrow();
+    expect(currentSnapshot().commissionRecords).toHaveLength(0);
+    await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
+    const collected = await read();
+    expect(collected.request.buyerReceivingWalletAddress).toBe(request.buyerReceivingWalletAddress);
+    expect(JSON.stringify(collected)).not.toContain("482913");
+  });
+
+  it("does not release ATM details when a cancellation wins or a different actor attempts to accept", async () => {
+    const { request } = await readyRequest({ cardlessReleaseOnAcceptance: true });
+    const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
+    await expect(updatePurchaseRequestStatus({ ...seller, actorUserId: OUTSIDER_ID, nextStatus: "accepted" })).rejects.toThrow();
+    await updatePurchaseRequestStatus({ requestId: request.id, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "cancelled" });
+    await expect(updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" })).rejects.toThrow();
+    expect(currentSnapshot().purchaseRequests[0].sensitivePaymentSharedAt).toBeUndefined();
+    expect(JSON.stringify(currentSnapshot())).not.toContain("482913");
   });
 
   it("keeps prepared withdrawal details private after acceptance until the buyer confirms sending them", async () => {
@@ -2427,7 +2735,8 @@ describe("guided cash-trade completion", () => {
     const repository = await getAlphaExchangeRepository();
     const persist = repository.saveSnapshot.bind(repository);
     let attempts = 0;
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent");
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopPublishingObserver = tradeRealtime.subscribeRealtimeEvents(publish);
     const save = vi.spyOn(repository, "saveSnapshot").mockImplementation(async (incoming, options) => {
       attempts++;
       if (attempts === 3 && committedByOtherWriter) await persist(incoming);
@@ -2452,7 +2761,7 @@ describe("guided cash-trade completion", () => {
         expect(publish.mock.calls.filter(([event]) => event.type.startsWith("notification.") || event.type === "reputation.updated")).toHaveLength(0);
       }
       expect(save).toHaveBeenCalledTimes(3);
-    } finally { save.mockRestore(); publish.mockRestore(); }
+    } finally { save.mockRestore(); stopPublishingObserver(); }
   });
 
   it.each(["commit", "core_failure", "trust_failure"])("publishes completion and promotion only after their commits (%s)", async outcome => {
@@ -2463,7 +2772,8 @@ describe("guided cash-trade completion", () => {
     for (const user of currentSnapshot().users) user.notificationPreferences!.inApp = false;
     const repository = await getAlphaExchangeRepository();
     const persist = repository.saveSnapshot.bind(repository);
-    const publish = vi.spyOn(tradeRealtime, "publishRealtimeEvent");
+    const publish = vi.fn<(event: Parameters<typeof tradeRealtime.publishRealtimeEvent>[0]) => void>();
+    const stopPublishingObserver = tradeRealtime.subscribeRealtimeEvents(publish);
     const email = vi.spyOn(marketplaceEmail, "sendMarketplaceEmail").mockResolvedValue({ ok: true });
     let saves = 0;
     const save = vi.spyOn(repository, "saveSnapshot").mockImplementation(async (incoming, options) => {
@@ -2510,7 +2820,7 @@ describe("guided cash-trade completion", () => {
       expect(save).toHaveBeenCalledTimes(2);
       expect(email).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenCalledTimes(publications);
-    } finally { save.mockRestore(); publish.mockRestore(); email.mockRestore(); }
+    } finally { save.mockRestore(); stopPublishingObserver(); email.mockRestore(); }
   });
 
   it("preserves newer account security changes when delayed completion trust work runs", async () => {

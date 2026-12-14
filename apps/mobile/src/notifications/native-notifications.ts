@@ -89,7 +89,7 @@ function canRequestNotificationPermission(value: Notifications.NotificationPermi
 
 export async function registerForNativePushNotifications(
   locale: MobileLocale,
-): Promise<NativeToWebBridgeMessage> {
+): Promise<Extract<NativeToWebBridgeMessage, { type: "alpha.native.push-registration" }>> {
   if (
     Constants.executionEnvironment === ExecutionEnvironment.StoreClient
     || !Device.isDevice

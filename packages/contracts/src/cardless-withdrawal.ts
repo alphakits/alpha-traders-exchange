@@ -139,11 +139,23 @@ export function formatCardlessWithdrawalPayload(value: string | null) {
 }
 
 export function localizeCardlessWithdrawalMessage(message: string, locale: string) {
+  if (locale === "he") return message
+    .replace(/^Cardless withdrawal details protected$/, "פרטי המשיכה מוגנים וזמינים רק בשלב המורשה של העסקה")
+    .replace(/^Cardless withdrawal details hidden at this stage$/, "פרטי המשיכה מוסתרים בשלב הזה")
+    .replace(/^Cardless withdrawal (?:code|details) hidden after cash collection$/, "פרטי המשיכה הוסתרו לאחר איסוף המזומן")
+    .replace(/^Cardless withdrawal code redeemed$/, "קוד המשיכה מומש")
+    .replace(/^Cardless withdrawal (?:code|details) unavailable$/, "פרטי המשיכה אינם זמינים")
+    .replace(/^Cardless withdrawal code: /m, "קוד משיכה ללא כרטיס: ")
+    .replace(/^ID number: /m, "מספר תעודת זהות: ")
+    .replace(/^ILS amount: /m, "סכום המשיכה בש״ח: ")
+    .replace(/^Date of birth: /m, "תאריך לידה (יום/חודש/שנה): ");
   if (locale !== "ar") return message;
   return message
     .replace(/^Cardless withdrawal details protected$/, "بيانات السحب محمية ولا تظهر إلا بعد القبول وقبل استلام النقد")
+    .replace(/^Cardless withdrawal details hidden at this stage$/, "بيانات السحب مخفية في هذه المرحلة")
     .replace(/^Cardless withdrawal (?:code|details) hidden after cash collection$/, "تم إخفاء بيانات السحب بعد استلام النقد")
     .replace(/^Cardless withdrawal (?:code|details) unavailable$/, "بيانات السحب غير متاحة")
+    .replace(/^Cardless withdrawal code redeemed$/, "تم استخدام رمز السحب")
     .replace(/^Cardless withdrawal code: /m, "رمز السحب دون بطاقة: ")
     .replace(/^ID number: /m, "رقم الهوية: ")
     .replace(/^ILS amount: /m, "مبلغ السحب بالشيكل: ")

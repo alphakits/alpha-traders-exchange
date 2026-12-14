@@ -1,6 +1,7 @@
 "use client";
 
 
+import { buyerMarketPath, buyerSetupPath } from "@/lib/buyer-setup";
 import { brandText, currencyText } from "@/components/ui/currency-text";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
@@ -10,7 +11,8 @@ import { navigateAfterSuccess } from "@/lib/client-success-navigation";
 import { sellerApplicationErrorMessage } from "@/lib/seller-application-errors";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { getInterfaceAccess } from "@alpha-traders/contracts";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import Link from "next/link";
 import { Input } from "@/components/ui/input";
 import { PhoneVerificationChannelPicker } from "@/components/auth/phone-verification-channel-picker";
 import type { PhoneVerificationChannel, PhoneVerificationChannels } from "@/lib/phone-verification-channel";
@@ -38,11 +40,14 @@ function sellerMethodLabel(method: SellerMethod, isAr: boolean) {
 
 type Props = {
   locale: "ar" | "en";
+  buyerSetup?: { listingId?: string };
   isBuyer?: boolean;
   isStudent?: boolean;
   sellerStatus?: string;
   sellerApprovalVerified?: boolean;
   phoneVerificationEnabled: boolean;
+  whatsappVerificationRequired?: boolean;
+  initialWhatsAppVerified?: boolean;
   phoneVerificationChannels?: PhoneVerificationChannels;
 };
 
@@ -100,11 +105,14 @@ function PremiumCard({ title, subtitle, icon: Icon, accent, children }: PremiumC
 
 export function GuestOnboarding({
   locale,
+  buyerSetup,
   isBuyer: initialIsBuyer = false,
   isStudent: initialIsStudent = false,
   sellerStatus: initialSellerStatus,
   sellerApprovalVerified: initialSellerApprovalVerified = false,
   phoneVerificationEnabled,
+  whatsappVerificationRequired = false,
+  initialWhatsAppVerified = false,
   phoneVerificationChannels,
 }: Props) {
   const router = useRouter();
@@ -117,6 +125,8 @@ export function GuestOnboarding({
     sellerStatus,
   });
   const isBuyer = access.buyer;
+  const needsBuyerWhatsApp = whatsappVerificationRequired
+    && !(canonicalUser ? canonicalUser.whatsappPhoneVerified === true : initialWhatsAppVerified);
   const isStudent = access.student;
   const sellerApprovalVerified = canonicalUser ? canonicalUser.sellerApprovalVerified === true : initialSellerApprovalVerified;
   const isAr = locale === "ar";
@@ -126,7 +136,7 @@ export function GuestOnboarding({
   const [buyer, setBuyer] = useState({ firstName: "", lastName: "", displayName: "" });
   const [seller, setSeller] = useState({ firstName: "", lastName: "", displayName: "", phone: "", token: "", preferredNetworks: [] as SellerMethod[], expectedVolume: "", notes: "" });
   const [sellerStep, setSellerStep] = useState<"idle" | "otp_sent" | "applied">("idle");
-  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>("sms");
+  const [phoneChannel, setPhoneChannel] = useState<PhoneVerificationChannel>(phoneVerificationChannels?.whatsapp && !phoneVerificationChannels.sms ? "whatsapp" : "sms");
   const [sellerError, setSellerError, sellerErrorFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [sellerStatus2, setSellerStatus2] = useState<string | null>(null);
 
@@ -206,6 +216,12 @@ export function GuestOnboarding({
       });
       const payload = (await res.json()) as ApiErrorPayload;
       if (!res.ok) throw new Error(withSupportDetails(payload, "Failed to continue as buyer.", "تعذر المتابعة كمشترٍ."));
+      if (buyerSetup) {
+        // Reload the signed-in document so both navigation and listings use the new role.
+        consumePostOnboardingRedirect();
+        window.location.replace(`/${locale}${buyerMarketPath(buyerSetup.listingId)}`);
+        return;
+      }
       await refreshCanonicalSession();
       router.replace((consumePostOnboardingRedirect() ?? "/usdt-exchange") as "/usdt-exchange");
     } catch (err) {
@@ -345,8 +361,8 @@ export function GuestOnboarding({
 
   return (
     <section className="section-container page-shell">
-      <div className="alpha-reveal-rise surface-panel mx-auto w-full max-w-6xl p-6 md:p-8">
-        <div className="rounded-2xl border border-[#C9A227]/30 bg-gradient-to-br from-[#C9A227]/15 via-black/25 to-black/60 p-5 md:p-6">
+      <div className={buyerSetup ? "mx-auto w-full max-w-lg" : "alpha-reveal-rise surface-panel mx-auto w-full max-w-6xl p-6 md:p-8"}>
+        {buyerSetup ? <h1 className="sr-only">{isAr ? "إعداد حساب المشتري" : "Set Up Buyer Access"}</h1> : <div className="rounded-2xl border border-[#C9A227]/30 bg-gradient-to-br from-[#C9A227]/15 via-black/25 to-black/60 p-5 md:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="inline-flex items-center gap-1 rounded-full border border-[#C9A227]/40 bg-[#C9A227]/10 px-3 py-1 text-xs font-medium text-[#F4D87A]">
@@ -366,22 +382,40 @@ export function GuestOnboarding({
               {profileHint}
             </div>
           </div>
-        </div>
+        </div>}
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+        <div className={buyerSetup ? "grid gap-4" : "mt-6 grid gap-4 sm:grid-cols-2"}>
           <PremiumCard
             title={isBuyer ? (isAr ? "صلاحية المشتري" : "Buyer access") : (isAr ? "كن مشتريًا" : "Become a Buyer")}
-            subtitle={isBuyer ? (isAr ? "صلاحية المشتري مفعّلة في حسابك." : "Buyer access is active on your account.") : isAr
+            subtitle={needsBuyerWhatsApp
+              ? (isAr
+                ? (isBuyer ? "وثّق رقم واتساب قبل بدء صفقة جديدة." : "وثّق رقم واتساب لتفعيل صلاحية المشتري.")
+                : (isBuyer ? "Verify your WhatsApp number before starting a new trade." : "Verify your WhatsApp number to activate buyer access."))
+              : isBuyer ? (isAr ? "صلاحية المشتري مفعّلة في حسابك." : "Buyer access is active on your account.") : isAr
               ? "تحقق من بريدك الإلكتروني ثم فعّل وصول المشتري إلى السوق."
               : "Verify your email, then activate Buyer access to the marketplace."}
             icon={ShieldCheck}
             accent="gold"
           >
+            {needsBuyerWhatsApp ? (
+              <div className="mb-3 grid gap-2">
+                <p className="text-sm text-[#CDD2DD]">
+                  {isAr ? "اطلب الرمز على رقمك في واتساب أو واتساب للأعمال. بعد توثيقه ستعود إلى هذه الصفحة."
+                    : "Request a code for the number you use in WhatsApp or WhatsApp Business. After verification, you'll return here."}
+                </p>
+                <Link
+                  href={`/${locale}/verify-account?redirectTo=${encodeURIComponent(`/${locale}${buyerSetup ? buyerSetupPath(buyerSetup.listingId) : "/onboarding?mode=manage"}`)}`}
+                  className={buttonVariants()}
+                >
+                  {isAr ? "توثيق رقم واتساب" : "Verify WhatsApp number"}
+                </Link>
+              </div>
+            ) : null}
             {isBuyer ? (
-              <Button type="button" className="w-full" onClick={() => router.replace("/dashboard")}>
+              <Button type="button" className="w-full" variant={needsBuyerWhatsApp ? "secondary" : "default"} onClick={() => router.replace(buyerSetup ? buyerMarketPath(buyerSetup.listingId) : "/dashboard")}>
                 {isAr ? "فتح مساحة المشتري" : "Open buyer workspace"}
               </Button>
-            ) : <div className="grid gap-2">
+            ) : !needsBuyerWhatsApp ? <div className="grid gap-2">
               <Input
                 aria-label={isAr ? "الاسم الأول" : "First Name"}
                 placeholder={isAr ? "الاسم الأول" : "First Name"}
@@ -397,7 +431,9 @@ export function GuestOnboarding({
               <p className="text-xs text-[#9CA3AF]">{isAr ? "سيظهر معرّف AT كاسمك العام. تبقى معلوماتك الشخصية خاصة." : "Your AT ID will be your public name. Your personal details stay private."}</p>
               <div className="space-y-3">
                 <p className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
-                  {phoneVerificationEnabled ? (isAr
+                  {whatsappVerificationRequired ? (isAr
+                    ? "تم توثيق رقم واتساب. أدخل اسمك للمتابعة كمشترٍ."
+                    : "Your WhatsApp number is verified. Enter your name to continue as a buyer.") : phoneVerificationEnabled ? (isAr
                     ? "فعّل صلاحية المشتري بعد تأكيد بريدك. يلزم التحقق من هاتفك قبل استخدام Alpha Exchange."
                     : "Activate buyer access after verifying your email. Verify your phone before using Alpha Exchange.") : isAr
                     ? "التحقق من البريد الإلكتروني هو طريقة التحقق الوحيدة المطلوبة حاليًا. التحقق من الهاتف متوقف."
@@ -414,11 +450,12 @@ export function GuestOnboarding({
                   {isAr ? "المتابعة كمشتري" : "Continue as Buyer"}
                 </Button>
               </div>
-            </div>}
+            </div> : null}
             {error ? <ActionFeedback revealKey={errorFeedbackKey} as="p" role="alert" className="mt-2 text-xs text-rose-300">{currencyText(error)}</ActionFeedback> : null}
             {status ? <p className="mt-2 text-xs text-emerald-300">{currencyText(status)}</p> : null}
           </PremiumCard>
 
+          {!buyerSetup && <>
           <PremiumCard
             title={access.sellerWorkspace || sellerNeedsReview ? (isAr ? "حساب البائع" : "Seller account") : (isAr ? "التقدّم للحصول على صفة بائع" : "Apply for Seller Status")}
             subtitle={access.sellerWorkspace || sellerNeedsReview
@@ -734,6 +771,7 @@ export function GuestOnboarding({
               {isAr ? "المتابعة كضيف" : "Continue as Guest"}
             </Button>
           </PremiumCard> : null}
+          </>}
         </div>
       </div>
     </section>

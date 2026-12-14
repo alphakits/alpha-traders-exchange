@@ -17,10 +17,12 @@ describe("trade proposal controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
     fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.10" } });
     fireEvent.click(screen.getByRole("button", { name: "Send counter-offer" }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(23_000); });
     expect(lock).toHaveBeenLastCalledWith(false);
     expect(updated).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((fetch.mock.calls as unknown as [string, RequestInit][])[0][0]).toContain("/purchase-requests/");
+    expect((fetch.mock.calls as unknown as [string, RequestInit][])[1][0]).toContain("/trade-room/");
     expect((screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement).disabled).toBe(false);
   });
   it("sends a counter-offer from the seller's current request", async () => {
@@ -38,10 +40,24 @@ describe("trade proposal controls", () => {
     const request = { ...base, termsProposal: { id: "offer-2", kind: "counter_offer" as const, status: "pending" as const, usdtAmount: "250.125", pricePerUsdt: "3.10", fiatAmount: "775.39", createdAt: base.updatedAt } };
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ request }) }); vi.stubGlobal("fetch", fetch);
     render(<TradeTermsPanel request={request} actorId="buyer" isAr={false} onUpdated={vi.fn()} />);
-    expect(screen.getByText((_, element) => element?.tagName === "P" && /250.125 USDT/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /250.13 USDT/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByTestId("trade-terms-exact-usdt").textContent).toBe("250 → 250.125 USDT");
     fireEvent.click(screen.getByRole("button", { name: "Accept these terms" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: "accept_counter_offer", proposalId: "offer-2" });
+  });
+  it.each([false, true])("shows exact quantities before accepting terms that round to the same summary, Arabic=%s", async isAr => {
+    const request = { ...base, usdtAmount: "250.001", termsProposal: { id: "micro-quantity", kind: "counter_offer" as const, status: "pending" as const, usdtAmount: "250.004", pricePerUsdt: "3.10", fiatAmount: "775.01", createdAt: base.updatedAt } };
+    const fetch = vi.fn().mockResolvedValue(Response.json({ request })); vi.stubGlobal("fetch", fetch);
+    render(<TradeTermsPanel request={request} actorId="buyer" isAr={isAr} onUpdated={vi.fn()} />);
+    const exact = screen.getByTestId("trade-terms-exact-usdt");
+    expect(exact.textContent).toBe("250.001 → 250.004 USDT");
+    expect(exact.getAttribute("dir")).toBe("ltr");
+    expect(exact.closest("details, [hidden]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: isAr ? "موافقة على الشروط" : "Accept these terms" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: "accept_counter_offer", proposalId: "micro-quantity" });
+    expect(request.termsProposal.usdtAmount).toBe("250.004");
   });
   it.each(["payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"] as const)("explains why amount adjustment is locked at %s", (status) => {
     render(<TradeTermsPanel request={{ ...base, status }} actorId="seller" isAr={false} onUpdated={vi.fn()} />);
@@ -191,7 +207,7 @@ it.each(["Bank Transfer", "Face-to-Face (Meet in Person)", "Cardless ATM Withdra
   fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
   fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.10" } });
   const preview = screen.getByTestId("trade-adjustment-preview");
-  expect(preview.textContent).toContain(cardless ? "416.546509 → 416.546509 USDT" : "420 → 420 USDT");
+  expect(preview.textContent).toContain(cardless ? "416.55 → 416.55 USDT" : "420.00 → 420.00 USDT");
   expect(preview.textContent).toContain(cardless ? "1,304.21" : "1,315.02");
   expect(preview.textContent).toContain("1% fee");
   if (cardless) {
@@ -200,8 +216,8 @@ it.each(["Bank Transfer", "Face-to-Face (Meet in Person)", "Cardless ATM Withdra
     expect(screen.getByRole("status").textContent).toContain("100");
   }
   fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.101" } });
-  expect(screen.queryByTestId("trade-adjustment-preview")).toBeNull();
-  expect((screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByLabelText("Counter price in ILS per USDT") as HTMLInputElement).checkValidity()).toBe(false);
+  expect(screen.getByLabelText("Counter price in ILS per USDT").getAttribute("aria-invalid")).toBe("true");
 });
 
 it.each([false, true])("shows the exact 3.40 ATM total and requires an explicit cash choice, Arabic=%s", async isAr => {
@@ -219,7 +235,7 @@ it.each([false, true])("shows the exact 3.40 ATM total and requires an explicit 
   const input = screen.getByLabelText(isAr ? "السعر المقابل بالشيكل لكل USDT" : "Counter price in ILS per USDT") as HTMLInputElement;
   fireEvent.change(input, { target: { value: "3.40" } });
   const preview = screen.getByTestId("trade-adjustment-preview");
-  expect(preview.textContent).toContain("92.821782 → 92.821782 USDT");
+  expect(preview.textContent).toContain("92.82 → 92.82 USDT");
   expect(preview.textContent).toContain("3.20 → 3.40");
   expect(preview.textContent).toContain("ILS 300.00 → ILS 318.75");
   expect(within(preview).getByTestId("trade-subtotal").textContent).toContain("315.59");
@@ -232,7 +248,7 @@ it.each([false, true])("shows the exact 3.40 ATM total and requires an explicit 
   fireEvent.click(submit);
   expect(fetch).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("combobox", { name: isAr ? "مبلغ رمز السحب للعرض المقابل" : "ATM cash amount for counter-offer" }), { target: { value: "400" } });
-  expect(preview.textContent).toContain("92.821782 → 116.482236 USDT");
+  expect(preview.textContent).toContain("92.82 → 116.48 USDT");
   expect(preview.textContent).toContain("ILS 300.00 → ILS 400.00");
   expect(within(preview).getByTestId("trade-total-commission").textContent).toContain("2.329644 USDT");
   expect((submit as HTMLButtonElement).disabled).toBe(false);
@@ -266,9 +282,9 @@ it.each(["Bank Transfer", "Face-to-Face (Meet in Person)"])("recalculates the 3.
   const preview = within(screen.getByTestId("trade-adjustment-preview"));
   expect(preview.getByTestId("trade-subtotal").textContent).toContain("ILS 340.00");
   expect(preview.getByTestId("trade-buyer-fee").textContent).toContain("ILS 3.40");
-  expect(preview.getByTestId("trade-seller-commission").textContent).toContain("1 USDT");
-  expect(preview.getByTestId("trade-buyer-commission").textContent).toContain("1 USDT");
-  expect(preview.getByTestId("trade-total-commission").textContent).toContain("2 USDT");
+  expect(preview.getByTestId("trade-seller-commission").textContent).toContain("1.00 USDT");
+  expect(preview.getByTestId("trade-buyer-commission").textContent).toContain("1.00 USDT");
+  expect(preview.getByTestId("trade-total-commission").textContent).toContain("2.00 USDT");
   expect(screen.getByTestId("trade-adjustment-preview").textContent).toContain("ILS 323.20 → ILS 343.40");
   expect(onPreviewChange).toHaveBeenLastCalledWith({ requestId: request.id, updatedAt: request.updatedAt,
     terms: { usdtAmount: "100", fiatAmount: "343.40", pricePerUsdt: "3.40" } });
@@ -292,7 +308,8 @@ it("resets an explicit ATM cash choice when the seller edits the rate again", ()
   expect(onPreviewChange).toHaveBeenLastCalledWith({ requestId: request.id, updatedAt: request.updatedAt,
     terms: { usdtAmount: "92.821782", fiatAmount: "318.75", pricePerUsdt: "3.40" } });
   fireEvent.change(rate, { target: { value: "3.401" } });
-  expect(onPreviewChange).toHaveBeenLastCalledWith(null);
+  expect((rate as HTMLInputElement).checkValidity()).toBe(false);
+  expect((rate as HTMLInputElement).value).toBe("3.401");
 });
 
 it("offers ATM cash amounts only within the visible listing's USDT capacity", () => {
@@ -304,4 +321,88 @@ it("offers ATM cash amounts only within the visible listing's USDT capacity", ()
   const select = screen.getByRole("combobox", { name: "ATM cash amount for counter-offer" });
   expect(within(select).getByRole("option", { name: "ILS 300" })).toBeTruthy();
   expect(within(select).queryByRole("option", { name: "ILS 400" })).toBeNull();
+});
+
+describe("counter-offer recovery and clear actions", () => {
+  it("refreshes a stale proposal draft without resubmitting and uses the fresh version on manual retry", async () => {
+    const fresh = { ...base, updatedAt: "2026-09-21T00:01:00Z" };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: "trade-terms-invalid", error: "Trade changed. Refresh before proposing new terms." }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ request: fresh }))
+      .mockResolvedValueOnce(Response.json({ request: fresh }));
+    vi.stubGlobal("fetch", fetch);
+    const refreshed = vi.fn(); const updated = vi.fn();
+    render(<TradeTermsPanel request={base} actorId="seller" isAr={false} onUpdated={updated} onRefreshed={refreshed} />);
+    fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
+    fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send counter-offer" }));
+    await waitFor(() => expect(refreshed).toHaveBeenCalledWith(fresh));
+    expect(updated).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe("/api/alpha-exchange/trade-room/request-1");
+    expect(fetch.mock.calls[1][1].method).toBeUndefined();
+    expect((screen.getByLabelText("Counter price in ILS per USDT") as HTMLInputElement).value).toBe("3.10");
+    expect(screen.getByRole("alert").textContent).toContain("draft is saved");
+    fireEvent.click(screen.getByRole("button", { name: "Send counter-offer" }));
+    await waitFor(() => expect(updated).toHaveBeenCalledWith(fresh));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ value: "3.10", expectedUpdatedAt: fresh.updatedAt });
+  });
+
+  it("does not use a recovery response belonging to a different trade", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: "Trade changed. Refresh before proposing new terms." }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ request: { ...base, id: "other-trade", updatedAt: "2026-09-21T00:01:00Z" } }));
+    vi.stubGlobal("fetch", fetch);
+    const refreshed = vi.fn(); const updated = vi.fn();
+    render(<TradeTermsPanel request={base} actorId="seller" isAr={false} onUpdated={updated} onRefreshed={refreshed} />);
+    fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
+    fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send counter-offer" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    expect(refreshed).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Refresh the trade before retrying");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes the buyer's next step clear and shows acceptance progress without duplicate submissions", async () => {
+    const request = { ...base, termsProposal: { id: "offer-pending", kind: "counter_offer" as const, status: "pending" as const, usdtAmount: "250", fiatAmount: "775", pricePerUsdt: "3.10", createdAt: base.updatedAt } };
+    let complete!: (value: Response) => void;
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; }));
+    vi.stubGlobal("fetch", fetch);
+    render(<TradeTermsPanel request={request} actorId="buyer" isAr={false} onUpdated={vi.fn()} />);
+    expect(screen.getByText(/Your response is needed/)).toBeTruthy();
+    expect(screen.getByText(/Declining keeps your original offer/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept these terms" }));
+    expect((screen.getByRole("button", { name: "Accepting…" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Accepting…" }));
+    expect(fetch).toHaveBeenCalledOnce();
+    await act(async () => { complete(Response.json({ request })); });
+  });
+
+  it("offers one clear action to keep the supported ATM cash amount while recalculating the quantity", () => {
+    const request = { ...base, paymentMethod: "Cardless ATM Withdrawal", feePolicyVersion: "buyer_seller_1pct_v1" as const,
+      usdtAmount: "92.821782", fiatAmount: "300.00", pricePerUsdt: "3.20", listingPriceAtRequest: "3.40" };
+    render(<TradeTermsPanel request={request} actorId="seller" isAr={false} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
+    fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.40" } });
+    expect((screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Keep current cash amount/ }));
+    expect((screen.getByRole("combobox", { name: "ATM cash amount for counter-offer" }) as HTMLSelectElement).value).toBe("300");
+    expect(screen.getByTestId("trade-adjustment-preview").textContent).toContain("ILS 300.00 → ILS 300.00");
+    expect((screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains the seller commission blocker in Arabic after safely refreshing", async () => {
+    const request = { ...base, termsProposal: { id: "pending", kind: "counter_offer" as const, status: "pending" as const, usdtAmount: "250", fiatAmount: "775", pricePerUsdt: "3.10", createdAt: base.updatedAt } };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: "seller-not-ready", error: "The seller cannot start this trade yet." }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ request }));
+    vi.stubGlobal("fetch", fetch);
+    render(<TradeTermsPanel request={request} actorId="buyer" isAr={true} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "موافقة على الشروط" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("تسديد العمولة"));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });

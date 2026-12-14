@@ -2,7 +2,7 @@ import { currencyText } from "@/components/ui/currency-text";
 import type { CSSProperties } from "react";
 import { ArrowUpRight, BookOpen, CalendarCheck, CheckCheck, Landmark, ShieldCheck } from "lucide-react";
 import { Link } from "@/i18n/navigation";
-import { propFirms, REVIEWED_ON } from "@/lib/prop-firms";
+import { propFirms, REVIEWED_ON, reviewedDate } from "@/lib/prop-firms";
 import s from "./prop-firms.module.css";
 
 export function FirmDirectory({ locale }: { locale: "ar" | "en" }) {
@@ -15,9 +15,9 @@ export function FirmDirectory({ locale }: { locale: "ar" | "en" }) {
         <p>{ar ? "من اختيار الحساب إلى أول سحب. اختَر شركتك، حدّد برنامجك، وخذ الأرقام والخطوات التي تحتاجها بمكان واحد." : "From choosing an account to your first payout. Pick a firm and a program for the numbers and steps that matter."}</p>
       </div><div className={s.heroIcon}><Landmark size={43} strokeWidth={1.2} /></div></div>
       <div className={s.meta}>
-        <span><CheckCheck size={15} />{ar ? "5 شركات • شرح بالعربية والإنجليزية" : "5 firms • Arabic & English"}</span>
+        <span><CheckCheck size={15} />{ar ? `${propFirms.length} شركات • شرح بالعربية والإنجليزية` : `${propFirms.length} firms • Arabic & English`}</span>
         <span><ShieldCheck size={15} />{ar ? "مصادر رسمية لكل برنامج" : "Official sources for every program"}</span>
-        <span><CalendarCheck size={15} />{ar ? "مراجعة المعلومات:" : "Rules reviewed:"} <time dateTime={REVIEWED_ON}>28 Sep 2026</time></span>
+        <span><CalendarCheck size={15} />{ar ? "مراجعة المعلومات:" : "Rules reviewed:"} <time dateTime={REVIEWED_ON}>{reviewedDate(locale)}</time></span>
       </div>
     </header>
     <h2 className={s.sectionTitle}>{ar ? "أي شركة بدك تفهمها؟" : "Which firm are you exploring?"}</h2>

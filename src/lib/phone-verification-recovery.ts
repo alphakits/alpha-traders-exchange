@@ -1,5 +1,6 @@
 import "server-only";
 
+import { hasMarketplaceWhatsAppProof, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { isVerified } from "@/lib/verification-bypass";
 
 type RecoveryAccount = {
@@ -8,6 +9,8 @@ type RecoveryAccount = {
   email?: string;
   verifiedPhone?: string;
   phoneVerifiedAt?: string;
+  whatsappPhoneVerification?: { phone: string; verifiedAt: string };
+  phoneOtpDispatchConfirmedAt?: string;
   phoneOtpPhone?: string;
   phoneOtpChannel?: "sms" | "whatsapp";
   phoneOtpHash?: string;
@@ -30,13 +33,16 @@ export function getPhoneVerificationRecovery(
   user: RecoveryAccount | null | undefined,
   nowMs = Date.now(),
 ): PhoneVerificationRecovery | null {
-  if (!user?.id || user.disabled === true || isVerified(user) || !Number.isFinite(nowMs)) return null;
+  if (!user?.id || user.disabled === true || !Number.isFinite(nowMs)) return null;
+  const whatsappRequired = isMarketplaceWhatsAppVerificationRequired();
+  const whatsappPending = user.phoneOtpChannel === "whatsapp" && Boolean(user.phoneOtpDispatchConfirmedAt);
+  if ((whatsappRequired || whatsappPending) ? hasMarketplaceWhatsAppProof(user) : isVerified(user)) return null;
   const requestedAt = Date.parse(user.phoneOtpRequestedAt ?? "");
   if (!Number.isFinite(requestedAt) || requestedAt <= 0 || requestedAt > nowMs) return null;
 
   const expiresAt = Date.parse(user.phoneOtpExpiresAt ?? "");
   const attempts = user.phoneOtpAttempts ?? 0;
-  const usableChallenge = user.phoneOtpChannel === "sms"
+  const usableChallenge = (whatsappPending || (!whatsappRequired && user.phoneOtpChannel === "sms"))
     && /^\+[1-9]\d{7,14}$/.test(user.phoneOtpPhone ?? "")
     && /^[a-f0-9]{64}$/i.test(user.phoneOtpHash ?? "")
     && /^[a-f0-9]{32}$/i.test(user.phoneOtpSalt ?? "")

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   begin: vi.fn(),
   confirm: vi.fn(),
   deliver: vi.fn(),
+  recordDispatch: vi.fn(),
   rate: vi.fn(),
   requireUser: vi.fn(),
   logEvent: vi.fn(),
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/alpha-exchange-store", () => ({
   beginProfilePhoneVerification: mocks.begin,
   confirmProfilePhoneVerification: mocks.confirm,
+  recordWhatsAppOtpDispatch: mocks.recordDispatch,
 }));
 vi.mock("@/lib/mobile-api-auth", () => ({ requireMobileApiUser: mocks.requireUser }));
 vi.mock("@/lib/phone-verification-delivery", () => ({ sendPhoneVerificationCode: mocks.deliver, phoneVerificationDeliveryPreflight: () => null }));
@@ -62,7 +64,7 @@ beforeEach(() => {
   vi.stubEnv("ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", "true");
   mocks.requireUser.mockResolvedValue({ user, accessToken: "mobile-token", unauthorized: null });
   mocks.rate.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
-  mocks.begin.mockResolvedValue({ phone: "+972501234567", code: "482901" });
+  mocks.begin.mockResolvedValue({ phone: "+972501234567", code: "482901", challengeId: "fixture-challenge" });
   mocks.deliver.mockResolvedValue({ ok: true, provider: "whatsapp", channel: "whatsapp" });
   mocks.confirm.mockResolvedValue({ id: user.id, verifiedPhone: "+972501234567" });
 });
@@ -103,8 +105,32 @@ describe("mobile phone verification routes", () => {
     expect(response.status).toBe(200);
     expect(mocks.begin).toHaveBeenCalledWith({ userId: user.id, phone: "+972501234567" });
     expect(mocks.deliver).toHaveBeenCalledWith({ phone: "+972501234567", code: "482901", locale: "en" });
+    expect(mocks.recordDispatch).toHaveBeenCalledExactlyOnceWith({ userId: user.id, phone: "+972501234567", code: "482901", challengeId: "fixture-challenge" });
+    expect(JSON.stringify(payload)).not.toContain("fixture-challenge");
     expect(payload).toMatchObject({ ok: true, channel: "whatsapp" });
     expect(JSON.stringify(payload)).not.toContain("482901");
+  });
+
+  it.each([
+    { channel: "whatsapp", result: { ok: false, supportCode: "OTP_PROVIDER_DELIVERY" }, status: 503 },
+    { channel: "sms", result: { ok: true, channel: "sms" }, status: 200 },
+  ])("keeps a WhatsApp dispatch unconfirmed for $channel with HTTP $status", async ({ channel, result, status }) => {
+    mocks.deliver.mockResolvedValueOnce(result);
+    const response = await sendCode(request("send-code", { phone: "+972501234567", channel }));
+    expect(response.status).toBe(status);
+    expect(mocks.begin).toHaveBeenCalledExactlyOnceWith({ userId: user.id, phone: "+972501234567", channel });
+    expect(mocks.recordDispatch).not.toHaveBeenCalled();
+  });
+
+  it("directs an installed client that requests SMS to the website when WhatsApp is mandatory", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    const response = await sendCode(request("send-code", { phone: "+972501234567", channel: "sms" }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: {
+      code: "WHATSAPP_VERIFICATION_REQUIRED", message: expect.stringContaining("https://www.alphatraders.co.il/en/verify-account"),
+    } });
+    expect(mocks.begin).not.toHaveBeenCalled();
+    expect(mocks.deliver).not.toHaveBeenCalled();
   });
 
   it("confirms a six-digit code and returns only a masked phone", async () => {

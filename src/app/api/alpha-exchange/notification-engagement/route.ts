@@ -16,7 +16,7 @@ export async function GET() {
     userId: user.id,
     preferences: { inApp: user.notificationPreferences?.inApp !== false, email: user.notificationPreferences?.email === true, browserPush: user.notificationPreferences?.browserPush === true },
     emailVerified: user.emailVerified === true,
-    browserPush: { available: Boolean(config), publicKey: config?.publicKey ?? null },
+    browserPush: { available: Boolean(config), publicKey: config?.publicKey ?? null, ...(config?.previousPublicKey ? { previousPublicKey: config.previousPublicKey } : {}) },
   }, { headers });
 }
 

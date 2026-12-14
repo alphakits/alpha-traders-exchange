@@ -117,8 +117,8 @@ gate, not a capacity claim or production load test.
 1. Create an email-verified fictional buyer with completed onboarding through
    the ordinary production registration flow.
 2. Create an email-verified fictional seller through ordinary registration and
-   seller application, approve it through the owner interface, then create and
-   approve one clearly marked review listing. Use no real bank, wallet, phone,
+   seller application. Approve the seller through the owner interface, then
+   publish one clearly marked review listing from the seller account. Use no real bank, wallet, phone,
    or identity details.
 3. Seed one non-financial Trade Room whose status allows the reviewer to inspect
    the timeline, send a harmless message, inspect evidence controls, report the

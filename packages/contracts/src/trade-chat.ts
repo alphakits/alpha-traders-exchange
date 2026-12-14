@@ -10,6 +10,16 @@ export function isTradeChatOpen(trade: { status: MobileTradeStatus; closedAt?: s
     "usdt_sent", "completed", "review_open", "locked"].includes(trade.status);
 }
 
+export const CHAT_WALLET_NETWORKS = ["TRC20", "BEP20", "ERC20", "SOL"] as const;
+
+export function chatWalletNetwork(message: string, settlement: MobileSupportedNetwork, allowChoice: boolean) {
+  if (allowChoice) {
+    const prefix = message.trim().split(":", 1)[0]?.toUpperCase();
+    return CHAT_WALLET_NETWORKS.find(network => network === prefix) ?? settlement;
+  }
+  return settlement;
+}
+
 /** Only a whole, network-validated address may bypass the ATM's generic digit filter. */
 export function isTradeWalletMessage(message: string, network: MobileSupportedNetwork) {
   const text = message.trim();
@@ -23,6 +33,7 @@ export function isTradeWalletMessage(message: string, network: MobileSupportedNe
 /** A network-prefixed draft is an explicit address share. */
 export function tradeWalletShareError(message: string, network: MobileSupportedNetwork, locale = "en") {
   if (!/^(?:TRC20|BEP20|ERC20|SOL):/i.test(message.trim()) || isTradeWalletMessage(message, network)) return null;
+  if (locale === "he") return `הזינו כתובת ארנק תקינה לרשת ${network}.`;
   return locale === "ar" ? `أدخل عنوان محفظة صحيحًا لشبكة ${network}.` : `Enter a valid ${network} wallet address.`;
 }
 
@@ -55,19 +66,19 @@ export function tradeChatStatus(message: {
   return message.deliveredAt ? "delivered" : "sent";
 }
 
-export function tradeChatStatusLabel(status: TradeChatStatus, locale: "en" | "ar") {
+export function tradeChatStatusLabel(status: TradeChatStatus, locale: "en" | "ar" | "he") {
   const labels = {
-    sending: { en: "Sending…", ar: "جارٍ الإرسال…" },
-    sent: { en: "Sent", ar: "تم الإرسال" },
-    delivered: { en: "Delivered", ar: "تم التسليم" },
-    seen: { en: "Seen", ar: "تمت القراءة" },
-    deleted: { en: "Message deleted", ar: "تم حذف الرسالة" },
+    sending: { en: "Sending…", ar: "جارٍ الإرسال…", he: "שולחים…" },
+    sent: { en: "Sent", ar: "تم الإرسال", he: "נשלח" },
+    delivered: { en: "Delivered", ar: "تم التسليم", he: "נמסר" },
+    seen: { en: "Seen", ar: "تمت القراءة", he: "נקרא" },
+    deleted: { en: "Message deleted", ar: "تم حذف الرسالة", he: "ההודעה נמחקה" },
   };
   return labels[status][locale];
 }
 
-export function tradeChatRoleLabel(role: TradeChatParticipantRole, locale: "en" | "ar") {
-  return { owner: { en: "Owner", ar: "المالك" }, buyer: { en: "Buyer", ar: "المشتري" }, seller: { en: "Seller", ar: "البائع" }, support: { en: "Support", ar: "الدعم" } }[role][locale];
+export function tradeChatRoleLabel(role: TradeChatParticipantRole, locale: "en" | "ar" | "he") {
+  return { owner: { en: "Owner", ar: "المالك", he: "בעל הפלטפורמה" }, buyer: { en: "Buyer", ar: "المشتري", he: "קונה" }, seller: { en: "Seller", ar: "البائع", he: "מוכר" }, support: { en: "Support", ar: "الدعم", he: "תמיכה" } }[role][locale];
 }
 /** Resource bounds remain in force even for verified owner-authored messages. */
 export const TRADE_CHAT_MESSAGE_MAX_LENGTH = 1200;

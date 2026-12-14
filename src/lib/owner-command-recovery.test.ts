@@ -33,19 +33,19 @@ it("distinguishes pre-mutation rejection from a legacy 400 after mutation entry"
   expect((await call({ code: "owner_command_validation", commandOutcome: "rejected", mutationAttempted: false })).outcome).toBe("rejected");
   expect((await call({ code: "owner_command_validation", commandOutcome: "rejected", mutationAttempted: true })).outcome).toBe("unknown");
 });
-it("stops the batch after an uncertain write and does not treat a matching rank as a success receipt", async () => {
+it("stops after an uncertain write and recovers only the attempted target from its canonical rank", async () => {
   const targets = ["first", "second"].map(id => ({ ...target, id, sellerPrestigeRank: "bronze" }));
   const fetcher = vi.fn().mockRejectedValue(new Error("connection lost"));
   const result = await executeOwnerRankBatch(targets, "set", "Test reason", "gold", { fetcher, refresh: async () => targets.map(row => ({ ...row, sellerPrestigeRank: "gold" })) });
   expect(fetcher).toHaveBeenCalledOnce();
-  expect(result.items.map(row => row.outcome)).toEqual(["unknown", "not_attempted"]);
+  expect(result.items.map(row => row.outcome)).toEqual(["verified", "not_attempted"]);
   expect(result.complete).toBe(false);
 });
-it("requires canonical readback after successful rank responses", async () => {
+it("completes canonical rank responses immediately even when surrounding readback is stale", async () => {
   const seller = { ...target, sellerPrestigeRank: "bronze" };
   const fetcher = vi.fn().mockResolvedValue(Response.json({ seller: { ...seller, sellerPrestigeRank: "gold" } }));
   const result = await executeOwnerRankBatch([seller], "set", "Test reason", "gold", { fetcher, refresh: async () => [seller] });
-  expect(result.savedUnverified).toBe(1); expect(result.verified).toBe(0);
+  expect(result.savedUnverified).toBe(0); expect(result.verified).toBe(1); expect(result.complete).toBe(true);
 });
 it("does not start another rank write after its dashboard is unmounted", async () => {
   const targets = ["first", "second"].map(id => ({ ...target, id, sellerPrestigeRank: "bronze" }));
@@ -57,7 +57,7 @@ it("does not start another rank write after its dashboard is unmounted", async (
   active = false;
   resolve(Response.json({ seller: { ...targets[0], sellerPrestigeRank: "gold" } }));
   const result = await pending;
-  expect(result.items.map(row => row.outcome)).toEqual(["saved_unverified", "not_attempted"]);
+  expect(result.items.map(row => row.outcome)).toEqual(["verified", "not_attempted"]);
   expect(fetcher).toHaveBeenCalledOnce(); expect(refresh).not.toHaveBeenCalled();
 });
 it("verifies clearing an override against automatic state, not the old rank", async () => {
@@ -70,10 +70,19 @@ it("verifies clearing an override against automatic state, not the old rank", as
 });
 it.each(["/api/alpha-exchange/admin-prep", "/api/admin/system-health"] as const)("bounds %s bodies and does not wait for an authorization error body", async (path) => {
   const json = vi.fn(() => new Promise(() => {}));
-  const denied = await readOwnerDashboardJson(path, vi.fn().mockResolvedValue({ ok: false, status: 401, json }));
+  const denied = await readOwnerDashboardJson(path, vi.fn().mockResolvedValue({ ok: false, status: 401, headers: new Headers({ "Content-Type": "application/json" }), json }));
   expect(denied.status).toBe(401); expect(json).not.toHaveBeenCalled();
   vi.useFakeTimers();
-  const pending = readOwnerDashboardJson(path, vi.fn().mockResolvedValue({ ok: true, status: 200, json }), 20);
+  const pending = readOwnerDashboardJson(path, vi.fn().mockResolvedValue({ ok: true, status: 200, headers: new Headers({ "Content-Type": "application/json" }), json }), 20);
   const assertion = expect(pending).rejects.toThrow("timed out");
   await vi.advanceTimersByTimeAsync(21); await assertion;
 });
+it("does not wait for a stalled background refresh after a canonical rank acknowledgment", async () => {
+  const seller = { ...target, sellerPrestigeRank: "bronze" };
+  const refresh = vi.fn(() => new Promise<null>(() => {}));
+  const fetcher = vi.fn(async () => Response.json({ seller: { ...seller, sellerPrestigeRank: "gold" } }));
+  const result = await executeOwnerRankBatch([seller], "set", "Test reason", "gold", { fetcher, refresh });
+  expect(result.complete).toBe(true); expect(result.verified).toBe(1);
+  expect(fetcher).toHaveBeenCalledOnce(); expect(refresh).toHaveBeenCalledOnce();
+});
+

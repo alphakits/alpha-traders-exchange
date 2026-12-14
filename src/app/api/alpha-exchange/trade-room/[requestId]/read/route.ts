@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getTradeRoomData } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { hasTrustedSameOrigin } from "@/lib/request-origin";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 
@@ -12,7 +13,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ re
   if (!hasTrustedSameOrigin(request)) return NextResponse.json({ error: "Invalid origin." }, { status: 403, headers });
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
-  const verification = requireMarketplaceVerificationForTrading(user);
+  const verification = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (verification) return verification;
   let parsed: ReturnType<typeof bodySchema.safeParse>;
   try {

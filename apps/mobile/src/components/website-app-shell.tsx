@@ -1,6 +1,7 @@
 import { BrandedText as Text } from "./branded-text";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
+import * as Crypto from "expo-crypto";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -74,6 +75,7 @@ import {
   pushSetupRecoveryCopy,
   type PushSetupIssue,
 } from "../notifications/push-registration-recovery";
+import { createNativeNotificationReconciler } from "../notifications/presented-notification-reconciliation";
 import { useNetworkStatus } from "../network/network-context";
 import { useMobileAppReadiness } from "../readiness/use-mobile-app-readiness";
 import { LaunchScreen } from "./launch-screen";
@@ -196,7 +198,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
   const pendingPushUrlRef = useRef<string | null>(null);
   const sourcePreparationInFlightRef = useRef(true);
   const pushRegistrationKeyRef = useRef<string | null>(null);
-  const pushRegistrationResultRef = useRef<NativeToWebBridgeMessage | null>(null);
+  const pushRegistrationResultRef = useRef<Extract<NativeToWebBridgeMessage, { type: "alpha.native.push-registration" }> | null>(null);
   const pendingPushRegistrationRef = useRef<{
     userId: string;
     locale: MobileLocale;
@@ -283,6 +285,16 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
       // The next authenticated session signal safely retries registration.
     }
   }, []);
+
+  const notificationReconciler = useMemo(() => createNativeNotificationReconciler({
+    getPresented: () => Notifications.getPresentedNotificationsAsync(),
+    dismiss: (identifier) => Notifications.dismissNotificationAsync(identifier),
+    sendStateRequest: sendMessageToWebsite,
+    isActive: () => AppState.currentState === "active",
+    createRequestId: () => Crypto.randomUUID(),
+  }), [sendMessageToWebsite]);
+
+  useEffect(() => () => notificationReconciler.dispose(), [notificationReconciler]);
 
   const ensurePushRegistration = useCallback(function registerPush(
     userId: string,
@@ -398,6 +410,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
       openPushDestination(response.notification.request.content.data);
     });
     const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      void notificationReconciler.reconcile();
       const reviewReference = reviewReferenceFromPushData(notification.request.content.data);
       if (!reviewReference) return;
       pendingReviewRef.current = reviewReference;
@@ -412,7 +425,8 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
     const appStateSubscription = AppState.addEventListener("change", (state) => {
       setIsPrivacyMasked(state !== "active");
       webViewRef.current?.injectJavaScript(`window.dispatchEvent(new CustomEvent("alpha-native-app-state", { detail: { active: ${state === "active"} } })); true;`);
-      if (state !== "active") return;
+      if (state !== "active") { notificationReconciler.pause(); return; }
+      void notificationReconciler.reconcile();
       const session = activeSessionRef.current;
       if (session) ensurePushRegistration(session.userId, session.locale, true);
       attemptPendingReview();
@@ -423,7 +437,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
       tokenSubscription.remove();
       appStateSubscription.remove();
     };
-  }, [attemptPendingReview, ensurePushRegistration, openPushDestination]);
+  }, [attemptPendingReview, ensurePushRegistration, notificationReconciler, openPushDestination]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -491,6 +505,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
       if (!message.authenticated) {
         sessionEpochRef.current++;
         activeSessionRef.current = null;
+        notificationReconciler.setSession(null);
         pendingBadgeRef.current = null;
         pendingPushRegistrationRef.current = null;
         pushRegistrationKeyRef.current = null;
@@ -506,12 +521,25 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
         setWebNotificationReminders(false);
       }
       activeSessionRef.current = { userId: message.userId, locale: message.locale };
+      // Old web documents do not provide a reconciliation session. Their cards
+      // remain untouched until the current authenticated bridge is ready.
+      notificationReconciler.setSession(message.bridgeSessionId
+        ? { userId: message.userId, bridgeSessionId: message.bridgeSessionId } : null);
+      void notificationReconciler.reconcile();
       if (pendingBadgeRef.current?.userId === message.userId) {
         void Notifications.setBadgeCountAsync(pendingBadgeRef.current.unreadCount).catch(() => undefined);
       }
       pendingBadgeRef.current = null;
       ensurePushRegistration(message.userId, message.locale);
       attemptPendingReview();
+      return;
+    }
+    if (message.type === "alpha.web.notification-state") {
+      notificationReconciler.handleState(message);
+      return;
+    }
+    if (message.type === "alpha.web.notifications-changed") {
+      notificationReconciler.requestReconciliation(message);
       return;
     }
     if (
@@ -551,7 +579,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
       pendingReviewRef.current = message.tradeReference;
       attemptPendingReview();
     }
-  }, [attemptPendingReview, ensurePushRegistration, pushSetupIssue]);
+  }, [attemptPendingReview, ensurePushRegistration, notificationReconciler, pushSetupIssue]);
 
   const recoverPushSetup = useCallback(() => {
     if (pushSetupIssue === "denied") {
@@ -581,12 +609,13 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
   }, [rememberNavigation, reportNativeReady]);
 
   const failLoad = useCallback(() => {
+    notificationReconciler.setSession(null);
     hasLoadedContentRef.current = false;
     loadErrorRef.current = true;
     setIsLoading(false);
     setLoadFailed(true);
     reportNativeReady();
-  }, [reportNativeReady]);
+  }, [notificationReconciler, reportNativeReady]);
 
   const handleHttpError = useCallback((event: WebViewHttpErrorEvent) => {
     try {
@@ -622,21 +651,23 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
   }, [openExternally]);
 
   const retry = useCallback(() => {
+    notificationReconciler.setSession(null);
     hasLoadedContentRef.current = false;
     loadErrorRef.current = false;
     setLoadFailed(false);
     setIsLoading(true);
     if (webViewRef.current) webViewRef.current.reload();
     else void prepare();
-  }, [prepare]);
+  }, [notificationReconciler, prepare]);
 
   const recoverWebProcess = useCallback(() => {
+    notificationReconciler.setSession(null);
     hasLoadedContentRef.current = false;
     loadErrorRef.current = false;
     setLoadFailed(false);
     setIsLoading(true);
     webViewRef.current?.reload();
-  }, []);
+  }, [notificationReconciler]);
 
   if (readiness.status === "update_required") {
     return (
@@ -693,6 +724,7 @@ export function WebsiteAppShell({ onNativeReady }: WebsiteAppShellProps) {
             // support; old permission tasks cannot certify the new document.
             sessionEpochRef.current++;
             activeSessionRef.current = null;
+            notificationReconciler.setSession(null);
             pendingPushRegistrationRef.current = null;
             pushRegistrationKeyRef.current = null;
             pushRegistrationResultRef.current = null;

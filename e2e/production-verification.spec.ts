@@ -432,8 +432,8 @@ test.describe("Header", () => {
     await login(page.request, buyer!.email, buyer!.password);
     await page.setViewportSize({ width: 360, height: 780 });
     await gotoMarketplace(page);
-    await page.locator("header summary").click();
-    await expect(page.getByRole("link", { name: "Community" }).last()).toBeVisible();
+    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Menu", exact: true }).getByRole("link", { name: "Community", exact: true })).toBeVisible();
   });
 });
 

@@ -2,7 +2,7 @@ import { sellerFeeResponsibilityNotice } from "@alpha-traders/contracts";
 import { BrandedText as Text } from "../../src/components/branded-text";
 import { AttentionSiren } from "../../src/components/attention-siren";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { Redirect, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +12,7 @@ import { getMobileSellerCommissions, submitMobileSellerCommissionPayment } from 
 import { useAuth } from "../../src/auth/auth-context";
 import { canUseSellerTools } from "../../src/auth/seller-access";
 import { GoldButton } from "../../src/components/gold-button";
+import { trustedWebUrl } from "../../src/navigation/trusted-web-links";
 import { NativePageShell } from "../../src/components/native-page-shell";
 import { useLocale } from "../../src/i18n/locale-context";
 import { formatCount, formatUsdt } from "../../src/finance/financial-display";
@@ -284,7 +285,17 @@ export default function SellerCommissionsScreen() {
         </View>
       ) : null}
 
-      {selectedRecord ? (
+      {selectedRecord && (query.data?.legacyPaymentInstructionsRetired || selectedRecord.onchainCheckoutRequired) ? (
+        <View style={styles.section}>
+          <Text style={[styles.body, isRTL && styles.rtlText]}>{isAr
+            ? "افتح صفحة دفع العمولات للاطلاع على المبلغ والشبكة وعنوان الاستلام الخاص بالفاتورة."
+            : "Open your fee checkout to see the amount, network and receiving address for this invoice."}</Text>
+          <GoldButton onPress={async () => {
+            try { await Linking.openURL(trustedWebUrl("commissionCheckout", locale)); }
+            catch { Alert.alert(isAr ? "تعذر فتح صفحة الدفع" : "Could not open checkout", trustedWebUrl("commissionCheckout", locale)); }
+          }}>{isAr ? "فتح صفحة دفع العمولات" : "Open fee checkout"}</GoldButton>
+        </View>
+      ) : selectedRecord ? (
         <View style={styles.section}>
           <Text accessibilityRole="header" style={[styles.title, isRTL && styles.rtlText]}>
             {legacyPendingForSelectedRecord

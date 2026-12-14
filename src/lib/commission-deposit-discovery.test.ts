@@ -29,6 +29,23 @@ describe("TRON deposit discovery", () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ success: true, data: [tron({ token_info: { decimals: 6 } }), tron({ to: "wrong" }), tron({ value: "5.0" }), tron({ block_timestamp: Date.now() + 600000 }), tron({ type: "Approval" })] })));
     expect((await scanTronCommissionDeposits(Date.now() - 60000)).deposits).toEqual([]);
   });
+  it("indexes only official transfers to the specific checkout recipient", async () => {
+    const recipient = "TJJFw6rH3Vo7RWVooNqFTK7RRRLzHiatqB"; // Synthetic Base58Check fixture.
+    vi.stubGlobal("fetch", vi.fn(async input => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe(`/v1/accounts/${recipient}/transactions/trc20`);
+      expect(url.searchParams.get("only_confirmed")).toBe("true");
+      expect(url.searchParams.get("contract_address")).toBe(OFFICIAL_TRON_USDT_CONTRACT);
+      return json({ success: true, data: [
+        tron({ to: recipient }), tron(), tron({ to: recipient, token_info: { decimals: 6, address: "other" } }),
+        tron({ to: recipient, type: "Approval" }),
+      ] });
+    }));
+    const scan = await scanTronCommissionDeposits(Date.now() - 60_000, undefined, recipient);
+    expect(scan.complete).toBe(true);
+    expect(scan.deposits).toHaveLength(1);
+    expect(scan.deposits[0]).toMatchObject({ recipient, network: "TRC20", signature: TX, amountMicros: 5_000_001 });
+  });
   it("detects repeated provider cursors", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ success: true, data: [], meta: { fingerprint: "loop" } })));
     await expect(scanTronCommissionDeposits(1)).rejects.toThrow("tron_repeated_cursor"); expect(fetch).toHaveBeenCalledTimes(2);

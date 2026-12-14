@@ -1,56 +1,153 @@
-import { text as t, type FirmProgram, type PropFirm } from "./types";
-const base="https://help.fundingpips.com/hc/en-us/articles/";
-const modelSources=[
-  {title:"2 Step Standard",url:base+"34501809112081-2-Step-Standard"},
-  {title:"1 Step Flex",url:base+"34501697434385-1-Step-Flex"},
-  {title:"2 Step Pro",url:base+"34502027344017-2-Step-Pro-Model"},
-  {title:"2 Step Flex",url:base+"47835196271249-2-Step-Flex"},
-  {title:"Zero",url:base+"34502157694865-FundingPips-Zero"},
-];
-const monthly=t("Monthly 100% (eligible accounts purchased from August 15, 2026): 30 calendar days, ≤35% consistency and 7 profitable days of ≥0.5% each. A 1% trade-idea warning system also applies; warnings can reduce the split or close the account.","الشهري 100% للحسابات المؤهلة المشتراة من 15 أغسطس 2026: 30 يوماً تقويمياً، اتساق ≤35%، و7 أيام رابحة ≥0.5% لكل يوم. يُطبّق نظام إنذارات لخسارة 1% بفكرة تداول؛ الإنذارات قد تخفض الحصة أو تغلق الحساب.");
-const definitions=[
-  {id:"two-step",name:"2 Step Standard",targets:[.08,.05],loss:.1,dll:.05,share:80,days:t("3 days per phase; none with the purchased 3% DLL add-on","3 أيام بكل مرحلة؛ دون حد أيام مع إضافة DLL 3% المشتراة"),tag:t("8% + 5% targets · choose a reward cycle","هدف 8% ثم 5% · اختار دورة المكافأة")},
-  {id:"one-step-flex",name:"1 Step Flex",targets:[.12],loss:.12,dll:.03,share:85,days:t("No minimum trading days","دون حد أدنى لأيام التداول"),tag:t("One phase · 12% target","مرحلة واحدة · هدف 12%")},
-  {id:"two-step-pro",name:"2 Step Pro",targets:[.06,.06],loss:.06,dll:.03,share:80,days:t("Confirmation needed: official page lists both 0 and 2 days for new accounts","يحتاج تأكيد: الصفحة الرسمية تذكر 0 ويومين للحسابات الجديدة"),tag:t("6% + 6% targets · 6% total loss limit","هدف 6% ثم 6% · حد خسارة كلي 6%")},
-  {id:"two-step-flex",name:"2 Step Flex",targets:[.10,.08],loss:.12,dll:.04,share:80,days:t("Per phase: 1 day with 80% split, or 3 profitable days with 95% split","بكل مرحلة: يوم واحد لحصة 80%، أو 3 أيام رابحة لحصة 95%"),tag:t("10% + 8% targets · 80% or 95% bi-weekly","هدف 10% ثم 8% · 80% أو 95% كل أسبوعين")},
-  {id:"zero",name:"Zero",targets:[],loss:.05,dll:.03,share:95,days:t("No evaluation","بدون امتحان"),tag:t("Instant simulated Master · 95% share","Master محاكاة مباشرة · حصة 95%")},
-];
-const programs:FirmProgram[]=definitions.map((d,i)=>({
-  id:d.id,name:d.name,tagline:d.tag,
-  tiers:[5000,10000,25000,50000,100000,...([2,4].includes(i)?[200000]:[])].map(size=>({size,targets:d.targets.map(target=>Math.round(size*target)),maxLoss:Math.round(size*d.loss),dailyLoss:Math.round(size*d.dll),minPayout:size*.01,buffer:i===4?size*.03:0})),
-  evaluationDays:d.days,
-  evaluationConsistency:d.id==="zero"?t("There is no evaluation stage. Master risk limits, consistency and reward requirements apply from the start.","ما في مرحلة امتحان. حدود المخاطرة والاتساق وشروط المكافأة لحساب Master تطبّق من البداية."):t("Evaluation profit-concentration conditions can add funded profitable-day requirements; see the account rules below.","شروط تركز ربح الامتحان قد تضيف أيام ربح مطلوبة بالمموّل؛ راجع قواعد الحساب أدناه."),
-  drawdown:i===4?t("5% trails peak equity, locks at initial balance after 5% profit, and does not reset after rewards.","5% تتبع أعلى Equity، وتثبت عند الرصيد الابتدائي بعد ربح 5%، ولا تُصفّر بعد المكافأة."):t("Static total-loss floor. Daily loss uses the HIGHER opening balance/equity at 00:00 platform time (UTC+3). The amount shown is the initial-day example.","حد الخسارة الكلية ثابت. اليومية تُحسب من الأعلى بين رصيد وEquity افتتاح اليوم عند 00:00 بتوقيت المنصة UTC+3. المبلغ المعروض مثال لليوم الأول."),
-  pricing:t("One-time purchase; price varies by model, size and add-ons. Confirm the configured fee on the official checkout. Reset discounts are model-specific and time-limited.","شراء مرة واحدة؛ السعر حسب البرنامج والحجم والإضافات. أكّد الرسوم بالإعدادات المختارة في الدفع الرسمي. خصم إعادة المحاولة يختلف حسب البرنامج والمدة."),
-  activation:t("Complete KYC and the Master agreement in the dashboard. A 4th-reward registration-fee refund applies to 2 Step Standard only.","أكمل KYC واتفاقية Master بلوحة الشركة. استرداد رسوم التسجيل مع المكافأة الرابعة خاص بـ2 Step Standard فقط."),
-  funded:[d.id==="zero"?t("Zero starts directly on a simulated Master account. Complete the account setup and respect its risk limits from your first trade; rewards require all of the conditions below.","Zero يبدأ مباشرة بحساب Master محاكاة. أكمل إعداد الحساب والتزم بحدود المخاطرة من أول صفقة؛ المكافآت تحتاج استيفاء كل الشروط أدناه."):t("All FundingPips accounts are simulated, including Zero and Master. A funded reward has its own conditions; passing the evaluation does not make evaluation profits withdrawable.","كل حسابات FundingPips محاكاة، بما فيها Zero وMaster. مكافأة المموّل لها شروط مستقلة؛ النجاح لا يجعل أرباح الامتحان قابلة للسحب.")],
-  payoutDetails: i===0?[
-    t("Weekly: 7 days / 60%. Bi-weekly: 14 days / 80%. Both have a 1% minimum reward request. On Demand: 90%, ≥2% reward request and ≤35% consistency.","أسبوعي: 7 أيام / 60%. كل أسبوعين: 14 يوماً / 80%. كلاهما بحد أدنى 1% للطلب. عند الطلب: 90%، طلب ≥2% واتساق ≤35%."),monthly,
-  ]:i===1?[
-    t("Bi-weekly: 14 days, 85% share and 1% minimum gross request.","كل أسبوعين: 14 يوماً، حصة 85% وحد أدنى 1% للطلب قبل حصة الشركة."),monthly,
-  ]:i===2?[
-    t("Weekly: every 7 calendar days, 80% share. Minimum reward request 1% of account size.","أسبوعي: كل 7 أيام تقويمية، حصة 80%. أقل طلب مكافأة 1% من حجم الحساب."),monthly,
-  ]:i===3?[
-    t("Bi-weekly: 14 days. Choose 80%, or 95% with 3 profitable days (≥0.5% each) per cycle. The purchased split is locked; no bi-weekly consistency score. Minimum request 1%.","كل أسبوعين: 14 يوماً. اختار 80%، أو 95% مع 3 أيام رابحة (≥0.5% لليوم) بكل دورة. الحصة المشتراة ثابتة؛ دون اتساق لدورة الأسبوعين. أقل طلب 1%."),monthly,
-  ]:[
-    t("Every 14 calendar days, 95% share. All conditions: ≤15% consistency; 7 profitable days (≥0.25% each) in the rolling 30-day period; keep the first 3% profit as a safety cushion; largest losing trade ≤ largest winning trade.","كل 14 يوماً تقويمياً، حصة 95%. كل الشروط مطلوبة: اتساق ≤15%؛ 7 أيام رابحة (≥0.25% لكل يوم) خلال فترة 30 يوماً المتحركة؛ إبقاء أول 3% ربح كهامش أمان؛ أكبر صفقة خاسرة ≤ أكبر صفقة رابحة."),
-    t("Minimum reward request 1% of account size, above the protected 3% cushion. The rolling profitable-day requirement also matters for keeping the account active.","أقل طلب مكافأة 1% من حجم الحساب، فوق هامش 3% المحمي. شرط الأيام الرابحة المتحرك مهم أيضاً لبقاء الحساب نشطاً."),
+import { text as t, type AccountTier, type FirmProgram, type Localized, type PropFirm } from "./types";
+
+const help = "https://help.fundingpips.com/hc/en-us/articles/";
+const legacy = { title: "Rules for purchases before 28 September 2026", url: help + "51307058233361-FundingPips-Legacy-Rules" };
+const payoutMethods = { title: "Reward requests, methods, minimums and processing", url: help + "34504564970385-Reward-Methods" };
+const overview = { title: "FundingPips model selection and fees", url: help + "44390730743825-Get-Started" };
+const commonSizes = [5000, 10000, 25000, 50000, 100000];
+const liteSizes = [25000, 50000, 100000];
+const noDays = t("There is no minimum trading-day count or evaluation deadline.", "لا يوجد حد أدنى لأيام التداول أو مهلة لإنهاء الامتحان.");
+const onDemand = t("On Demand pays 100% once the best day is at most 35% of total profit and seven days have each earned at least 0.5% of starting capital. Both counters reset after payment. A 1% loss on one trade idea triggers a strike. A second strike halves the split, a third reduces it to 20%, and a fourth closes the account.", "تدفع دورة On Demand حصة 100% عندما لا يتجاوز أفضل يوم 35% من إجمالي الربح، مع سبعة أيام ربح كل منها 0.5% على الأقل من رأس المال الابتدائي. يُعاد الحساب بعد كل دفعة. خسارة 1% في فكرة تداول واحدة تعطي إنذاراً. الثاني ينصّف الحصة، والثالث يخفضها إلى 20%، والرابع يغلق الحساب.");
+const dailyLite = t("Request 80% of eligible gross profit as often as the dashboard permits within a day. Each request requires at least 1% of the starting Master account size.", "يمكن طلب حصة 80% عدة مرات خلال اليوم عند توافر المبلغ في اللوحة. كل طلب يحتاج 1% من حجم حساب Master الابتدائي على الأقل.");
+const marketEvents = t("On Master, an affected instrument’s profits can be deducted for opening or closing within five minutes either side of a restricted release, or from five minutes before a speech to five minutes after it ends. An order opened at least five hours earlier is exempt. Check the dashboard calendar. Deliberately targeting news is prohibited.", "في Master قد تُحذف أرباح الأداة المتأثرة عند الفتح أو الإغلاق خلال خمس دقائق قبل الخبر المقيّد أو بعده، أو من خمس دقائق قبل الخطاب إلى خمس بعد نهايته. الصفقة المفتوحة قبل الحدث بخمس ساعات على الأقل مستثناة. راجع تقويم اللوحة؛ يُمنع استهداف الأخبار عمداً.");
+const swing = t("Evaluation permits overnight and weekend holding. On Master the Swing add-on enables holding through scheduled closures. Without it, automatic flattening applies.", "يمكن حمل الصفقة ليلاً وخلال العطلة أثناء الامتحان. في Master تسمح إضافة Swing بالاحتفاظ بها خلال الإغلاق المجدول، وتُغلق الصفقات آلياً من دونها.");
+const labsHolding = t("Overnight and weekend holding is permitted during evaluation. Labs Master closes positions automatically before daily and weekend breaks and has no Swing add-on.", "يمكن الاحتفاظ بالصفقات ليلاً وخلال العطلة أثناء الامتحان. يُغلق Labs Master الصفقات آلياً قبل الإغلاق اليومي والعطلة ولا تتوفر له إضافة Swing.");
+const inactivity = t("Complete a trade within each 30-day window to keep the account active. A position left open does not restart that clock.", "أكمل فتح وإغلاق صفقة ضمن كل فترة 30 يوماً لاستمرار الحساب. ترك الصفقة مفتوحة لا يُعيد عدّاد النشاط.");
+const staticFloor = t("The overall loss floor stays fixed. Daily loss is measured from the higher of opening balance and opening equity and includes floating P/L. The displayed allowance is for the initial day. Check the dashboard timer for midnight platform time (UTC+2 in winter, UTC+3 in summer).", "يبقى حد الخسارة الكلي ثابتاً. يُقاس الحد اليومي من الأعلى بين الرصيد وقيمة الحساب عند افتتاح اليوم ويشمل الربح والخسارة المفتوحة. الرقم المعروض لليوم الأول. راجع عدّاد منتصف ليل المنصة (UTC+2 شتاءً وUTC+3 صيفاً).");
+const modelFees = t("Check the one-time fee for your size, platform, daily limit and add-ons in the official checkout. A reset has separate terms and restarts the evaluation on applicable models.", "راجِع الرسم لمرة واحدة لحجم الحساب والمنصة وحد الخسارة والإضافات في الدفع الرسمي. لإعادة المحاولة رسوم وشروط مستقلة ويبدأ الامتحان من جديد في النماذج المشمولة.");
+const masterActivation = t("Pass with positions closed, complete identity verification and sign the customer agreement. FundingPips reviews the account and connects it to risk management before issuing Master credentials.", "أغلق الصفقات وحقق هدف النجاح، ثم أكمل التحقق ووقّع اتفاقية العميل. تراجع FundingPips الحساب وتربطه بنظام المخاطر قبل إصدار بيانات Master.");
+const master = t("After passing, the new Master account trades simulated capital and can earn real rewards. Evaluation profits do not move to the reward balance.", "بعد النجاح يبدأ حساب Master جديد برأس مال محاكاة ويمكنه كسب مكافآت فعلية. أرباح الامتحان لا تنتقل إلى رصيد المكافأة.");
+const evaluation = t("Meet the profit target for each required phase with trades closed. Master payout conditions begin on the Master account. For earlier purchases, use the linked legacy rules and your dashboard.", "حقّق هدف كل مرحلة مطلوبة بعد إغلاق الصفقات. تبدأ شروط المكافأة على حساب Master. للطلبات الأقدم راجع القواعد التاريخية المرتبطة ولوحة حسابك.");
+
+type Model = {
+  id: string; name: string; article: string; sizes: number[]; targets: number[]; loss: number; daily: number;
+  tagline: Localized; days: Localized; rewards: Localized[]; share: number;
+  shares?: number[]; drawdown?: Localized; calendarDays?: number; cautions?: Localized[];
+  buffer?: number; cap?: number; direct?: boolean; legacy?: boolean; activation?: Localized; pricing?: Localized;
+};
+
+const standard: Model = {
+  id: "two-step", name: "2 Step Standard · 5% DLL", article: "34501809112081-2-Step-Standard",
+  sizes: commonSizes, targets: [.08, .05], loss: .10, daily: .05,
+  tagline: t("8% then 5% target, with weekly, bi-weekly or on-demand rewards", "هدف 8% ثم 5% ومكافآت أسبوعية أو كل أسبوعين أو عند الطلب"),
+  days: t("Complete three trading days in each phase on the 5% daily-loss configuration.", "أكمل ثلاثة أيام تداول في كل مرحلة عند اختيار حد خسارة يومي 5%."),
+  rewards: [t("Weekly pays 60% after seven days from the first Master trade. Bi-weekly pays 80% after 14 days. The minimum gross request is 1% of account size.", "الأسبوعي يدفع 60% بعد سبعة أيام من أول صفقة على Master، ودورة الأسبوعين تدفع 80% بعد 14 يوماً. الحد الأدنى للطلب الإجمالي 1% من حجم الحساب."), onDemand],
+  share: 80, shares: [60, 80, 100, 50, 20], calendarDays: 14,
+  activation: t("Complete identity verification and the Master agreement. FundingPips returns the original registration fee with the fourth Master reward on 2 Step Standard.", "أكمل التحقق واتفاقية Master. تُعيد FundingPips رسوم التسجيل الأصلية مع المكافأة الرابعة لحساب 2 Step Standard."),
+};
+const flex: Model = {
+  id: "one-step-flex", name: "1 Step Flex · 3% DLL", article: "34501697434385-1-Step-Flex",
+  sizes: commonSizes, targets: [.12], loss: .12, daily: .03,
+  tagline: t("12% target in one phase, with the purchased daily-loss configuration", "هدف 12% في مرحلة واحدة وحد خسارة يومي حسب إعداد الشراء"),
+  days: noDays, share: 80, shares: [80, 100, 50, 20], calendarDays: 14,
+  rewards: [t("Bi-weekly pays 80% after 14 calendar days from the first Master trade, with a 1% minimum gross request.", "تدفع دورة الأسبوعين حصة 80% بعد 14 يوماً تقويمياً من أول صفقة Master، بحد أدنى للطلب الإجمالي 1%."), onDemand],
+};
+const lite: Model = {
+  id: "one-step-lite", name: "1 Step Lite", article: "53459210586769-1-Step-Lite",
+  sizes: liteSizes, targets: [.06], loss: .02, daily: .01,
+  tagline: t("6% in one phase with daily Master rewards", "هدف 6% بمرحلة واحدة ومكافآت Master يومية"),
+  days: noDays, rewards: [dailyLite], share: 80,
+  pricing: t("MT5 and Match-Trader are included in the size-specific purchase price. cTrader adds $20.", "يشمل سعر الحساب حسب الحجم منصّتَي MT5 وMatch-Trader. اختيار cTrader يضيف 20 دولاراً."),
+};
+const legacyFlex: Model = {
+  ...flex, id: "one-step-flex-legacy", name: "1 Step Flex · Legacy (pre-28 Sep 2026)", article: "51307058233361-FundingPips-Legacy-Rules",
+  legacy: true, share: 85, shares: [85, 100, 50, 42.5, 20],
+  tagline: t("For accounts purchased before 28 September 2026 under the earlier Flex terms", "لحسابات Flex المشتراة قبل 28 سبتمبر 2026 والخاضعة للشروط السابقة"),
+  pricing: t("Use the registration or reset invoice for this earlier purchase.", "راجع فاتورة التسجيل أو الإعادة الأصلية لهذا الحساب السابق."),
+  rewards: [t("The bi-weekly cycle pays 85% after 14 days. The minimum gross request is 1%. Check the dashboard for the split after any strikes.", "تدفع دورة الأسبوعين حصة 85% بعد 14 يوماً. الحد الأدنى للطلب الإجمالي 1%. تحقّق من الحصة في اللوحة بعد أي إنذار."), onDemand],
+  cautions: [
+    t("For evaluation accounts created from 27 June 2026, one trade idea earning over 60% of the phase target adds four 0.5%-profit Master days before each reward. This applies at every 1 Step Flex size.", "لحسابات الامتحان المنشأة من 27 يونيو 2026، إذا حققت فكرة واحدة أكثر من 60% من هدف المرحلة يلزم أربعة أيام Master بربح 0.5% لكل يوم قبل كل مكافأة. يشمل ذلك كل أحجام 1 Step Flex."),
+    t("Earlier Master accounts have distinct strike and news rules. The published legacy terms require weekend flattening on Master.", "للحسابات السابقة قواعد خاصة للإنذارات والأخبار. تنص الشروط التاريخية على إغلاق صفقات Master قبل عطلة نهاية الأسبوع."), inactivity,
   ],
-  cautions:i===4?[
-    t("Maximum open losing-position risk is 1% of initial capital; winning positions do not offset it. Trade-idea loss limits also apply: 3% below 50K, 2% from 50K.","أقصى مخاطرة للصفقات المفتوحة الخاسرة 1% من رأس المال الابتدائي؛ الرابحة لا تعوّضها. حد خسارة فكرة التداول أيضاً: 3% تحت 50K و2% من 50K."),
-    t("Zero: no opening, closing or holding in the restricted news window (10 minutes either side; speeches through 10 minutes after the end). No weekend holding on any instrument. Thirty-day inactivity rule.","Zero: ممنوع فتح أو إغلاق أو حمل صفقة ضمن نافذة الأخبار المقيّدة (10 دقائق قبل وبعد؛ والخطابات حتى 10 دقائق بعد النهاية). ممنوع حمل الصفقات لنهاية الأسبوع بكل الأدوات. حد عدم النشاط 30 يوماً."),
-  ]:[
-    t("A trade idea exceeding 60% of an evaluation target can impose 4 profitable Master days (≥0.5% each) before every reward. Effective dates and affected account sizes must be checked in your model's source.","فكرة تداول تحقق أكثر من 60% من هدف الامتحان قد تفرض 4 أيام ربح بـMaster (≥0.5% لليوم) قبل كل مكافأة. راجع تاريخ السريان والأحجام المشمولة بمصدر برنامجك."),
-    t("Master news windows can remove profits: ±5 minutes around restricted releases; 10 minutes before speeches to 10 minutes after they end. Trades opened ≥5 hours before an event have an exception. Thirty-day inactivity rule.","نوافذ أخبار Master قد تحذف الأرباح: 5 دقائق قبل وبعد الخبر المقيّد؛ و10 قبل الخطاب حتى 10 بعد نهايته. يوجد استثناء للصفقة المفتوحة قبل الحدث بـ5 ساعات أو أكثر. حد عدم النشاط 30 يوماً."),
-    t("Check the purchased Swing add-on before holding overnight/weekends. Master auto-close and trade-idea loss/warning rules depend on model and reward cycle.","افحص إضافة Swing المشتراة قبل التبييت أو حمل الصفقات لنهاية الأسبوع. الإغلاق التلقائي وحد خسارة فكرة التداول والإنذارات حسب البرنامج ودورة المكافأة."),
-    ...(i===2?[t("The Pro source currently contradicts itself on minimum evaluation days. Verify your purchase/reset date and the requirement shown on your dashboard before relying on a pass date.","مصدر Pro حالياً متناقض بخصوص أقل أيام الامتحان. أكّد تاريخ الشراء أو إعادة المحاولة والشرط الظاهر بلوحتك قبل اعتماد موعد للنجاح.")]:[]),
-  ],
-  payout:{mode:"dashboard",share:d.share,days:0,calendarDays:i===0||i===2?7:14},sources:[modelSources[i]],
+};
+
+const models: Model[] = [
+  standard,
+  { ...standard, id: "two-step-3-dll", name: "2 Step Standard · 3% DLL", daily: .03,
+    days: t("The purchased 3% daily-loss option removes the minimum trading-day requirement in both phases.", "اختيار حد الخسارة اليومي 3% عند الشراء يلغي الحد الأدنى لأيام التداول بالمرحلتين.") },
+  flex,
+  { ...flex, id: "one-step-flex-2-dll", name: "1 Step Flex · 2% DLL", daily: .02 },
+  {
+    id: "two-step-pro", name: "2 Step Pro", article: "34502027344017-2-Step-Pro",
+    sizes: [...commonSizes, 200000], targets: [.06, .06], loss: .06, daily: .03,
+    tagline: t("Two 6% targets with a 6% overall loss limit", "هدف 6% في كل مرحلة وحد خسارة كلي 6%"),
+    days: t("No minimum days per phase for new or reset accounts from 26 August 2026. Already-existing phases under the earlier terms retain the one-day requirement.", "لا حد أدنى للأيام في كل مرحلة للحسابات الجديدة أو المعادة من 26 أغسطس 2026. المراحل السابقة الباقية وفق الشروط القديمة تتطلب يوماً واحداً."),
+    share: 80, shares: [80, 100, 50, 20], calendarDays: 7,
+    rewards: [t("The weekly cycle pays 80% from the seventh calendar day after the first Master trade. Minimum gross request is 1%.", "يدفع الأسبوعي حصة 80% من اليوم السابع بعد أول صفقة Master. أقل طلب إجمالي 1%."), onDemand],
+  },
+  {
+    id: "two-step-flex", name: "2 Step Flex", article: "47835196271249-2-Step-Flex",
+    sizes: commonSizes, targets: [.10, .08], loss: .12, daily: .04,
+    tagline: t("10% then 8%, with a choice of bi-weekly splits", "هدف 10% ثم 8% مع اختيار الحصة لدورة الأسبوعين"),
+    days: t("For each phase, the 80% split requires one trading day. The 95% split requires three days with at least 0.5% profit each.", "في كل مرحلة، تتطلب حصة 80% يوم تداول واحد، وتتطلب حصة 95% ثلاثة أيام بربح 0.5% على الأقل لكل يوم."),
+    share: 80, shares: [80, 95, 100, 50, 20], calendarDays: 14,
+    rewards: [t("On the 14-day cycle, the purchased 80% or 95% split stays fixed. The 95% option requires three 0.5%-profit days in each cycle. Neither bi-weekly option uses a consistency score. Minimum gross request is 1%.", "في دورة 14 يوماً تبقى حصة 80% أو 95% المختارة عند الشراء ثابتة. تتطلب حصة 95% ثلاثة أيام بربح 0.5% لكل يوم في كل دورة. لا يوجد شرط اتساق لدورة الأسبوعين. أقل طلب إجمالي 1%."), onDemand],
+  },
+  {
+    id: "zero", name: "Zero", article: "34502157694865-FundingPips-Zero",
+    sizes: [...commonSizes, 200000], targets: [], loss: .05, daily: .03, buffer: .03, direct: true,
+    tagline: t("Enter a simulated Master account directly with a 95% reward split", "ابدأ مباشرة بحساب Master محاكاة وحصة مكافأة 95%"),
+    days: t("Direct entry. Master trading and reward conditions apply from the first trade.", "دخول مباشر. تسري شروط التداول والمكافآت في Master من أول صفقة."),
+    share: 95, calendarDays: 14,
+    activation: t("Complete the direct account setup and identity checks in your dashboard. There is no evaluation stage.", "أكمل إعداد الحساب المباشر والتحقق من الهوية في لوحتك. لا توجد مرحلة امتحان."),
+    drawdown: t("The loss floor trails peak equity by 5% of starting capital and locks at the initial balance once equity gains 5%. It persists after payout. Daily loss is 3% of the higher opening balance or equity.", "يتبع حد الخسارة أعلى قيمة لحظية بفارق 5% من رأس المال الابتدائي ويثبت عند الرصيد الأول بعد ربح 5%. يبقى الحد بعد الدفع. اليومية 3% من الأعلى بين الرصيد وقيمة الحساب عند الافتتاح."),
+    rewards: [
+      t("Every 14 calendar days after the first trade, request at least 1% above the protected first 3% of profit. The best day can supply at most 15% of cumulative profit. The largest single loss must be no larger than the largest single win.", "كل 14 يوماً تقويمياً من أول صفقة يمكن طلب 1% على الأقل بعد إبقاء أول 3% من الربح كهامش أمان. يجب ألا يتجاوز أفضل يوم 15% من الربح التراكمي وألا تتجاوز أكبر صفقة خاسرة أكبر صفقة رابحة."),
+      t("Each rolling 30-day period requires seven days with closed profit of at least 0.25% of starting capital per day. This is both a reward and an account-activity condition.", "تتطلب كل فترة 30 يوماً متحركة سبعة أيام يبلغ ربح كل منها المحقّق 0.25% على الأقل من رأس المال الابتدائي. هذا شرط للمكافأة ولاستمرار الحساب."),
+    ],
+    cautions: [t("Combined floating losses reaching 1% of starting capital breach the account. On affected instruments, opening, closing or holding in the ten minutes before or after a restricted release is a hard breach. For restricted speeches the window extends through ten minutes after the end. Close all positions before the weekend.", "بلوغ مجموع الخسارة العائمة 1% من رأس المال الابتدائي يخرق الحساب. في الأداة المتأثرة يُمنع فتح أو إغلاق أو حمل صفقة خلال عشر دقائق قبل الخبر المقيّد أو بعده، وللخطابات يستمر الحظر حتى عشر دقائق بعد انتهائها. أغلق جميع المراكز قبل نهاية الأسبوع."), inactivity],
+  },
+  {
+    id: "one-step-labs", name: "1 Step Labs 001", article: "53187088949777-1-Step-Labs",
+    sizes: [100000], targets: [.05], loss: .03, daily: .01, cap: 1000,
+    tagline: t("Permanent $100K Labs account for purchases from 19 November 2026", "حساب Labs الدائم بحجم 100 ألف دولار للطلبات من 19 نوفمبر 2026"),
+    days: noDays, share: 85,
+    drawdown: t("The 3% trailing allowance follows the higher of balance and equity at each day’s close, locking at starting capital once it reaches that level. The daily limit is 1% of the higher opening balance or equity.", "يتحرك هامش 3% حسب الأعلى بين الرصيد وقيمة الحساب في نهاية اليوم، ويتثبت حد الخسارة عند رأس المال الابتدائي عندما يصل إليه. الحد اليومي 1% من الأعلى عند الافتتاح."),
+    rewards: [t("Request daily with at least $3,000 total profit and at least $200 profit on the request day. The gross request is $1,000 per payout at an 85% split ($850 before transfer fees). Meet the 3% threshold again for each request.", "اطلب يومياً عند ربح إجمالي 3,000 دولار على الأقل وربح 200 دولار في يوم الطلب نفسه. مبلغ الطلب الإجمالي 1,000 دولار بحصة 85%، أي 850 دولاراً قبل الرسوم. يلزم تحقيق حد 3% لكل طلب.")],
+    cautions: [marketEvents, labsHolding, inactivity],
+  },
+  legacyFlex,
+  {
+    ...legacyFlex, id: "two-step-flex-legacy", name: "2 Step Flex · Legacy (pre-28 Sep 2026)",
+    targets: [.10, .06], daily: .04, share: 85, shares: [85, 95, 100, 50, 20],
+    days: t("At the 85% split, earlier phases before 26 August 2026 retain zero minimum days. New or reset phases from that date require one day. The 95% path requires three 0.5%-profit days per phase.", "لحصة 85%، تحتفظ المراحل القائمة قبل 26 أغسطس 2026 بعدم وجود حد أدنى للأيام. المراحل الجديدة أو المعادة من ذلك التاريخ تتطلب يوماً واحداً. يتطلب مسار 95% ثلاثة أيام بربح 0.5% لكل يوم في كل مرحلة."),
+    rewards: [t("On the 14-day cycle, the split locked at purchase is 85% or 95%. The 95% split also requires three 0.5%-profit days per cycle. Minimum gross request is 1%.", "في دورة 14 يوماً تكون الحصة المثبتة عند الشراء 85% أو 95%. تحتاج حصة 95% أيضاً ثلاثة أيام بربح 0.5% لكل يوم في كل دورة. أقل طلب إجمالي 1%."), onDemand],
+    cautions: [t("For evaluations of $25K and above created from 27 June 2026, one trade idea earning over 60% of the phase target adds four 0.5%-profit Master days before each reward. Review the archived Master trade-idea limits and weekend rules for this model.", "للامتحانات من حجم 25 ألف دولار المنشأة من 27 يونيو 2026، إذا حققت فكرة واحدة أكثر من 60% من هدف المرحلة يلزم أربعة أيام Master بربح 0.5% لكل يوم قبل كل مكافأة. راجع حدود خسارة فكرة التداول وقواعد نهاية الأسبوع الخاصة بهذا البرنامج في الشروط التاريخية."), inactivity],
+  },
+  lite,
+  { ...lite, id: "two-step-lite", name: "2 Step Lite", article: "53459248360721-2-Step-Lite", targets: [.06, .03],
+    tagline: t("Two phases at 6% then 3%, with daily Master rewards", "مرحلتان بهدف 6% ثم 3%، ومكافآت Master يومية") },
+];
+
+const programs: FirmProgram[] = models.map(model => ({
+  id: model.id, name: model.name, tagline: model.tagline, legacy: model.legacy,
+  tiers: model.sizes.map((size): AccountTier => ({
+    size, targets: model.targets.map(target => Math.round(size * target)), maxLoss: Math.round(size * model.loss),
+    dailyLoss: Math.round(size * model.daily), minPayout: size * .01, buffer: size * (model.buffer ?? 0),
+    caps: model.cap ? [model.cap] : undefined,
+  })),
+  evaluationDays: model.days, evaluationConsistency: model.direct ? t("Master risk and reward conditions apply immediately.", "تُطبّق شروط مخاطر ومكافآت Master مباشرة.") : evaluation,
+  drawdown: model.drawdown ?? staticFloor, pricing: model.pricing ?? modelFees, activation: model.activation ?? masterActivation,
+  funded: [model.direct ? t("Zero starts on a simulated Master account. Real rewards depend on its trading and eligibility rules.", "يبدأ Zero مباشرة في حساب Master محاكاة. يعتمد استلام مكافآت فعلية على الالتزام بقواعد التداول والأهلية.") : master],
+  payoutDetails: model.rewards, cautions: model.cautions ?? [marketEvents, swing, inactivity],
+  payout: { mode: "dashboard", share: model.share, shares: model.shares, days: 0, calendarDays: model.calendarDays },
+  sources: [{ title: model.name, url: help + model.article }],
 }));
-export const fundingpips:PropFirm={
-  slug:"fundingpips",name:"FundingPips",short:"FP",accent:"#B3A0F5",market:t("Forex & CFDs","فوركس وعقود فروقات"),website:"https://fundingpips.com/",
-  description:t("Five models, different reward cycles. Separate evaluation rules from Master requirements.","خمسة برامج ودورات مكافأة مختلفة. افصل شروط الامتحان عن شروط Master."),programs,
-  receiving:[t("Close all trades and pending orders, wait at least 15 minutes, then Rewards → Request Reward → choose Master account, amount and method. Trading pauses during processing.","أغلق الصفقات والأوامر المعلّقة، انتظر 15 دقيقة على الأقل، ثم Rewards ← Request Reward ← اختار Master والمبلغ والطريقة. يتوقف التداول أثناء المعالجة."),t("Processing: 1–3 business days; allow another 1–2 for delivery, with some card methods taking 1–5 after approval. All receiving accounts must be in your own name.","المعالجة: 1–3 أيام عمل؛ أضف 1–2 للوصول، وبعض طرق البطاقة تحتاج 1–5 بعد الموافقة. الاستلام لازم يكون باسمك."),t("Methods: card, USDT/USDC on ERC20, Rise or bank transfer where supported. Rise/bank require at least $500 in addition to model minimums. Provider, network and conversion fees reduce the received amount.","الطرق: بطاقة، USDT/USDC على ERC20، أو Rise أو حوالة بنكية حسب التوفر. Rise والبنك يحتاجان $500 على الأقل إضافة لحد البرنامج. رسوم المزوّد والشبكة والتحويل تنقص الصافي.")],
-  important:[t("Choose the exact purchased model and reward cycle. Historical 1 Step/2 Step terms differ. The calculator estimates the split of your dashboard-confirmed amount; it does not assess trade-idea warnings or rolling-day compliance.","اختار البرنامج المشتَرى ودورة المكافأة بالضبط. شروط 1 Step و2 Step القديمة مختلفة. الحاسبة تقدّر تقسيم المبلغ المؤكد بلوحتك؛ لا تفحص إنذارات فكرة التداول أو التزام الأيام المتحركة.")],
-  sources:[...modelSources,{title:"Reward methods",url:base+"34504564970385-Reward-Methods"},{title:"Getting started & fee refunds",url:base+"44390730743825-Get-Started"},{title:"Legacy rules",url:base+"51307058233361-FundingPips-Legacy-Rules"}],
+
+export const fundingpips: PropFirm = {
+  slug: "fundingpips", name: "FundingPips", short: "FP", accent: "#B3A0F5", market: t("Forex & CFDs", "فوركس وعقود فروقات"), website: "https://fundingpips.com/",
+  description: t("Compare eight models, including Labs, both Lite evaluations and direct Zero. Choose your purchased configuration for the correct loss limits and Master reward rules.", "قارن ثمانية برامج تشمل Labs وامتحاني Lite وحساب Zero المباشر. اختر إعداد الشراء الصحيح لمعرفة حدود الخسارة وقواعد مكافآت Master."),
+  programs,
+  receiving: [
+    t("Close trades and pending orders, wait 15 minutes after the last trade, then choose the Master account, gross amount and payout method under Rewards. Trading pauses while the request is processed.", "أغلق الصفقات وألغِ الأوامر المعلقة وانتظر 15 دقيقة من آخر صفقة. من Rewards اختر حساب Master والمبلغ الإجمالي وطريقة الاستلام. يتوقف التداول خلال المعالجة."),
+    t("Processing takes one to three working days. Allow another one to two for delivery, or up to five working days after approval on standard cards. The recipient account must be in your name.", "تستغرق المعالجة من يوم إلى ثلاثة أيام عمل، ثم عادةً يوماً إلى يومين للوصول، وقد تستغرق البطاقة العادية خمسة أيام عمل بعد الموافقة. يجب أن يكون حساب الاستلام باسمك."),
+    t("Supported methods include cards, USDT or USDC over ERC20, Rise and bank transfer. Rise and bank transfer each require at least $500 in addition to the model minimum. Fees and currency conversion can affect the final payment.", "الطرق المتاحة حسب البلد تشمل البطاقات وUSDT أو USDC على ERC20 وRise والحوالة البنكية. الحد الأدنى لـRise والحوالة 500 دولار إضافةً إلى شرط البرنامج. قد تؤثر الرسوم وفروق الصرف في المبلغ الصافي."),
+  ],
+  important: [t("Check the model, configuration, reward cycle and purchase/reset date in your dashboard. FundingPips publishes separate historical rules for earlier purchases. EXP 001 and the permanent Labs model also have separate terms.", "تحقّق في لوحة حسابك من البرنامج والإعداد ودورة المكافأة وتاريخ الشراء أو الإعادة. تنشر FundingPips قواعد تاريخية للطلبات السابقة. ولحساب EXP 001 الأصلي وبرنامج Labs الدائم شروط منفصلة.")],
+  faqs: [
+    { question: t("Can I withdraw an evaluation profit after passing?", "هل يمكنني سحب ربح الامتحان بعد النجاح؟"), answer: t("Evaluation profits count toward passing. Rewards come from eligible simulated profits on the Master account. Zero starts directly at that stage.", "يُحتسب ربح الامتحان للنجاح. تأتي المكافأة من الأرباح المؤهلة على حساب Master بعد إصداره، ويبدأ Zero مباشرة بهذه المرحلة.") },
+    { question: t("Why is a Zero reward unavailable after 14 days?", "لماذا قد لا تتوفر مكافأة Zero بعد 14 يوماً؟"), answer: t("Check the 15% best-day limit, seven qualifying days in the 30-day window, the 3% safety cushion and the largest loss versus largest win. The request itself must also meet the minimum.", "تحقّق من حد أفضل يوم 15% وسبعة أيام مؤهلة خلال 30 يوماً وهامش الأمان 3% وأكبر خسارة مقارنة بأكبر ربح. يجب أيضاً استيفاء أقل مبلغ للطلب.") },
+    { question: t("Does a daily Labs payout work like Lite?", "هل تعمل المكافأة اليومية في Labs مثل Lite؟"), answer: t("Lite activates each request at 1% profit and pays 80%. Permanent Labs requires 3% total profit and $200 profit that day. Its $1,000 gross request pays 85% before transfer fees.", "يتاح كل طلب في Lite عند ربح 1% وتبلغ الحصة 80%. في Labs الدائم يلزم 3% ربحاً إجمالياً و200 دولار في ذلك اليوم. تُدفع حصة 85% من طلب إجمالي 1,000 دولار قبل رسوم التحويل.") },
+  ],
+  sources: [overview, payoutMethods, legacy, { title: "Earlier EXP 001 terms", url: help + "49557904174865-EXP-001-Legacy" }],
 };

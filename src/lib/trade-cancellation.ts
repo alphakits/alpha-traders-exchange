@@ -15,9 +15,18 @@ export function hasIrreversibleRequestProgress(request: PurchaseRequest) {
     // credential can already be used to collect cash, even with a stale status.
     || (request.sensitivePaymentKind === "cardless_code" && request.sensitivePaymentSharedAt)
     // New accepted requests keep prepared codes private until buyer confirmation.
-    // Missing markers on legacy accepted records remain conservatively locked.
-    || (request.status === "accepted" && request.cardlessCodeAwaitingBuyerConfirmation !== true
-      && request.messages?.some((message) => message.credentialKind === "cardless_code")),
+    // Legacy acceptance exposed the code, even if its status was later rolled back.
+    || (request.cardlessCodeAwaitingBuyerConfirmation !== true
+      && (request.status === "accepted" || request.tradeCreatedAt || request.priceOfferAcceptedAt
+        || request.timeline?.some(event => event.type === "request_accepted" || event.type === "price_offer_accepted"))
+      && request.messages?.some((message) => message.credentialKind === "cardless_code"))
+    // Historical records may retain payment history without the newer scalar
+    // timestamps or evidence projection. Cancellation must honor that history.
+    || request.timeline?.some(event => [
+      "payment_sent", "seller_confirmed_funds", "buyer_confirmed_funds", "usdt_release_started",
+      "usdt_sent", "trade_completed", "buyer_evidence_uploaded", "seller_evidence_uploaded",
+      "buyer_confirmed_receipt", "buyer_confirmation_overdue",
+    ].includes(event.type)),
   );
 }
 

@@ -7,7 +7,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("account notification preferences", () => {
   it("loads saved choices and saves only the controls moved from Home", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ preferences: { inApp: false, email: true, sms: true, browserPush: true } }), { status: 200 }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ preferences: { inApp: false, email: true, sms: true, browserPush: true } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ preferences: { inApp: true, email: true, sms: true, browserPush: true } }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     render(<AccountNotificationPreferences locale="en" />);
     const inApp = await screen.findByRole("checkbox", { name: "In-app" }) as HTMLInputElement;
@@ -35,14 +36,18 @@ describe("account notification preferences", () => {
     render(<AccountNotificationPreferences locale="ar" />);
     fireEvent.click(await screen.findByRole("checkbox", { name: "البريد الإلكتروني" }));
     fireEvent.click(await screen.findByRole("button", { name: "حفظ التفضيلات" }));
-    await waitFor(() => expect(screen.getByText("تعذر حفظ تفضيلات الإشعارات. حاول مرة أخرى.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("تعذر تأكيد تغييرات الإشعارات. أعد تحميل التفضيلات المحفوظة قبل إجراء تغيير آخر.")).toBeTruthy());
     expect(screen.queryByText("تم تحديث تفضيلات الإشعارات.")).toBeNull();
   });
 });
 
 it("refreshes reminder changes without overwriting an unsaved choice", async () => {
   let email = false;
-  const fetcher = vi.fn(async () => new Response(JSON.stringify({ preferences: { inApp: true, email } }), { status: 200 }));
+  let inApp = true;
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PATCH") inApp = JSON.parse(String(init.body)).inApp;
+    return new Response(JSON.stringify({ preferences: { inApp, email } }), { status: 200 });
+  });
   vi.stubGlobal("fetch", fetcher);
   render(<AccountNotificationPreferences locale="en" />);
   fireEvent.click(await screen.findByRole("checkbox", { name: "In-app" }));

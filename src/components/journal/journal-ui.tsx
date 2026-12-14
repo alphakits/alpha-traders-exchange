@@ -128,7 +128,7 @@ export function Calendar({ month,onMonth,trades,locale,today,onDay,reviews }: {
         const date=shiftDate(start,i), day=map.get(date),outside=!date.startsWith(month),hasReview=reviews.includes(date);
         return <button key={date} onClick={()=>onDay(date)} className={`j-day ${outside ? "outside":""} ${date===today ? "today":""} ${day ? day.net>0 ? "win-day" : day.net<0 ? "loss-day":"flat-day":""}`} aria-label={`${dateLabel(date,locale)}${day ? `, ${money(day.net,locale,true)}, ${day.count} ${t("trades","صفقات")}`:""}`}>
           <span className="j-day-number">{Number(date.slice(8))}{hasReview && <span className="j-note-dot" aria-label={t("Has review","يوجد تقييم")}/>}</span>
-          {day ? <><span className="currency-money">{day.net>0?"+":day.net<0?"−":""}{new Intl.NumberFormat("en-US",{maximumFractionDigits:Math.abs(day.net)%100 ? 2:0}).format(Math.abs(day.net)/100)}</span><small>{formatMoneyNumber(day.count)} {t("trades","صفقات")}</small></>:<span className="j-day-empty"><Plus size={12}/></span>}
+          {day ? <><span className="currency-money">{day.net>0?"+":day.net<0?"−":""}{new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(Math.abs(day.net)/100)}</span><small>{formatMoneyNumber(day.count)} {t("trades","صفقات")}</small></>:<span className="j-day-empty"><Plus size={12}/></span>}
         </button>;
       })}
     </div>

@@ -10,7 +10,11 @@ export default defineConfig({
     "**/phone-verification-gate.spec.ts",
     "**/wise-usd-draft.spec.ts",
     "**/wise-usd-layout.spec.ts",
+    "**/smart-trade-room.spec.ts",
+    "**/owner-commission-postgres.spec.ts",
   ],
+  // Tests that verify the server network guard run in both engines via playwright.guarded-trades.config.ts.
+  grepInvert: /@offline-trade/,
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,

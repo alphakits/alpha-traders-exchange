@@ -3,7 +3,7 @@
 
 const { createServer } = require("node:http");
 const { join } = require("node:path");
-const { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect } = require("./container-origin.cjs");
+const { assertContainerNodeRuntime, resolveContainerOrigin, validateContainerRequest, containerCanonicalRedirect, isContainerHealthRequest } = require("./container-origin.cjs");
 
 async function startContainerServer() {
   assertContainerNodeRuntime();
@@ -13,7 +13,16 @@ async function startContainerServer() {
   const conf = require(join(dir, "next.config.js"));
   const next = require("next");
   let handle;
+  let stopping = false;
+  let gate;
+  let stopCertificateWatch;
   const server = createServer((request, response) => {
+    if (isContainerHealthRequest(request, expected)) {
+      const state = stopping ? "stopping" : expected.privateWorkerIngress && !gate?.ready() ? "starting" : "ok";
+      response.writeHead(state === "ok" ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify({ status: state }));
+      return;
+    }
     const canonicalRedirect = containerCanonicalRedirect(request, expected);
     const denied = validateContainerRequest(request, expected);
     if (denied) {
@@ -41,12 +50,18 @@ async function startContainerServer() {
     server.once("error", reject);
     server.listen(8080, "0.0.0.0", resolve);
   });
+  if (expected.privateWorkerIngress) {
+    const { startReadiness, startCertificateWatch } = require("./production-readiness.cjs");
+    gate = startReadiness(expected.hostname);
+    stopCertificateWatch = startCertificateWatch();
+  }
   console.log("Container Next server ready.");
 
-  let stopping = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
+    gate?.stop();
+    stopCertificateWatch?.();
     const deadline = setTimeout(() => process.exit(1), 25_000);
     deadline.unref();
     await new Promise(resolve => {
@@ -63,7 +78,9 @@ async function startContainerServer() {
 }
 
 if (require.main === module) {
-  startContainerServer().catch(() => {
+  startContainerServer().then(() => {
+    require("./production-fee-operator/startup.cjs").runStartupDiagnostics();
+  }).catch(() => {
     console.error("Container Next server startup failed.");
     process.exitCode = 1;
   });

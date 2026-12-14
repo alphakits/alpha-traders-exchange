@@ -15,6 +15,7 @@ import { Link } from "@/i18n/navigation";
 import { rankSurfaceTone, rankVisualKey } from "@/lib/rank-identity";
 import { RoleBadge, type RoleBadgeVariant } from "@/components/ui/role-badge";
 import { RankBadge } from "@/components/ui/rank-badge";
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { SellerRankCard } from "@/components/ui/seller-rank-card";
 import { normalizeSellerLevel } from "@/types/alpha-exchange";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -44,6 +45,7 @@ type AccountProfilePayload = {
     email: string;
     role: string;
     roles?: string[];
+    sellerStatus?: string;
     onboardingSelection?: "guest" | "student" | "buyer" | "seller_applicant";
     onboardingCompletedAt?: string;
     memberSince: string;
@@ -905,7 +907,7 @@ export function AccountProfilePanel({ locale, initialSessionRoles = [], journalE
   const interfaceAccess = getInterfaceAccess(canonicalUser ?? {
     role: payload.profile.role,
     roles: establishedAccountRoles,
-    sellerStatus: isSeller ? "approved_seller" : establishedAccountRoles.includes("pending_seller_approval") ? "pending_seller_approval" : undefined,
+    sellerStatus: payload.profile.sellerStatus ?? (isSeller ? "approved_seller" : establishedAccountRoles.includes("pending_seller_approval") ? "pending_seller_approval" : undefined),
   });
   const showBuyerActivity = isSeller
     || establishedAccountRoles.includes("buyer")
@@ -961,7 +963,9 @@ export function AccountProfilePanel({ locale, initialSessionRoles = [], journalE
             locale={locale}
             fullName={payload.profile.fullName}
             publicOwner={isOwner}
-            sellerRank={isSeller ? sellerLevelForUi : undefined}
+            sellerRank={interfaceAccess.sellerWorkspace && isSeller ? sellerLevelForUi : undefined}
+            buyerRank={!interfaceAccess.administration && !isSeller && interfaceAccess.buyer ? buyerRankSummary?.key : undefined}
+            authority={isOwner ? "owner" : hasAdminDashboardAccess ? "admin" : undefined}
             publicId={publicAccountId(payload.profile)}
             avatarUrl={avatarUrl}
             coverUrl={coverUrl}
@@ -1048,7 +1052,7 @@ export function AccountProfilePanel({ locale, initialSessionRoles = [], journalE
                 <Link href="/usdt-exchange#my-listings-section" className="profile-summary-stat"><span>{isAr ? "عروض نشطة" : "Active listings"}</span><strong>{payload.stats.activeListings.toLocaleString("en-IL")}</strong></Link>
                 <div className="profile-summary-stat"><span>{isAr ? "التقييم" : "Rating"}</span><strong>{sellerRatingDisplay(payload.stats, isAr).text}</strong></div>
                 <div className="profile-summary-stat"><span>{isAr ? "وقت الاستجابة" : "Response time"}</span><strong>{formatMeasuredResponseTime(payload.stats.responseTimeMinutes, isAr, payload.stats.responseSampleCount)}</strong></div>
-                <Link href="/usdt-exchange#create-listing" className="profile-summary-stat profile-summary-stat--action">{isAr ? "إضافة عرض" : "Add listing"}</Link>
+                {interfaceAccess.canSell ? <Link href="/usdt-exchange#create-listing" className="profile-summary-stat profile-summary-stat--action seller-cta seller-cta-inline"><CreateListingLabel>{isAr ? "إضافة عرض" : "Add listing"}</CreateListingLabel></Link> : null}
               </> : <>
                 <Link href="/trades" className="profile-summary-stat"><span>{isAr ? "صفقات نشطة" : "Active trades"}</span><strong>{payload.stats.activeTrades.toLocaleString("en-IL")}</strong></Link>
                 <div className="profile-summary-stat"><span>{isAr ? "التقييمات المكتوبة" : "Reviews written"}</span><strong>{payload.stats.reviewsGiven.toLocaleString("en-IL")}</strong></div>

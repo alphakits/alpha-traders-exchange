@@ -3,7 +3,7 @@ import type { AppLocale } from "@/i18n/routing";
 import { BRAND_SUPPORT_EMAIL } from "@/lib/brand";
 import { buildPageMetadata } from "@/lib/seo";
 
-const PRIVACY_LAST_UPDATED = "2026-10-06";
+const PRIVACY_LAST_UPDATED = "2026-11-30";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
@@ -23,7 +23,11 @@ const privacySections = {
     },
     {
       title: "Information we may collect",
-      body: "Depending on how you use the service, data may include account and contact details, authentication and verification records, profile information, marketplace listings, trade messages and status history, payment or wallet details needed for a trade, uploaded evidence, support reports, notification preferences, and technical security logs.",
+      body: "Depending on how you use the service, data may include account and contact details, authentication and verification records, profile information, marketplace listings, trade messages and status history, payment or wallet details needed for a trade, uploaded evidence, uploaded trading-journal chart images, support reports, notification preferences, and technical security logs.",
+    },
+    {
+      title: "Optional meeting location",
+      body: "In an eligible Face-to-Face Trade Room, you can choose a meeting point manually or ask your device for its current precise location. The location you confirm and send, including latitude and longitude and accuracy where available, is stored as part of the trade’s messages and linked to your account. The other trade participant and authorized platform staff can view it. This feature does not enable continuous or background location tracking. Opening the map picker requests map tiles from OpenStreetMap, which receives your connection’s IP address and requests for the displayed map area. Opening directions shares the selected destination with the map provider you choose. Shared location messages follow the retention and deletion handling described in this policy.",
     },
     {
       title: "Registration contact number",
@@ -74,7 +78,11 @@ const privacySections = {
     },
     {
       title: "المعلومات التي قد نجمعها",
-      body: "بحسب استخدامك للخدمة، قد تشمل البيانات معلومات الحساب والتواصل، وسجلات المصادقة والتحقق، ومعلومات الملف، وعروض السوق، ورسائل الصفقة وسجل حالتها، وتفاصيل الدفع أو المحفظة اللازمة للصفقة، والأدلة المرفوعة، وبلاغات الدعم، وتفضيلات الإشعارات، وسجلات الأمان التقنية.",
+      body: "بحسب استخدامك للخدمة، قد تشمل البيانات معلومات الحساب والتواصل، وسجلات المصادقة والتحقق، ومعلومات الملف، وعروض السوق، ورسائل الصفقة وسجل حالتها، وتفاصيل الدفع أو المحفظة اللازمة للصفقة، والأدلة المرفوعة، وصور الرسوم البيانية المرفوعة في يومية التداول، وبلاغات الدعم، وتفضيلات الإشعارات، وسجلات الأمان التقنية.",
+    },
+    {
+      title: "موقع اللقاء الاختياري",
+      body: "في غرفة تداول مؤهلة للقاء وجهًا لوجه، يمكنك اختيار نقطة اللقاء يدويًا أو طلب موقعك الحالي الدقيق من جهازك. يُحفظ الموقع الذي تؤكد إرساله، بما يشمل خط العرض وخط الطول ودقة الموقع عند توفرها، ضمن رسائل الصفقة ويرتبط بحسابك. يمكن للطرف الآخر في الصفقة وفريق المنصة المخوّل الاطلاع عليه. لا تفعّل هذه الميزة تتبّع الموقع المستمر أو في الخلفية. يؤدي فتح منتقي الخريطة إلى طلب أجزاء الخريطة من OpenStreetMap، الذي يتلقى عنوان IP لاتصالك وطلبات منطقة الخريطة المعروضة. ويؤدي فتح الاتجاهات إلى مشاركة الوجهة المحددة مع مزوّد الخرائط الذي تختاره. تخضع رسائل الموقع لأحكام الاحتفاظ والحذف الموضّحة في هذه السياسة.",
     },
     {
       title: "رقم التواصل عند التسجيل",

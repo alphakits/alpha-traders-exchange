@@ -320,6 +320,7 @@ describe("notification localization", () => {
       "تمت إعادة إرسال العرض للمراجعة",
       "أُعيد إرسال العرض #LS-000321، وهو بانتظار موافقة الإدارة.",
     ],
+    ["Listing published", "Listing #LS-000321 is now live in the marketplace.", "تم نشر العرض", "العرض #LS-000321 منشور الآن في السوق."],
     ["Listing approved", "Listing #LS-000321 approved and now live.", "تمت الموافقة على العرض", "تمت الموافقة على العرض #LS-000321، وهو منشور الآن."],
     ["Listing rejected", "Reason: Missing bank proof", "تم رفض العرض", "السبب: Missing bank proof"],
     ["Listing changes requested", "Reason: حدّث صورة البنك", "طُلبت تعديلات على العرض", "السبب: حدّث صورة البنك"],

@@ -465,8 +465,10 @@ test.describe("Final hardening audit", () => {
       await page.setViewportSize(viewport);
       await page.request.post("/api/auth/logout").catch(() => {});
       await page.goto("/en");
-      await page.locator("summary").first().click();
-      await page.locator("details[open] a[href$='/en/usdt-exchange']").first().click();
+      await page.getByRole("banner").getByRole("button", { name: "Open menu", exact: true }).click();
+      const menu = page.getByRole("dialog", { name: "Menu", exact: true });
+      await expect(menu).toBeVisible();
+      await menu.locator("a[href='/en/usdt-exchange']").click();
       await expect(page).toHaveURL(/\/en\/(usdt-exchange|login\?redirectTo=%2Fen%2Fusdt-exchange)$/);
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

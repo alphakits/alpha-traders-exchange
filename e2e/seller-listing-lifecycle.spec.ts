@@ -409,7 +409,7 @@ async function submitListingFromSellerWorkspace(page: Page, expectedListing: { a
   const beforeSubmission = page.url();
   const createAnother = page.getByRole("button", { name: "Create another listing" });
   if (await createAnother.isVisible()) await createAnother.click();
-  const submitButton = page.getByRole("button", { name: "Submit Listing" });
+  const submitButton = page.getByRole("button", { name: "Publish listing" });
   const main = page.getByRole("main");
   await expect(main.locator("#create-listing")).toBeVisible({ timeout: 60_000 });
   await main.locator("#create-available").fill(expectedListing.availableAmount);
@@ -443,13 +443,12 @@ async function submitListingFromSellerWorkspace(page: Page, expectedListing: { a
     throw new Error("Listing create response did not include a listing id.");
   }
   await expect(page.getByRole("heading", { name: "My Listings" })).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#listing-publish-result")).toContainText("Listing submitted for review", { timeout: 30_000 });
+  await expect(page.locator("#listing-publish-result")).toContainText("Your listing is live in the marketplace.", { timeout: 30_000 });
   await expect(page).toHaveURL(beforeSubmission);
   await expect(page.locator("#listing-publish-result")).toBeVisible();
   await expect(page.locator("#listing-publish-result")).toBeInViewport();
-  await expect(page.locator(`[id="seller-listing-${payload.listing.id}"]`)).toContainText("Buyers cannot see this listing yet");
-  await expect(page.locator(`[id="listing-${payload.listing.id}"]`)).toHaveCount(0);
-  expect(payload.listing).toMatchObject({ status: "draft", approvalStatus: "pending" });
+  await expect(page.locator(`[id="seller-listing-${payload.listing.id}"]`)).toContainText("Live");
+  expect(payload.listing).toMatchObject({ status: "active", approvalStatus: "approved" });
   expect(payload.destination).toBe(`/usdt-exchange#seller-listing-${payload.listing.id}`);
   return { listing: payload.listing };
 }
@@ -570,7 +569,7 @@ test("listing publish failures stay visible beside the mobile submit action", as
   await expect(commissionCheckbox).toBeVisible({ timeout: 15_000 });
   if (!(await commissionCheckbox.isChecked())) await commissionCheckbox.check();
 
-  const submitButton = createListing.getByRole("button", { name: "Submit Listing" });
+  const submitButton = createListing.getByRole("button", { name: "Publish listing" });
   await expect(submitButton).toBeEnabled({ timeout: 30_000 });
   await seller.page.route("**/api/alpha-exchange/listings", async (route) => {
     if (route.request().method() !== "POST") {
@@ -657,7 +656,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
       if (response.request().method() !== "POST") return false;
       return new URL(response.url()).pathname === "/api/alpha-exchange/listings";
     }, { timeout: 120_000 }),
-    seller.page.getByRole("button", { name: "Submit Listing" }).click(),
+    seller.page.getByRole("button", { name: "Publish listing" }).click(),
   ]);
   const singleCreateRequestPayload = singleCreateResponse.request().postDataJSON() as { bankAccountId?: string };
   const capturedSingleBankAccountId = singleCreateRequestPayload.bankAccountId;
@@ -694,7 +693,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
       if (response.request().method() !== "POST") return false;
       return new URL(response.url()).pathname === "/api/alpha-exchange/listings";
     }, { timeout: 120_000 }),
-    seller.page.getByRole("button", { name: "Submit Listing" }).click(),
+    seller.page.getByRole("button", { name: "Publish listing" }).click(),
   ]);
   expect([200, 201]).toContain(dualCreateResponse.status());
   const dualCreateRequestPayload = dualCreateResponse.request().postDataJSON() as { bankAccountId?: string };
@@ -703,13 +702,8 @@ test("bank-transfer listing requires selected seller bank account and preserves 
   const dualPayload = (await dualCreateResponse.json()) as { listing?: { id: string } };
   expect(dualPayload.listing?.id).toBeTruthy();
 
-  const owner = await createSession(browser, OWNER_EMAIL, OWNER_PASSWORD);
-  const approvalResponse = await owner.page.request.patch(`/api/alpha-exchange/admin/listings/${dualPayload.listing!.id}`, {
-    data: { action: "approve" },
-  });
-  expect(approvalResponse.ok(), `Owner approval failed: ${await approvalResponse.text()}`).toBeTruthy();
-
-  const publicListingsResponse = await seller.page.request.get("/api/alpha-exchange/listings");
+  const publicApi = await request.newContext({ baseURL: E2E_BASE_URL });
+  const publicListingsResponse = await publicApi.get("/api/alpha-exchange/listings");
   expect(publicListingsResponse.ok()).toBeTruthy();
   const publicListingsPayload = (await publicListingsResponse.json()) as {
     listings: Array<Record<string, unknown>>;
@@ -720,7 +714,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
   expect(privacyTarget).not.toHaveProperty("branchNumber");
   expect(privacyTarget).not.toHaveProperty("bankAccountId");
 
-  await owner.context.close();
+  await publicApi.dispose();
   await seller.context.close();
 });
 
@@ -926,50 +920,56 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
   expect(exchangeSectionOrder.requestsTop).toBeLessThan(exchangeSectionOrder.listingsTop);
 
   const commissionStatus = main.locator("#commission-status");
-  await expect(commissionStatus).toContainText("Choose one unpaid commission to pay.");
-  await expect(commissionStatus.getByRole("button", { name: /Trade #9201/ })).toHaveCount(1);
-  await expect(commissionStatus.getByRole("button", { name: /Trade #9202/ })).toHaveCount(1);
-  await expect(main.locator("#workspace-summary").getByRole("button", { name: /Commission Due:/ })).toContainText("2");
-
-  // A record-specific Pay Now action from the already-mounted exchange page
-  // must reveal the form in place. This regresses the mobile failure where a
-  // same-route push only jumped the seller back to the top of the page.
-  await commissionStatus.getByRole("button", { name: /Trade #9201/ }).click();
+  await expect(commissionStatus).toContainText("5.00 USDT");
+  const summaryCommission = main.locator("#workspace-summary").getByRole("button", { name: /Commission: Network, amount and payment status/ });
+  await expect(summaryCommission).toContainText("Open payment");
   const commissionPaymentPanel = main.locator("#commission-payment");
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/2\.\d{6} USDT/);
-  await expect(commissionPaymentPanel).toContainText("Send all 6 decimal places exactly as shown—do not round it.");
-  await commissionPaymentPanel.getByRole("button", { name: "Close commission payment" }).click();
-  await expect(commissionPaymentPanel).toHaveCount(0);
+  const checkout = commissionPaymentPanel.getByRole("region", { name: "Commission payment", exact: true });
+  const firstInvoice = `dashboard-commission-a-${suffix}`;
+  const secondInvoice = `dashboard-commission-b-${suffix}`;
+  const invoiceResponse = await seller.page.request.get("/api/alpha-exchange/my-listings");
+  expect(invoiceResponse.ok()).toBe(true);
+  const { commissionStatus: invoiceState } = await invoiceResponse.json() as {
+    commissionStatus: { payableRecords: { commissionId: string; relatedTradeDisplayNumber: number; amountDue: number; paymentAmountDue: number }[] };
+  };
+  expect(invoiceState.payableRecords).toHaveLength(2);
+  expect(invoiceState.payableRecords).toEqual(expect.arrayContaining([
+    expect.objectContaining({ commissionId: firstInvoice, relatedTradeDisplayNumber: 9201, amountDue: 2 }),
+    expect.objectContaining({ commissionId: secondInvoice, relatedTradeDisplayNumber: 9202, amountDue: 3 }),
+  ]));
+  await commissionStatus.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
 
-  // Leave exactly one commission unpaid so both Pay Now buttons shown in the
-  // seller's recording are exercised: Commission Status and Create Listing.
+  // Existing invoice notifications still open their individual six-decimal instructions.
+  async function checkInvoice(id: string) {
+    const record = invoiceState.payableRecords.find(item => item.commissionId === id);
+    if (!record) throw new Error("Missing seeded invoice.");
+    await seller.page.goto(`/en/usdt-exchange?commission=pay&commissionId=${encodeURIComponent(id)}#commission-payment`);
+    const previous = commissionPaymentPanel.getByTestId("commission-previous-payment-instructions");
+    await previous.locator(":scope > summary").click();
+    await expect(previous.getByTestId("commission-exact-payment-detail")).toHaveText(`${record.paymentAmountDue.toFixed(6)} USDT`);
+    await previous.getByRole("button", { name: "Close commission payment" }).click();
+    await expect(previous).toHaveCount(0);
+  }
+  await checkInvoice(firstInvoice);
+
   await updateRuntimeDb(seller.page.request, (db) => {
-    const firstCommission = db.commissionRecords.find((record) => record.id === `dashboard-commission-a-${suffix}`);
-    if (!firstCommission) throw new Error("First dashboard commission fixture was not found.");
-    firstCommission.paymentStatus = "paid";
-    firstCommission.paidAt = "2030-02-03T00:00:00.000Z";
-    firstCommission.updatedAt = firstCommission.paidAt;
+    const record = db.commissionRecords.find(item => item.id === firstInvoice);
+    if (!record) throw new Error("First dashboard commission fixture was not found.");
+    record.paymentStatus = "paid";
+    record.paidAt = "2030-02-03T00:00:00.000Z";
+    record.updatedAt = record.paidAt;
   });
-  await seller.page.reload({ waitUntil: "domcontentloaded" });
+  await seller.page.goto("/en/usdt-exchange");
   await expect(commissionStatus).toContainText("3.00 USDT");
+  await commissionStatus.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
+  await checkInvoice(secondInvoice);
 
-  await commissionStatus.getByRole("button", { name: "Pay Now", exact: true }).click();
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/3\.\d{6} USDT/);
-  await commissionPaymentPanel.getByRole("button", { name: "Close commission payment" }).click();
-  await expect(commissionPaymentPanel).toHaveCount(0);
-
+  await seller.page.goto("/en/usdt-exchange#create-listing");
   const createListingSection = main.locator("#create-listing");
-  await createListingSection.getByRole("button", { name: "Pay Now", exact: true }).click();
-  await expect(commissionPaymentPanel).toBeVisible();
-  await commissionPaymentPanel.locator("summary").filter({ hasText: "Already sent a payment? Check previous payment instructions" }).click();
-  await expect(commissionPaymentPanel.getByRole("button", { name: "Close commission payment" })).toBeVisible({ timeout: 15_000 });
-  await expect(commissionPaymentPanel).toContainText(/3\.\d{6} USDT/);
+  await createListingSection.getByRole("button", { name: "Pay commission", exact: true }).click();
+  await expect(checkout).toBeVisible();
 
   await updateRuntimeDb(seller.page.request, (db) => {
     for (const record of db.commissionRecords) {
@@ -981,13 +981,13 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
     }
   });
   await seller.page.reload({ waitUntil: "domcontentloaded" });
-  await expect(main.locator("#workspace-summary").getByRole("button", { name: /Commission Due:/ })).toHaveCount(0);
+  await expect(summaryCommission).toHaveCount(0);
   await expect(main.locator("#commission-status")).toContainText("No commission due");
 
   await seller.context.close();
 });
 
-test("owner listing notification destination survives login, refresh, and history navigation", async ({ browser }) => {
+test("owner listing management destination survives login, refresh, and history navigation", async ({ browser }) => {
   test.setTimeout(240_000);
   const hasFixtures = await resetLifecycleFixtures();
   test.skip(!hasFixtures, "Set E2E owner/seller credentials and seed matching runtime accounts to run lifecycle tests.");
@@ -1072,7 +1072,7 @@ test("seller listing lifecycle is enforced end-to-end", async ({ browser }) => {
 
   const secondListingCreate = await submitListingFromSellerWorkspace(seller.page, { availableAmount: "500", price: "3.18" });
   expect(secondListingCreate.listing?.id).toBeTruthy();
-  await expect(seller.page.locator("#listing-publish-result")).toContainText("Listing submitted for review");
+  await expect(seller.page.locator("#listing-publish-result")).toContainText("Your listing is live in the marketplace.");
 
   await seller.page.reload();
   await expect(sellerMain.locator("#create-available")).toBeVisible({ timeout: 60_000 });
@@ -1081,25 +1081,19 @@ test("seller listing lifecycle is enforced end-to-end", async ({ browser }) => {
   await sellerMain.locator("#create-min-trade").fill("25");
   await sellerMain.locator("#create-max-trade").fill("250");
   await expect(seller.page.getByRole("button", { name: "Continue to payment" })).toBeDisabled();
-  await expect(seller.page.getByText("You already have 2 open listings, including listings awaiting review. Close one before creating another.").first()).toBeVisible({ timeout: 10_000 });
+  await expect(seller.page.getByText(/You already have 2 open listings.*Close one before creating another/).first()).toBeVisible({ timeout: 10_000 });
 
   const sellerListingsResponse = await seller.page.request.get("/api/alpha-exchange/my-listings");
   const sellerListingsPayload = (await sellerListingsResponse.json()) as {
     listings: Array<{ id: string; status: string; approvalStatus?: string; availableAmount: string }>;
   };
-  const [primaryListing] = sellerListingsPayload.listings;
-  expect(primaryListing).toMatchObject({ status: "draft", approvalStatus: "pending" });
-
-  const owner = await createSession(browser, OWNER_EMAIL, OWNER_PASSWORD);
-  const approvalResponse = await owner.page.request.patch(`/api/alpha-exchange/admin/listings/${primaryListing.id}`, {
-    data: { action: "approve" },
-  });
-  expect(approvalResponse.ok()).toBeTruthy();
-  expect(await approvalResponse.json()).toMatchObject({
-    listing: { id: primaryListing.id, status: "active", approvalStatus: "approved" },
-  });
+  const primaryListing = sellerListingsPayload.listings.find(listing => listing.id === firstListingCreate.listing.id);
+  if (!primaryListing) throw new Error("The seller workspace is missing the first published listing.");
+  expect(primaryListing).toMatchObject({ status: "active", approvalStatus: "approved" });
 
   const buyer = await createSession(browser, BUYER_EMAIL, BUYER_PASSWORD);
+  const publicCard = buyer.page.locator(`[id="listing-${primaryListing.id}"]`);
+  await expect(publicCard.getByRole("button", { name: /Buy USDT from/i })).toBeVisible();
   const firstRequest = await createRequest(buyer.page.request, primaryListing.id, "300");
 
   let response = await seller.page.request.patch(`/api/alpha-exchange/purchase-requests/${firstRequest.purchase.id}`, { data: { status: "accepted" } });
@@ -1125,6 +1119,7 @@ test("seller listing lifecycle is enforced end-to-end", async ({ browser }) => {
   });
 
   await uploadEvidence(buyer.page, firstRequest.purchase.id, "buyer");
+  const owner = await createSession(browser, OWNER_EMAIL, OWNER_PASSWORD);
   const refreshedTrade = await getAdminPrep(owner.page.request);
   const paymentSentTrade = refreshedTrade.purchaseRequests.find((request) => request.id === firstRequest.purchase.id);
   expect(paymentSentTrade?.status).toBe("payment_sent");
@@ -1234,15 +1229,7 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
   const buyer = await createSession(browser, BUYER_EMAIL, BUYER_PASSWORD);
 
   const created = await createListing(seller.page.request, { availableAmount: "901", price: "3.20", minimumTrade: "100", maximumTrade: "901" });
-  const owner = await createSession(browser, OWNER_EMAIL, OWNER_PASSWORD);
-  try {
-    const approval = await owner.page.request.patch(`/api/alpha-exchange/admin/listings/${created.listing.id}`, {
-      data: { action: "approve" },
-    });
-    await expectOkWithBody(approval, "Approve the live listing before testing expiration");
-  } finally {
-    await owner.context.close();
-  }
+  expect(created.listing.status).toBe("active");
   await updateRuntimeDb(seller.page.request, (db) => {
     const listings = toRecords(db.marketplaceListings);
     const listing = listings.find((item) => String(item.id) === created.listing.id);
@@ -1257,8 +1244,9 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
 
   await seller.page.goto("/en/usdt-exchange");
   await seller.page.reload();
-  await expect(seller.page.getByRole("button", { name: "Renew" }).first()).toBeVisible({ timeout: 10_000 });
-  await seller.page.getByRole("button", { name: "Renew" }).first().click();
+  const renew = seller.page.locator(`[id="seller-listing-${created.listing.id}"]`).getByRole("button", { name: "Renew", exact: true });
+  await expect(renew).toBeVisible({ timeout: 10_000 });
+  await renew.click();
   await expect(seller.page.locator("#listing-publish-result")).toContainText(/Listing renewed.*refreshed expiry/, { timeout: 10_000 });
   await expect(seller.page.locator("#listing-publish-result")).toBeVisible();
 
@@ -1425,10 +1413,7 @@ test("owner dashboard listing overrides update state, notifications, and audit h
   await expect(page.getByText("Listing closed by admin.")).toBeVisible({ timeout: 10_000 });
 
   const forceCloseCandidate = await createListing(seller.page.request, { availableAmount: "444", price: "3.14" });
-  const approvalResponse = await page.request.patch(`/api/alpha-exchange/admin/listings/${forceCloseCandidate.listing.id}`, {
-    data: { action: "approve" },
-  });
-  expect(approvalResponse.ok()).toBeTruthy();
+  expect(forceCloseCandidate.listing.status).toBe("active");
   const buyer = await createSession(browser, BUYER_EMAIL, BUYER_PASSWORD);
   const forceRequest = await createRequest(buyer.page.request, forceCloseCandidate.listing.id, "100");
   const response = await seller.page.request.patch(`/api/alpha-exchange/purchase-requests/${forceRequest.purchase.id}`, { data: { status: "accepted" } });

@@ -143,9 +143,19 @@ export async function POST(request: NextRequest) {
         decision,
         reason: reason || undefined,
       });
-      if (decision === "approve" || decision === "reject") {
-        const deliverEmails = await prepareListingReviewEmails({ decision, listing, reason: reason || undefined });
-        after(deliverEmails);
+      if ((decision === "approve" && listing.ownerReviewedAt) || decision === "reject") {
+        // The review is committed; notification preparation cannot undo it.
+        try {
+          const deliverEmails = await prepareListingReviewEmails({ decision, listing, reason: reason || undefined });
+          after(deliverEmails);
+        } catch (error) {
+          logEvent("error", {
+            event: "listing_review_email_schedule",
+            outcome: "failed",
+            reason: "post_commit_notification_preparation_failed",
+            metadata: { channel: "mobile", decision, errorType: error instanceof Error ? "Error" : "UnknownError" },
+          });
+        }
       }
     } else if (target === "seller_application" && (decision === "approve" || decision === "reject")) {
       if (reason.length < 3) return mobileError("INVALID_REQUEST", requestId, locale, 400);

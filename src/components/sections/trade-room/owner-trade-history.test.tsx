@@ -90,6 +90,7 @@ describe("owner trade history", () => {
     vi.stubGlobal("EventSource", stream);
     render(<TradeRoomPage locale="en" requestId="request-1" actor={{ id: "owner-1", role: "owner", fullName: "Owner" }} />);
     await screen.findByText("Owner trade management");
+    expect(screen.getByRole("button", { name: "Correct completed trade" })).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe("/api/alpha-exchange/trade-room/request-1?view=history");
     expect(stream).not.toHaveBeenCalled();

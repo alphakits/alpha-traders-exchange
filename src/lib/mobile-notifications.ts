@@ -6,7 +6,7 @@ import type {
 import { getSafeInternalNotificationDestination } from "@/lib/notification-action-destination";
 import { isNotificationActionRequired } from "@/lib/notification-action-required";
 import { localizeNotificationCopy } from "@/lib/notification-localization";
-import type { AlphaExchangeNotification, NotificationTradeSnapshot } from "@/types/alpha-exchange";
+import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
 
 const RESOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
@@ -67,23 +67,6 @@ function notificationDestination(notification: AlphaExchangeNotification): Mobil
   return null;
 }
 
-function currentTradeActionRequired(
-  snapshot: NotificationTradeSnapshot | undefined,
-  recipientUserId: string,
-) {
-  if (!snapshot) return false;
-  const isBuyer = snapshot.buyerId === recipientUserId;
-  const isSeller = snapshot.sellerId === recipientUserId;
-  if (snapshot.currentStage === "pending") return isSeller;
-  if (snapshot.currentStage === "accepted") return isBuyer;
-  if (snapshot.currentStage === "payment_sent") return isSeller;
-  if (snapshot.currentStage === "funds_received") return isSeller;
-  if (snapshot.currentStage === "usdt_release_pending") return isSeller;
-  if (snapshot.currentStage === "usdt_sent") return isSeller;
-  if (snapshot.currentStage === "review_open" || snapshot.currentStage === "completed") return isBuyer;
-  return false;
-}
-
 /**
  * Converts the richer web notification model into a strict native allowlist.
  * Internal user IDs, raw hrefs, counterpart IDs, bank data, and trade amounts
@@ -102,10 +85,7 @@ export function toMobileNotification(
     message: copy.message,
     isRead: notification.state ? notification.state !== "unread" : notification.isRead,
     priority: notification.priority ?? "normal",
-    actionRequired: Boolean(destination) && (
-      currentTradeActionRequired(notification.tradeSnapshot, notification.userId)
-      || isNotificationActionRequired(notification)
-    ),
+    actionRequired: Boolean(destination) && isNotificationActionRequired(notification),
     destination,
     relatedDisplayNumber: notification.relatedRequestDisplayNumber
       ?? notification.relatedTradeDisplayNumber

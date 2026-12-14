@@ -1,3 +1,5 @@
+import { getDeploymentEnvironment } from "@/lib/deployment-environment";
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { isCompactListingDevice } from "@/lib/compact-listing-device";
 import { ListingDesignPreview } from "@/components/sections/usdt-exchange/listing-design-preview";
 import { SellerWorkspaceDesignPreview } from "@/components/sections/usdt-exchange/seller-workspace-design-preview";
@@ -24,7 +26,7 @@ export const metadata = { title: "Welcome design preview", robots: { index: fals
 
 /** Non-production component review: no account access, permissions or live data. */
 export default async function WelcomePreview({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ view?: string; rank?: string }> }) {
-  if (process.env.VERCEL_ENV === "production") notFound();
+  if (getDeploymentEnvironment() === "production") notFound();
   const locale = (await params).locale === "ar" ? "ar" : "en";
   const isAr = locale === "ar";
   const view = (await searchParams).view;
@@ -115,7 +117,7 @@ export default async function WelcomePreview({ params, searchParams }: { params:
           <div className="mt-5 rounded-2xl border border-white/10 bg-black/25 p-4"><p className="text-xs text-[#9CA3AF]">{isAr ? "سوق اليوم" : "Today’s market"}</p><p className="mt-2 text-lg font-semibold">{currencyText("USDT / ILS ₪3.01")}</p></div>
         </AccountWelcome>
         <AccountWelcome role="approved_seller" locale={locale} name="Maya Chen" description={isAr ? "عروضك وصفقاتك وتنبيهاتك جاهزة." : "Your listings, trades, and alerts are ready."}>
-          <div className="account-welcome__actions"><Link href="/usdt-exchange#create-listing" className={buttonVariants()}>{isAr ? "إنشاء عرض" : "Create Listing"}</Link><Link href="/trades" className={buttonVariants({ variant: "secondary" })}>{isAr ? "الصفقات النشطة" : "Active Trades"}</Link></div>
+          <div className="account-welcome__actions"><Link href="/usdt-exchange#create-listing" className={`${buttonVariants({ variant: "exchange" })} seller-cta`}><CreateListingLabel>{isAr ? "إنشاء عرض" : "Create Listing"}</CreateListingLabel></Link><Link href="/trades" className={buttonVariants({ variant: "secondary" })}>{isAr ? "الصفقات النشطة" : "Active Trades"}</Link></div>
           <SellerRankCard locale={locale} summary={{ sellerLevel: "silver", nextLevel: "gold", lifetimeCompletedVolumeUsdt: 38_000, amountToNextLevelUsdt: 12_000, progressToNextLevelPercent: 65.71 }} />
         </AccountWelcome>
         <AccountWelcome role="buyer" locale={locale} name="Amir Hassan" description={isAr ? "مساحة عملك جاهزة. اكتشف فرصتك التالية في السوق." : "Your workspace is ready. Find your next trade."}>

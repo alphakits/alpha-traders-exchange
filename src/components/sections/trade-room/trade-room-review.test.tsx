@@ -5,6 +5,10 @@ vi.mock("next/image", () => ({ default: () => null }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => mocks.search }));
 vi.mock("@/i18n/navigation", () => ({ Link: () => null, useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/components/account/user-safety-actions", () => ({ UserSafetyActions: () => null }));
+vi.mock("@/lib/trade-room-analytics", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/trade-room-analytics")>(),
+  sendTradeRoomUxEvent: vi.fn(),
+}));
 import { TradeRoomPage } from "./trade-room-page";
 import { CanonicalSessionProvider, useCanonicalSession } from "@/components/auth/canonical-session-provider";
 import type { ClientSessionUser } from "@/lib/client-session-user";
@@ -138,6 +142,43 @@ describe.each(["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet i
     fireEvent.click(screen.getByRole("button", { name: "Submit Rating" }));
     await waitFor(() => expect((screen.getByRole("button", { name: "Submit Rating" }) as HTMLButtonElement).disabled).toBe(false));
     expect(comment.value).toBe("Done");
+    expect(mocks.push).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("review save receipt verification", () => {
+  it.each([
+    { side: "buyer", defect: "rating", change: { rating: 1 } },
+    { side: "buyer", defect: "comment", change: { comment: "An older review" } },
+    { side: "buyer", defect: "seller", change: { sellerId: "another-seller" } },
+    { side: "buyer", defect: "timestamp", change: { updatedAt: "invalid" } },
+    { side: "seller", defect: "rating", change: { rating: 1 } },
+    { side: "seller", defect: "comment", change: { comment: "An older review" } },
+    { side: "seller", defect: "timestamp", change: { createdAt: "invalid" } },
+  ])("retains the $side feedback for a mismatched $defect receipt", async ({ side, change }) => {
+    const isSeller = side === "seller";
+    const payload = isSeller
+      ? { sellerBuyerReview: { reviewerUserId: "seller-1", rating: 5, comment: "Written feedback", createdAt: saved.review.createdAt, ...change } }
+      : { review: { ...saved.review, comment: "Written feedback", ...change } };
+    vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(Response.json(url.endsWith("/review") ? payload : room))));
+    render(<TradeRoomPage locale="en" requestId="request-1" actor={isSeller
+      ? { id: "seller-1", role: "approved_seller", fullName: "Seller" }
+      : { id: "buyer-1", role: "buyer", fullName: "Buyer" }} />);
+    if (isSeller) {
+      await screen.findByRole("button", { name: "Return home" });
+      fireEvent.click(screen.getByText("Review buyer"));
+    }
+    const comment = (isSeller
+      ? screen.getByLabelText("Buyer feedback")
+      : await screen.findByPlaceholderText("Share your seller feedback...")) as HTMLTextAreaElement;
+    fireEvent.change(comment, { target: { value: "Written feedback" } });
+    const buttonName = isSeller ? "Submit buyer review" : "Submit Rating";
+    fireEvent.click(screen.getByRole("button", { name: buttonName }));
+    await screen.findAllByText(/Could not confirm your review was saved/);
+    expect(comment.value).toBe("Written feedback");
+    expect((screen.getByRole("button", { name: buttonName }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/Your buyer review is saved/)).toBeNull();
     expect(mocks.push).not.toHaveBeenCalled();
   });
 });

@@ -424,7 +424,7 @@ describe("AlphaExchangeRepository", () => {
         expect(queryText).toContain("where status in ('active', 'matched', 'in_trade')");
         expect(queryText).toContain("request.seller_id in (select seller_id from candidate_seller_ids)");
         expect(queryText).toContain("commission.seller_id in (select seller_id from candidate_seller_ids)");
-        expect(queryText).toContain("commission.payment_status <> 'paid'");
+        expect(queryText).toContain("commission.payment_status not in ('paid','waived')");
         expect(queryText).toContain("entry.target_user_id in (select seller_id from candidate_seller_ids)");
         expect(queryText).not.toContain("alpha_exchange.sessions");
         expect(queryText).not.toContain("alpha_exchange.notifications");
@@ -841,7 +841,7 @@ describe("AlphaExchangeRepository", () => {
       if (queryText.includes("to_regclass")) return Promise.resolve({ rows: [{ ready: true }] });
       if (queryText.includes("count(*)::text")) return Promise.resolve({ rows: [{ count: "1" }] });
       if (queryText.includes("from alpha_exchange.sessions where user_id = $1")) {
-        expect(values).toEqual(["buyer-1"]);
+        expect(values).toEqual(["buyer-1", ALPHA_EXCHANGE_OWNER_EMAIL]);
         return Promise.resolve({
           rows: [{
             version: "31",
@@ -1502,6 +1502,25 @@ describe("AlphaExchangeRepository", () => {
     const saved = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
     expect(saved.commissionRecords[0]).toMatchObject({ paymentStatus: "overdue", source: "admin_manual", issuedByUserId: "owner-1",
       issueOperationId: canonical.issueOperationId, issueRequestHash: canonical.issueRequestHash, issueReason: canonical.issueReason });
+  });
+
+
+  it.each(["omitted", "changed"] as const)("preserves the corrected owner exception and42-USDT amount against stale84 maintenance (%s proof)", async proofState => {
+    const repository = new AlphaExchangeRepository(null);
+    const baseline = await repository.loadSnapshot();
+    const exception = { version: 1, operationId: "owner-offline-fee-exception-v1", buyerId: "buyer-1", approvedByUserId: "owner-1" };
+    const canonical = { id: "corrected-manual-fee", sellerId: "seller-1", source: "admin_manual", issuedByUserId: "owner-1",
+      rate: 0, grossAmount: 0, commissionAmount: 42, paymentExpectedAmount: 42.000001, paymentExpectedAmountMode: "unique_v1",
+      paymentExpectedAmountAssignedAt: "2026-11-27T17:00:00.000Z", paymentStatus: "pending", ownerCommissionException: exception,
+      createdAt: "2026-11-27T16:00:00.000Z", updatedAt: "2026-11-27T17:00:00.000Z" };
+    globalThis.__alphaExchangeMemorySnapshot = { ...baseline, commissionRecords: [canonical], __runtimeVersion: 2 } as never;
+    const stale = { ...baseline, commissionRecords: [{ ...canonical, commissionAmount: 84, paymentExpectedAmount: 84.000001,
+      ownerCommissionException: proofState === "omitted" ? undefined : { ...exception, operationId: "stale-other-operation" },
+      paymentStatus: "overdue", updatedAt: "2026-11-27T18:00:00.000Z" }], __runtimeVersion: 1 } as unknown as AlphaExchangeDb;
+    await repository.saveSnapshot(stale, { selectedTables: ["commissions"] });
+    const saved = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
+    expect(saved.commissionRecords[0]).toMatchObject({ commissionAmount: 42, paymentExpectedAmount: 42.000001,
+      paymentStatus: "overdue", ownerCommissionException: exception });
   });
 
   it("never lets stale overdue maintenance roll a paid commission back", async () => {

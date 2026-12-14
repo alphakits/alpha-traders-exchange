@@ -52,7 +52,7 @@ describe("Ipregistry enforcement", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect((url as URL).origin).toBe("https://api.ipregistry.co");
     expect((url as URL).pathname).toBe(`/${ip}`);
-    expect((url as URL).searchParams.get("fields")).toBe("ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay");
+    expect((url as URL).searchParams.get("fields")).toBe("ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay,connection.type,security.is_cloud_provider,security.is_threat");
     expect((url as URL).searchParams.has("key")).toBe(false);
     expect(init).toMatchObject({ headers: { Authorization: `ApiKey ${process.env.IPREGISTRY_API_KEY}` }, cache: "no-store", redirect: "error" });
     expect(JSON.stringify(init)).not.toMatch(/private-session|private-user-token|synthetic-unused-provider/);
@@ -264,6 +264,62 @@ describe("VPN and Tor recovery policy", () => {
     vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "vpn-tor");
     fetchMock.mockResolvedValue(Response.json(payload({ is_vpn: false, is_tor: false }, "1.1.1.1")));
     expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  });
+});
+
+describe("Isolated VPN labels on subscriber networks", () => {
+  function isp(flags: Record<string, unknown> = {}, type: unknown = "isp", address = ip) {
+    return { ...payload({ is_vpn: true, is_cloud_provider: false, is_threat: false, ...flags }, address),
+      connection: { type } };
+  }
+  beforeEach(() => { vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "vpn-tor"); });
+
+  it("observes one ISP-only label across web and native requests while retaining strict mode", async () => {
+    fetchMock.mockResolvedValue(Response.json(isp()));
+    for (const path of ["/", "/en/usdt-exchange", "/ar/login", "/api/auth/register", "/api/mobile/v1/auth/login"]) {
+      expect(await enforceNetworkAccess(request(path))).toBeNull();
+    }
+    expect(console.warn).toHaveBeenCalledWith("[structured-log]", expect.objectContaining({
+      event: "network_provider_classification", outcome: "success", reason: "isp_vpn_only",
+    }));
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/8\.8\.8\.8|private-session|synthetic-ipregistry/);
+    vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "enforce");
+    expect((await enforceNetworkAccess(request()))?.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["is_tor", "is_proxy", "is_relay", "is_cloud_provider", "is_threat"])(
+    "requires a verified negative %s even with phone and ISP headers", async (flag) => {
+      for (const value of [true, undefined, null, "false", 0]) {
+        vi.stubEnv("IPREGISTRY_API_KEY", `synthetic-mixed-${++generation}`);
+        fetchMock.mockResolvedValue(Response.json(isp({ [flag]: value })));
+        const req = request("/api/mobile/v1/auth/login");
+        req.headers.set("x-platform", "ios");
+        req.headers.set("x-network-verified", "1");
+        expect((await enforceNetworkAccess(req))?.status).toBe(403);
+      }
+    },
+  );
+
+  it.each(["hosting", "business", "ISP", "unknown", null, false])("rejects a VPN with network type %s", async (type) => {
+    fetchMock.mockResolvedValue(Response.json(isp({}, type)));
+    const req = request("/ar/login");
+    req.headers.set("x-connection-type", "isp");
+    expect((await enforceNetworkAccess(req))?.status).toBe(403);
+  });
+
+  it("does not grant access using a clean ISP response for a different IP", async () => {
+    fetchMock.mockResolvedValue(Response.json(isp({}, "isp", "1.1.1.1")));
+    expect((await enforceNetworkAccess(request()))?.status).toBe(503);
+  });
+
+  it("rechecks a changed risk classification after cache expiry", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(Response.json(isp())).mockResolvedValueOnce(Response.json(isp({ is_threat: true })));
+    expect(await enforceNetworkAccess(request())).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect((await enforceNetworkAccess(request()))?.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -14,7 +14,7 @@ type Status = {
   userId?: string;
   preferences: { inApp: boolean; email: boolean; browserPush: boolean };
   emailVerified: boolean;
-  browserPush: { available: boolean; publicKey: string | null };
+  browserPush: { available: boolean; publicKey: string | null; previousPublicKey?: string };
 };
 
 export function BrowserPushPrompt({ locale }: { locale: AppLocale }) {
@@ -72,7 +72,7 @@ export function BrowserPushPrompt({ locale }: { locale: AppLocale }) {
         const native = Boolean(window.ReactNativeWebView);
         let push: DevicePushState = native ? nativeStatus.current : "unavailable";
         if (!native && value.browserPush.available) {
-          try { push = await checkBrowserPush(locale, value.preferences.browserPush, { signal: controller.signal, userId, publicKey: value.browserPush.publicKey ?? undefined }); }
+          try { push = await checkBrowserPush(locale, value.preferences.browserPush && value.preferences.inApp, { signal: controller.signal, userId, publicKey: value.browserPush.publicKey ?? undefined, previousPublicKey: value.browserPush.previousPublicKey }); }
           catch (error) {
             if (error instanceof BrowserPushSessionExpired) { showSessionExpired(controller, manual || queuedManual); return; }
             push = "off";
@@ -186,7 +186,7 @@ export function BrowserPushPrompt({ locale }: { locale: AppLocale }) {
     if (!status?.browserPush.publicKey) return;
     setBusy(true); setNotice(null);
     try {
-      const next = await enableBrowserPush(locale, status.browserPush.publicKey, { signal: scope.signal, userId });
+      const next = await enableBrowserPush(locale, status.browserPush.publicKey, { signal: scope.signal, userId, previousPublicKey: status.browserPush.previousPublicKey });
       if (scope.signal.aborted || currentUser.current !== userId) return;
       setDevice(next);
       if (next === "on") {

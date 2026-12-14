@@ -1,8 +1,10 @@
 import "server-only";
+import { refreshedScreeningReady, screenRefreshedNetwork } from "@/lib/refreshed-blocklists";
 import { NextRequest, NextResponse } from "next/server";
 import { isPublicClientIp, normalizeClientIp, resolveClientIp } from "@/lib/client-ip";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
 import { logEvent } from "@/lib/structured-logging";
+import { fallbackExpiry, screenTemporaryNetwork } from "@/lib/temporary-network-blocklists";
 
 type NetworkVerdict = "clear" | "restricted" | "unavailable";
 type NetworkProvider = "proxycheck" | "ipregistry";
@@ -13,6 +15,7 @@ type NetworkAssessment = {
   vpn: boolean | null;
   proxy: boolean | null;
   detectedTypes: NetworkRestriction[];
+  isolatedIspVpnFlag?: boolean;
   reference?: string;
 };
 type CachedVerdict = { assessment: NetworkAssessment; expiresAt: number };
@@ -118,8 +121,11 @@ function appliedNetworkVerdict(mode: string, assessment: NetworkAssessment): Net
   if (mode === "monitor") return "clear";
   if (mode === "tor-only") return assessment.tor === true ? "restricted"
     : assessment.tor === false ? "clear" : "unavailable";
-  if (mode === "vpn-tor") return assessment.tor === true || assessment.vpn === true ? "restricted"
-    : assessment.tor === false && assessment.vpn === false ? "clear" : "unavailable";
+  if (mode === "vpn-tor") {
+    if (assessment.tor === true) return "restricted";
+    if (assessment.vpn === true) return assessment.isolatedIspVpnFlag ? "clear" : "restricted";
+    return assessment.tor === false && assessment.vpn === false ? "clear" : "unavailable";
+  }
   if (mode === "enforce" && assessment.detectedTypes.includes("private_relay")) {
     // Ipregistry documents is_relay as Apple Private Relay, which normal
     // Safari can use. Admit it only after an IP-matched provider response
@@ -151,7 +157,14 @@ function observeNetworkClassification(payload: unknown, ip: string, provider: Ne
   const detectedTypes = Object.entries(fields)
     .filter(([, field]) => flags?.[field] === true)
     .map(([label]) => label as NetworkRestriction);
-  return { verdict, tor: typeof torFlag === "boolean" ? torFlag : null,
+  // An ISP egress address can be shared by unrelated subscribers. Treat a lone
+  // VPN label as inconclusive only on a validated, IP-matched ISP response.
+  // Never infer this from phone, browser, cookie or forwarding headers.
+  const isolatedIspVpnFlag = provider === "ipregistry" && vpnFlag === true
+    && record(response?.connection)?.type === "isp"
+    && torFlag === false && proxyFlag === false && flags?.is_relay === false
+    && flags.is_cloud_provider === false && flags.is_threat === false;
+  return { verdict, isolatedIspVpnFlag, tor: typeof torFlag === "boolean" ? torFlag : null,
     vpn: typeof vpnFlag === "boolean" ? vpnFlag : null,
     proxy: typeof proxyFlag === "boolean" ? proxyFlag : null, detectedTypes };
 }
@@ -162,7 +175,7 @@ async function lookupNetwork(ip: string, apiKey: string, provider: NetworkProvid
   try {
     if (provider === "ipregistry") {
       const url = new URL(`https://api.ipregistry.co/${encodeURIComponent(ip)}`);
-      url.searchParams.set("fields", "ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay");
+      url.searchParams.set("fields", "ip,security.is_vpn,security.is_proxy,security.is_tor,security.is_relay,connection.type,security.is_cloud_provider,security.is_threat");
       const response = await fetch(url, {
         headers: { Authorization: `ApiKey ${apiKey}`, Accept: "application/json" },
         signal: controller.signal,
@@ -226,7 +239,8 @@ async function cachedNetworkVerdict(ip: string, apiKey: string, provider: Networ
             event: "network_provider_classification",
             resourceId: assessment.reference,
             outcome: appliedVerdict === "restricted" ? "denied" : appliedVerdict === "unavailable" ? "failed" : "success",
-            reason: "restricted",
+            reason: assessment.isolatedIspVpnFlag && appliedVerdict === "clear" && process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() === "vpn-tor"
+              ? "isp_vpn_only" : "restricted",
             metadata: { provider, mode: process.env.ALPHA_NETWORK_ACCESS_MODE, detectedTypes: assessment.detectedTypes },
           });
         }
@@ -266,8 +280,8 @@ function networkRejection(request: NextRequest, verdict: Exclude<NetworkVerdict,
     ? (locale === "ar" ? "تم التعرف على اتصالك على أنه تابع لشبكة Tor. استخدم اتصالًا خارج شبكة Tor ثم حاول مجددًا."
       : "Your connection was identified as part of the Tor network. Use a connection outside Tor and try again.")
     : restriction === "vpn"
-    ? (locale === "ar" ? "تم تصنيف اتصالك على أنه VPN. قد يكون هذا التصنيف غير صحيح. أوقف VPN إذا كنت تستخدمه، أو تواصل مع الدعم وأرسل الرقم المرجعي أدناه."
-      : "Your connection was flagged as a VPN. This detection can be incorrect. Turn it off if you use one, or contact support with the reference below.")
+    ? (locale === "ar" ? "تم تصنيف اتصالك على أنه VPN. قد يكون هذا التصنيف غير صحيح على الشبكات المشتركة. إذا كان الـ VPN متوقفًا، بدّل بين الواي فاي وبيانات الهاتف وحاول مجددًا."
+      : "This network address was flagged as a VPN. This detection can be incorrect on shared networks. If your VPN is off, switch between Wi-Fi and mobile data and try again.")
     : restriction === "proxy"
     ? (locale === "ar" ? "تم تصنيف اتصالك على أنه بروكسي. قد يكون هذا التصنيف غير صحيح، ولا يعني أنك تستخدم تطبيق VPN. تواصل مع الدعم وأرسل الرقم المرجعي أدناه إذا كنت تستخدم اتصالًا عاديًا."
       : "Your connection was flagged as a proxy. This detection can be incorrect and does not mean you installed a VPN. If you use a normal connection, contact support with the reference below.")
@@ -312,14 +326,46 @@ function networkRejection(request: NextRequest, verdict: Exclude<NetworkVerdict,
   });
 }
 
-export async function enforceNetworkAccess(request: NextRequest): Promise<NextResponse | null> {
+export async function enforceNetworkAccess(request: NextRequest, event?: { waitUntil(task: Promise<void>): void }): Promise<NextResponse | null> {
   const mode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   if (mode === "off") return null;
+  // Only the production worker may reach this machine-only readiness handler.
+  // The handler authenticates the bearer and never dispatches any work.
+  if (request.method === "GET" && request.nextUrl.pathname === "/api/internal/scheduler-readiness"
+      && !request.nextUrl.search && request.headers.get("host") === "web.railway.internal:8080"
+      && process.env.RAILWAY_PROJECT_ID === "c3c9e98d-d371-40f8-91f0-63c9e7d0a262"
+      && process.env.RAILWAY_ENVIRONMENT_ID === "c8e5aa0e-4dc1-4149-9926-770e502c4f98"
+      && process.env.RAILWAY_SERVICE_ID === "e995e76b-b2fe-48ff-a7c8-a96b49cc6709") return null;
+
   const pathname = request.nextUrl.pathname.replace(/\/$/, "");
+  // Probe data readiness without sending the monitor's address to a provider.
+  // Never apply interactive screening to authenticated jobs or revocation.
+  if (pathname === "/api/health" && (request.method === "GET" || request.method === "HEAD")
+      && process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() === "refreshed-blocklists") {
+    if (mode !== "vpn-tor" || !(await refreshedScreeningReady(event))) {
+      return NextResponse.json({ status: "degraded", checks: { screening: "unavailable" } },
+        { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "10" } });
+    }
+    return null;
+  }
   if (Object.hasOwn(MACHINE_METHODS, pathname)
       && MACHINE_METHODS[pathname].includes(request.method.toUpperCase())) return null;
   if (mode !== "monitor" && mode !== "enforce" && mode !== "tor-only" && mode !== "vpn-tor") return networkRejection(request, "unavailable");
   const provider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
+  if (provider === "temporary-blocklists" || provider === "refreshed-blocklists") {
+    // The fallback implements exactly VPN/Tor screening, not any other mode.
+    if (mode !== "vpn-tor") return networkRejection(request, "unavailable");
+    const address = resolveClientIp(request.headers);
+    const flags = provider === "refreshed-blocklists"
+      ? await screenRefreshedNetwork(address, event)
+      : await screenTemporaryNetwork(address, fallbackExpiry(process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT));
+    if (!flags) return networkRejection(request, "unavailable");
+    if (!flags.tor && !flags.vpn) return null;
+    const assessment: NetworkAssessment = {
+      verdict: "restricted", ...flags, proxy: null, detectedTypes: flags.tor ? ["tor"] : ["vpn"],
+    };
+    return networkRejection(request, "restricted", { ...assessment, reference: crypto.randomUUID() });
+  }
   if (provider !== "proxycheck" && provider !== "ipregistry") return networkRejection(request, "unavailable");
   const apiKey = (provider === "ipregistry" ? process.env.IPREGISTRY_API_KEY : process.env.PROXYCHECK_API_KEY)?.trim();
   const ip = resolveClientIp(request.headers);

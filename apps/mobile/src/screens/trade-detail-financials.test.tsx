@@ -4,9 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MobileTradeDetail } from "@alpha-traders/contracts";
 
-const fixture = vi.hoisted(() => ({ locale: "en", trade: {} as MobileTradeDetail, submit: vi.fn(), alert: vi.fn() }));
+const fixture = vi.hoisted(() => ({ locale: "en", trade: {} as MobileTradeDetail, submit: vi.fn(), complete: vi.fn(), alert: vi.fn() }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   RefreshControl: () => null,
@@ -32,6 +33,7 @@ vi.mock("../components/gold-button", () => ({ GoldButton: ({ children, onPress, 
 vi.mock("../api/mobile-api", () => ({
   getMobileTrade: async () => ({ requestId: fixture.trade.id, trade: fixture.trade }),
   submitMobileCardlessCode: fixture.submit,
+  completeMobileTrade: fixture.complete,
   MobileApiError: class extends Error {},
 }));
 
@@ -98,6 +100,25 @@ it.each(["en", "ar"])("requires the buyer to type the exact replacement-code ILS
     withdrawalCode: "482913", verificationKind: "id_number", verificationValue: "123456789", ilsAmount: typedAmount,
   }, "00000000-0000-4000-8000-000000000001"));
   expect(fixture.alert.mock.calls[0]?.[1]).toContain("ILS 400.00");
+});
+
+it("completes the prefilled full seller delivery only after native confirmation", async () => {
+  fixture.trade = { ...fixture.trade, side: "seller", status: "funds_received", paymentMethod: "Face-to-Face (Meet in Person)",
+    termsProposal: undefined, usdtAmount: "5390", pricePerUsdt: "3.49", fiatAmount: "18999.21",
+    actions: { ...fixture.trade.actions, canMarkPaymentSent: false, canCompleteTrade: true } };
+  fixture.complete.mockReset().mockImplementation(async () => {
+    fixture.trade = { ...fixture.trade, status: "review_open", actions: { ...fixture.trade.actions, canCompleteTrade: false } };
+    return { requestId: fixture.trade.id, trade: fixture.trade, actions: fixture.trade.actions };
+  });
+  openTrade();
+  const amount = await screen.findByLabelText("How much USDT did you actually send?") as HTMLInputElement;
+  expect(amount.value.replaceAll(",", "")).toMatch(/^5390(?:\.00)?$/);
+  fireEvent.click(screen.getByRole("button", { name: /sentUsdtComplete/ }));
+  expect(fixture.complete).not.toHaveBeenCalled();
+  const buttons = fixture.alert.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+  await act(async () => { buttons.find(button => button.text === "confirm")?.onPress?.(); });
+  await waitFor(() => expect(fixture.complete).toHaveBeenCalledExactlyOnceWith({}, "en", "native-code", "5390"));
+  expect(screen.queryByRole("button", { name: /sentUsdtComplete/ })).toBeNull();
 });
 
 it("preserves legacy manual code submission without adding an amount silently", async () => {

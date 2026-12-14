@@ -15,6 +15,11 @@ describe("seller listing payout bank selection", () => {
       .toEqual(form);
   });
 
+  it("keeps the first two public bank names when Bank Transfer is deselected", () => {
+    const form = { paymentMethods: ["Cardless ATM Withdrawal"], bankAccountId: savedAccount.id, bankName: "Bank Leumi, Discount, Yahav" };
+    expect(syncListingBankSelection(form, [savedAccount])).toMatchObject({ bankAccountId: "", bankName: "Bank Leumi, Discount" });
+  });
+
   it("clears all bank fields when only Face to Face is selected", () => {
     expect(syncListingBankSelection({
       paymentMethods: ["Face-to-Face (Meet in Person)"], bankAccountId: savedAccount.id, bankName: savedAccount.bankName,
@@ -41,13 +46,13 @@ describe("seller listing payout bank selection", () => {
     ]);
   });
 
-  it("keeps the payout bank while enforcing the two-bank limit", () => {
+  it("keeps the payout bank while enforcing the three-bank transfer limit", () => {
     expect(
       ensurePayoutBankIsSupported(
-        ["Bank Hapoalim", "Mizrahi-Tefahot"],
+        ["Bank Hapoalim", "Mizrahi-Tefahot", "Discount"],
         "Bank Leumi",
       ),
-    ).toEqual(["Bank Leumi", "Bank Hapoalim"]);
+    ).toEqual(["Bank Leumi", "Bank Hapoalim", "Mizrahi-Tefahot"]);
   });
 
   it("deduplicates banks and detects a missing payout bank", () => {

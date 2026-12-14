@@ -11,6 +11,7 @@ export type TradeTermsPreview = {
 function financialRows(trade: MobileTradeDetail, terms: TradeTermsQuote, isAr: boolean) {
   const breakdown = calculateTradeFinancialBreakdown({
     ...terms,
+    completionReceipt: trade.completionReceipt,
     feePolicyVersion: trade.feePolicyVersion,
     commissionCalculationVersion: trade.commissionCalculationVersion,
   });
@@ -29,7 +30,7 @@ function financialRows(trade: MobileTradeDetail, terms: TradeTermsQuote, isAr: b
     ...(trade.side === "seller" ? [
       { id: "seller-fee", label: isAr ? "عمولتك كبائع" : "Your seller fee", value: usdt(breakdown?.sellerFeeUsdt) },
       { id: "buyer-usdt-fee", label: isAr ? "حصة المشتري المحصّلة للبائع" : "Buyer share collected by seller", value: usdt(breakdown?.buyerFeeUsdt) },
-      { id: "commission", label: isAr ? "الإجمالي المستحق لألفا بعد الإكمال" : "Total due to Alpha after completion", value: usdt(breakdown?.totalCommissionUsdt) },
+      { id: "commission", label: trade.completionReceipt ? (isAr ? "إجمالي عمولة الصفقة" : "Total trade commission") : (isAr ? "الإجمالي المستحق لألفا بعد الإكمال" : "Total due to Alpha after completion"), value: usdt(breakdown?.totalCommissionUsdt) },
     ] : []),
   ];
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calculateCardlessUsdtAmount } from "@alpha-traders/contracts";
 import { UsdtRequestsWorkspace } from "./usdt-requests-workspace";
@@ -111,7 +111,7 @@ describe("USDT request workspace", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(base)));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" />);
     fireEvent.click(await screen.findByRole("button", { name: "Create a request" }));
-    const selected = control === "select" ? screen.getByLabelText("Network") : screen.getByRole("button", { name: "5,000 USDT" });
+    const selected = control === "select" ? screen.getByLabelText("Network") : screen.getByRole("button", { name: "5,000.00 USDT" });
     await act(async () => { selected.focus(); });
     act(() => { frames.splice(0).forEach(callback => callback(0)); });
     expect(document.activeElement).toBe(selected);
@@ -346,7 +346,7 @@ describe("USDT request workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Edit request" }));
     latest = { ...latest, revision: 2, state: "cancelled", amount: "2000" };
     fireEvent.focus(window);
-    await screen.findByRole("heading", { name: /2,000 USDT/ });
+    await screen.findByRole("heading", { name: /2,000\.00 USDT/ });
     expect((screen.getByLabelText("Amount (USDT)") as HTMLInputElement).value).toBe("1,000");
     expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(screen.getByRole("form", { name: "Request details" }));
@@ -391,6 +391,25 @@ describe("USDT request workspace", () => {
     await screen.findByText("Your request is published again for 12 hours. One request slot was used.");
     expect(JSON.parse(String(fetcher.mock.calls.find(([, options]) => options?.method === "PATCH")![1]?.body))).toMatchObject({ action: "renew", revision: 1 });
   });
+  it("shows the published Wise USD quantity, unit price, and payment rail in the buyer's request card", async () => {
+    const row: DemandView = { ...demand(), amount: "1000", price: "1.00", paymentMethod: "Bank Transfer", currency: "USD", bankTransferProvider: "wise" };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, wiseDraftEnabled: true, requests: [row] })));
+    render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId={row.id} />);
+    const card = await screen.findByTestId("request-card");
+    expect(within(card).getByRole("heading", { level: 2, name: "1,000.00 USDT" })).toBeTruthy();
+    expect(card.textContent).toContain("USD 1.00");
+    expect(card.textContent).toMatch(/Bank Transfer.*Wise.*USD/);
+  });
+  it("shows a fulfilled trade's final quantity and total alongside its original request", async () => {
+    const row: DemandView = { ...demand(), amount: "10000", state: "fulfilled", purchaseRequestId: "trade-one",
+      settlement: { usdtAmount: "5390", pricePerUsdt: "3.49", fiatAmount: "18999.21", currency: "ILS" } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [row] })));
+    render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId="demand-one" />);
+    const card = await screen.findByTestId("request-card");
+    expect(card.textContent).toMatch(/Settled.*5,390/);
+    expect(card.textContent).toMatch(/Originally requested.*10,000/);
+    expect(card.textContent).toMatch(/Final trade total.*18,999.21/);
+  });
   it.each(["matched", "fulfilled"] as const)("locks %s requests and explains where to find the accepted terms", async state => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [{ ...demand(), state, purchaseRequestId: "trade-one" }] })));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId="demand-one" />);
@@ -434,7 +453,7 @@ describe("USDT request workspace", () => {
     fireEvent.change(listing, { target: { value: "listing-one" } });
     fireEvent.change(screen.getByLabelText("Your response price (ILS)"), { target: { value: "3.25" } });
     latest = { ...latest, revision: 2, amount: "2000" }; fireEvent.focus(window);
-    await screen.findByRole("heading", { name: /2,000 USDT/ });
+    await screen.findByRole("heading", { name: /2,000\.00 USDT/ });
     await waitFor(() => expect(listing.value).toBe(""));
     expect((screen.getByLabelText("Your response price (ILS)") as HTMLInputElement).value).toBe("");
     expect((screen.getByRole("button", { name: "Send response" }) as HTMLButtonElement).disabled).toBe(true);

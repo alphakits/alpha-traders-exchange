@@ -8,10 +8,13 @@ import {
 import type { AppLocale } from "@/i18n/routing";
 import { useCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { postToNativeApp } from "@/lib/native-app-bridge";
+import { installNativeNotificationBridge } from "@/lib/native-notification-bridge";
 
 export function NativeAppBridge({ locale }: { locale: AppLocale }) {
   const { user, isResolving } = useCanonicalSession();
+  const canonicalUserId = user?.id ?? null;
   const currentUserIdRef = useRef<string | null>(user?.id ?? null);
+  const stopNotificationBridgeRef = useRef<(() => void) | null>(null);
   const lastRegistrationRef = useRef<string | null>(null);
   const lastSuccessfulRegistrationRef = useRef<string | null>(null);
   const lastPushState = useRef<{ userId: string; state: "on" | "off" | "blocked" | "unavailable" } | null>(null);
@@ -100,7 +103,7 @@ export function NativeAppBridge({ locale }: { locale: AppLocale }) {
 
     const handleMessage = (event: MessageEvent) => {
       const message = parseNativeToWebBridgeMessage(event.data);
-      if (!message) return;
+      if (!message || message.type !== "alpha.native.push-registration") return;
       const userId = currentUserIdRef.current;
       if (!userId || (message.userId && message.userId !== userId)) return;
       if (message.status !== "registered") {
@@ -139,6 +142,7 @@ export function NativeAppBridge({ locale }: { locale: AppLocale }) {
       // Logout immediately navigates to the public homepage. Notify
       // the shell synchronously so it cannot retain the old session's Arabic.
       currentUserIdRef.current = null;
+      stopNotificationBridgeRef.current?.();
       lastRegistrationRef.current = null;
       lastSuccessfulRegistrationRef.current = null; lastPushState.current = null;
       epoch++; controller.abort(); controller = new AbortController();
@@ -171,9 +175,9 @@ export function NativeAppBridge({ locale }: { locale: AppLocale }) {
   }, []);
 
   useEffect(() => {
-    currentUserIdRef.current = isResolving ? null : user?.id ?? null;
+    currentUserIdRef.current = isResolving ? null : canonicalUserId;
     if (isResolving) return;
-    if (!user) {
+    if (!canonicalUserId) {
       lastRegistrationRef.current = null;
       lastSuccessfulRegistrationRef.current = null; lastPushState.current = null;
       postToNativeApp({
@@ -184,14 +188,26 @@ export function NativeAppBridge({ locale }: { locale: AppLocale }) {
       });
       return;
     }
+    const userId = canonicalUserId;
+    const bridgeSessionId = typeof crypto.randomUUID === "function" ? crypto.randomUUID()
+      : Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
+    const stop = installNativeNotificationBridge({
+      userId, bridgeSessionId, isCurrent: () => currentUserIdRef.current === userId,
+    }, postToNativeApp);
+    stopNotificationBridgeRef.current = stop;
     postToNativeApp({
       type: "alpha.web.session",
       version: NATIVE_WEB_BRIDGE_VERSION,
       authenticated: true,
-      userId: user.id,
+      userId,
+      bridgeSessionId,
       locale,
     });
-  }, [isResolving, locale, user]);
+    return () => {
+      stop();
+      if (stopNotificationBridgeRef.current === stop) stopNotificationBridgeRef.current = null;
+    };
+  }, [canonicalUserId, isResolving, locale]);
 
   return null;
 }

@@ -231,6 +231,30 @@ describe("mobile trades collection route", () => {
     expect(mocks.createPurchaseRequest).not.toHaveBeenCalled();
   });
 
+  it.each(["ar", "en"] as const)("sends the verification URL only to the account that needs it in %s", async locale => {
+    const makeRequest = () => {
+      const request = mobileRequest("POST", {
+        feePolicyVersion: "buyer_seller_1pct_v1", listingId: "listing-1", usdtAmount: "420",
+        receivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", paymentMethod: "Bank Transfer", priceMode: "listing_price",
+      });
+      request.headers.set("accept-language", locale);
+      return request;
+    };
+    for (const [code, status] of [["WHATSAPP_VERIFICATION_REQUIRED", 403], ["TRADE_PARTICIPANT_UNAVAILABLE", 409]] as const) {
+      mocks.createPurchaseRequest.mockRejectedValueOnce(Object.assign(new Error("private verification details"), { name: "TradeBlockedError", code }));
+      const response = await POST(makeRequest());
+      expect(response.status).toBe(status);
+      const { error } = await response.json();
+      expect(error.code).toBe(code);
+      expect(error.message).not.toContain("private verification details");
+      if (code === "WHATSAPP_VERIFICATION_REQUIRED") {
+        expect(error.message).toContain(`https://www.alphatraders.co.il/${locale}/verify-account`);
+      } else {
+        expect(error.message).not.toMatch(/https:|whatsapp|واتساب|تحقق/i);
+      }
+    }
+  });
+
   it.each(["en", "ar"])("rejects a code that does not cover the claimed USDT in %s", async (locale) => {
     const failure = Object.assign(new Error("ATM amount mismatch"), { name: "TradeBlockedError", code: "CARDLESS_PAYMENT_AMOUNT_MISMATCH", details: { requiredTotal: "1315.02", enteredAmount: "1300" } });
     mocks.createPurchaseRequest.mockRejectedValue(failure);

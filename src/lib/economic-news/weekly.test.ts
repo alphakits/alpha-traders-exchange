@@ -38,6 +38,13 @@ const scenario = weeklyCalendarSchema.parse({
 const scenarioChecked = Date.parse(scenario.resultsVerifiedAt!);
 
 describe("free weekly official calendar", () => {
+  it("retains bounded recovery history and upcoming weeks for at most 60 days", () => {
+    const start = Date.parse(scenario.coverageStart);
+    const end = (days: number) => new Date(start + days * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    expect(weeklyCalendarSchema.safeParse({ ...scenario, coverageEnd: end(49) }).success).toBe(true);
+    expect(weeklyCalendarSchema.safeParse({ ...scenario, coverageEnd: end(60) }).success).toBe(true);
+    expect(weeklyCalendarSchema.safeParse({ ...scenario, coverageEnd: end(61) }).success).toBe(false);
+  });
   it("requires sourced bilingual unavailability evidence and hides it before publication", () => {
     const resultUnavailable = { en: "The source could not publish this comparison.", ar: "لم يتمكن المصدر من نشر هذه المقارنة." };
     const event = { ...scenario.events[0], actual: null, resultUnavailable };

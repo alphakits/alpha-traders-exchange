@@ -7,6 +7,7 @@ import type { InterfaceSessionUser } from "@alpha-traders/contracts";
 const session = vi.hoisted(() => ({ user: null as InterfaceSessionUser | null }));
 vi.mock("@/components/auth/canonical-session-provider", () => ({ useOptionalCanonicalSession: () => session }));
 vi.mock("@/i18n/navigation", () => ({
+  usePathname: () => "/usdt-exchange",
   Link: ({ locale, href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { locale: string }) => (
     <a {...props} href={`/${locale}${href}`} data-client-navigation="true" />
   ),
@@ -34,6 +35,8 @@ describe("role-appropriate footer", () => {
       const container = document.createElement("div");
       container.innerHTML = renderToStaticMarkup(await SiteFooter({ locale }));
       const links = [...container.querySelectorAll("a")];
+      expect(links.some(link => link.pathname === `/${locale}/prop-firms`)).toBe(true);
+      expect(links.some(link => link.pathname === `/${locale}/prop-firm-offers`)).toBe(false);
       const protectedSections = links.filter(link => /^\/(en|ar)\/(academy|lessons|usdt-exchange)[?#]/.test(link.getAttribute("href") ?? "") && link.hash);
       expect(protectedSections).toHaveLength(role === "approved_seller" ? 18 : 16);
       for (const link of protectedSections) {
@@ -51,6 +54,11 @@ describe("role-appropriate footer", () => {
     it(`shows only public links and account entry for anonymous visitors in ${locale}`, async () => {
       const container = document.createElement("div");
       container.innerHTML = renderToStaticMarkup(await SiteFooter({ locale }));
+      const operatorName = container.querySelector("footer bdi[lang='he'][dir='rtl']");
+      expect(operatorName?.textContent).toBe("גוזין מארק");
+      expect(operatorName?.parentElement?.textContent).toBe(
+        `${locale === "ar" ? "المشغّل المسجّل" : "Registered business operator"} גוזין מארק`,
+      );
       expect(container.querySelectorAll(`a[href='/${locale}/login']`)).toHaveLength(2);
       expect(container.querySelectorAll(`a[href='/${locale}/register']`)).toHaveLength(2);
       expect(container.querySelectorAll("a[href*='/dashboard'],a[href*='/profile'],a[href*='/settings'],a[href*='/trade-room'],a[href*='/notifications']")).toHaveLength(0);

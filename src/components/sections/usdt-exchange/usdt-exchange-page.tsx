@@ -1,6 +1,11 @@
 "use client";
 
+import { buyerListingId, buyerSetupPath } from "@/lib/buyer-setup";
+import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
+
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
+import { dismissConfirmedBrowserNotifications } from "@/lib/browser-notification-dismissal";
 import { listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
 import { buildTradeRoomDestination } from "@/lib/trade-room-destination";
 import { useWiseAccounts } from "./wise-account-select";
@@ -18,7 +23,7 @@ import { getInterfaceAccess, marketplaceFeeTerms, sellerFeeResponsibilityNotice,
 import { calculateFiatAmount, calculateTradeBuyerFiatFee, calculateTradePaymentTotal } from "@alpha-traders/contracts";
 
 
-import { brandText, currencyText, moneyText } from "@/components/ui/currency-text";
+import { brandText, currencyText as sharedCurrencyText } from "@/components/ui/currency-text";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useActionDialog } from "@/components/ui/use-action-dialog";
 import { isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, calculateCardlessUsdtAmount, getPurchaseMinimumTrade, cardlessPaymentAmountNotice, type CardlessVerificationKind } from "@alpha-traders/contracts";
@@ -34,6 +39,7 @@ import { Input } from "@/components/ui/input";
 import { GroupedDecimalInput } from "@/components/ui/grouped-decimal-input";
 import { Textarea } from "@/components/ui/textarea";
 import { AccountWelcome } from "@/components/ui/account-welcome";
+import { ExchangeWelcomeSignature } from "@/components/ui/exchange-welcome-signature";
 import { ExchangeWorkspaceNavigation, type ExchangeWorkspaceAction } from "@/components/sections/usdt-exchange/exchange-workspace-navigation";
 import { requestPrimary, requestSecondary } from "@/components/sections/usdt-exchange/usdt-request-details";
 import { buyRequestsDestination } from "@/lib/usdt-demand-navigation";
@@ -59,18 +65,22 @@ import { useOptionalCanonicalSession } from "@/components/auth/canonical-session
 import { useAuthenticatedNotificationStream } from "@/components/notifications/use-authenticated-notification-stream";
 import type { ClientSessionUser } from "@/lib/client-session-user";
 import { parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { tradeRoomLocationDocument } from "@/lib/trade-location-policy";
 import { getDefaultListingPaymentMethods, isCardlessAtmPaymentMethod, isCashTradePaymentMethod, MAX_LISTING_PAYMENT_METHODS, normalizeMarketplacePaymentMethod, requiresIsraeliBankSelection, requiresSellerPayoutBankAccount, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
 import { CLIENT_COMMISSION_WALLETS, type CommissionNetworkId, type CommissionWalletConfiguration } from "@/lib/commission-config";
 import { appendLoginJourneyServerTimeline, appendLoginJourneyStep, finalizeLoginJourneyRedirectEnd, incrementLoginJourneyApiCall, isLoginJourneyTraceEnabled } from "@/lib/login-journey-trace";
 import { formatListingId, formatTradeId } from "@/lib/format-id";
 import { replaceExchangeEntityIdsWithHints } from "@/lib/alpha-exchange-display";
 import { prefetchTradeRoom } from "@/lib/trade-room-client";
-import { canBuyerCancelTrade, tradeActionConfirmationKey } from "@/lib/trade-room-actions";
+import { canBuyerCancelTrade, confirmsTradeRoomEvidence, tradeActionConfirmationKey, tradeRoomEvidenceId } from "@/lib/trade-room-actions";
+import { confirmsTradeRoomStatus } from "@/lib/smart-trade-guidance";
+import { confirmedWorkspaceBuyerReview, confirmedWorkspaceSellerResponse, confirmsWorkspaceBuyerReviewRead, confirmsWorkspaceSellerResponseRead, matchesWorkspaceTrade, runWorkspaceTradeMutation, workspaceRequestReceipt, type WorkspaceTradeMutationResult } from "@/lib/workspace-trade-mutation";
 import { getTradeRoomConversationDestination } from "@/lib/trade-room-notification-destination";
 import { commissionPaymentDestination, getCommissionPaymentNotificationDestination } from "@/lib/commission-payment-destination";
 import { groupOwnTrades } from "@/lib/trades-workspace";
 import { adminActiveTradesDestination } from "@/lib/action-destinations";
 import { runClientRequest } from "@/lib/client-request-deadline";
+import { confirmedListingPublication, confirmedSellerListing, sellerListingEditChanges, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
 import { getCommissionWorkspaceAction, sortDashboardActivityNewestFirst } from "@/lib/dashboard-workspace";
 import {
   getExplicitNonTradeRoomNotificationDestination,
@@ -99,6 +109,48 @@ import { canonicalizeTradeAmount, normalizeLocalizedDecimalInput, normalizeTrade
 import { ISRAEL_TIME_ZONE } from "@/lib/israel-calendar";
 import type { AlphaExchangeActivityLogEntry, AlphaExchangeNotification, AuditAction, ListingStatus, MarketplaceListing, NotificationCategory, PremiumSellerProfileData, PurchaseRequest, SellerApplication, SellerBadge, SellerLevel, SellerStatus, SupportedNetwork, TradeTimelineEntry } from "@/types/alpha-exchange";
 import type { SellerApplicationForm, SellerApplicationMethod } from "@/components/sections/usdt-exchange/seller-application-section";
+
+const currencyText = sharedCurrencyText;
+
+function WelcomeAccountIdentity({ displayId, isAr, isOwner = false }: { displayId: string; isAr: boolean; isOwner?: boolean }) {
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const copyLabel = isOwner
+    ? (isAr ? "نسخ الهوية العامة" : "Copy public identity")
+    : (isAr ? "نسخ معرّف AT" : "Copy AT ID");
+  const copiedLabel = isOwner
+    ? (isAr ? "تم نسخ الهوية العامة" : "Public identity copied")
+    : (isAr ? "تم نسخ معرّف AT" : "AT ID copied");
+  const copyError = isOwner
+    ? (isAr ? "تعذر النسخ. يمكنك تحديد هويتك العامة ونسخها." : "Could not copy. You can select and copy your public identity.")
+    : (isAr ? "تعذر النسخ. يمكنك تحديد معرّف AT ونسخه." : "Could not copy. You can select and copy your AT ID.");
+  return (
+    <div className="min-w-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Link href="/profile" className="min-w-0 text-sm font-medium text-[#B7C8DF] underline-offset-2 hover:underline"><bdi dir={isOwner ? "auto" : "ltr"}>{currencyText(displayId)}</bdi></Link>
+        <Button
+          type="button"
+          size="sm"
+          variant="exchange-secondary"
+          className="min-h-11 min-w-11 px-2"
+          aria-label={copyLabel}
+          onClick={async () => {
+            setCopyStatus(null);
+            try {
+              if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("clipboard-unavailable");
+              await navigator.clipboard.writeText(displayId);
+              setCopyStatus(copiedLabel);
+            } catch {
+              setCopyStatus(copyError);
+            }
+          }}
+        >
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+      <span role="status" aria-live="polite" className="block text-xs leading-relaxed text-[#B7C8DF]">{copyStatus}</span>
+    </div>
+  );
+}
 
 const PurchaseListingDialog = dynamic(
   () => import("@/components/sections/usdt-exchange/purchase-listing-dialog").then((module) => module.PurchaseListingDialog),
@@ -210,6 +262,8 @@ export type ListingCreateResult = {
 };
 
 export type SellerCommissionStatus = {
+  legacyPaymentInstructionsRetired?: boolean;
+  onchainCheckoutRequired?: boolean;
   status: "clear" | "pending" | "overdue";
   pendingCount: number;
   amountDue: number;
@@ -224,6 +278,7 @@ export type SellerCommissionStatus = {
   source?: string;
   issueReason?: string;
   payableRecords?: Array<{
+    onchainCheckoutRequired?: boolean;
     feePolicyVersion?: "buyer_seller_1pct_v1";
     sellerFeeAmount?: number;
     buyerFeeCollectedAmount?: number;
@@ -296,6 +351,8 @@ export function marketReferenceLabel(reference: string | null | undefined, sourc
 }
 
 export function localizedTimelineMessage(event: TradeTimelineEntry, isAr: boolean) {
+  const counteroffer = buyerCounterofferTimelineLabel(event, isAr ? "ar" : "en");
+  if (counteroffer) return counteroffer;
   if (!isAr) return event.message;
   if (containsArabicText(event.message)) return event.message;
   const offeredPrice = event.message.match(/₪(\d+(?:\.\d{1,2})?)/)?.[1];
@@ -313,6 +370,7 @@ export function localizedTimelineMessage(event: TradeTimelineEntry, isAr: boolea
     usdt_release_started: "بدأت مرحلة إرسال USDT.",
     usdt_sent: "أكد البائع إرسال USDT.",
     trade_completed: "اكتملت الصفقة بنجاح.",
+    completed_trade_corrected: "صحح مالك المنصة الصفقة المكتملة.",
     trade_timed_out: "انتهت مهلة الصفقة.",
     trade_locked: "تم قفل الصفقة للمراجعة.",
     review_unlocked: "أصبح تقييم الصفقة متاحاً.",
@@ -486,7 +544,7 @@ export function LocalizedEvidenceFileInput({
     <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
       <label
         htmlFor={id}
-        className="relative inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-medium text-white transition hover:border-[#C9A227]/45 hover:bg-[#C9A227]/10 focus-within:ring-2 focus-within:ring-[#C9A227]/40"
+        className="relative inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-medium text-white transition hover:border-[#A9D8F3]/45 hover:bg-[#A9D8F3]/10 focus-within:ring-2 focus-within:ring-[#A9D8F3]/40"
       >
         <input
           id={id}
@@ -722,11 +780,29 @@ export function localizeWalletValidationError(error: string | null, network: Sup
   return "تتطلب شبكة SOL عنوان Solana صالحاً بترميز base58.";
 }
 
+function isDiscordListingSharingStatus(value: unknown): value is DiscordListingSharingStatus {
+  if (!value || typeof value !== "object") return false;
+  const status = value as Partial<DiscordListingSharingStatus>;
+  return typeof status.available === "boolean" && typeof status.linked === "boolean"
+    && typeof status.serverTime === "string" && Number.isFinite(Date.parse(status.serverTime))
+    && Array.isArray(status.listings) && status.listings.every(item => item && typeof item.listingId === "string" && typeof item.state === "string");
+}
+
 export async function readApiErrorMessage(response: Response, fallback: string) {
   const fallbackText = fallback.trim();
-  const localizeCandidate = (value: string) => isListingCommissionRequiredMessage(value)
-    ? listingCommissionRequiredMessage(containsArabicText(fallbackText))
-    : containsArabicText(fallbackText) && !containsArabicText(value) ? fallbackText : value;
+  const localizeCandidate = (value: string) => {
+    if (isListingCommissionRequiredMessage(value)) return listingCommissionRequiredMessage(containsArabicText(fallbackText));
+    if (!containsArabicText(fallbackText) || containsArabicText(value)) return value;
+    if (value === "Your seller profile must be visible to publish a listing.") return "أظهر ملف البائع في السوق قبل نشر عرضك.";
+    if (value === "Turn off vacation mode before publishing a listing.") return "أوقف وضع الإجازة قبل نشر عرضك.";
+    if (value === "Choose a future expiry and a tradable amount for the selected payment method.") return "اختر وقت انتهاء مستقبليًا ومبلغًا صالحًا لطريقة الدفع المحددة.";
+    if (value === "This account is restricted.") return "هذا الحساب مقيّد.";
+    if (value === "Approved seller access is required.") return "يتطلب نشر العرض حساب بائع معتمدًا.";
+    if (value === "Expired listings must be renewed before they can go live again.") return "انتهت صلاحية العرض. اضغط تجديد لتحديث صلاحيته قبل عرضه للمشترين من جديد.";
+    if (value === "You already have 2 open listings, including listings awaiting review. Close one before creating another.") return "لديك بالفعل عرضان مفتوحان، بما في ذلك العروض بانتظار المراجعة. أغلق أحدهما قبل إنشاء عرض آخر أو استئنافه أو تجديده.";
+    if (/listing is locked by an active trade/i.test(value)) return "العرض مقفل بسبب صفقة نشطة. افتح غرفة التداول لإكمال الصفقة أولاً.";
+    return fallbackText;
+  };
   let rawBody = "";
   try {
     rawBody = (await response.text()).trim();
@@ -791,6 +867,16 @@ export function getTradeQueuePresentation(request: PurchaseRequest, perspective:
   }
   if (request.status === "completed" || request.status === "review_open") {
     return { section: "completed" as const, badge: isAr ? "مكتملة" : "COMPLETED", badgeTone: "border-emerald-400/40 bg-emerald-500/15 text-emerald-200", rank: 3 };
+  }
+
+  const proposalNeedsResponse = request.termsProposal?.status === "pending"
+    && (request.status === "pending" || request.status === "accepted")
+    && (request.termsProposal.kind !== "counter_offer" || (request.status === "pending" && request.priceMode === "buyer_offer"));
+  if (proposalNeedsResponse) {
+    if (perspective === "seller") {
+      return { section: "waiting" as const, badge: isAr ? "بانتظار رد المشتري" : "WAITING FOR BUYER", badgeTone: "border-[#6CAEFF]/40 bg-[#6CAEFF]/15 text-[#BFDBFE]", rank: 2 };
+    }
+    return { section: "action" as const, badge: isAr ? "راجع عرض البائع" : "REVIEW SELLER OFFER", badgeTone: "border-[#C9A227]/50 bg-[#C9A227]/15 text-[#FDE68A]", rank: 0 };
   }
 
   if (perspective === "seller") {
@@ -931,6 +1017,15 @@ export function listingStatusLabel(status: string | null | undefined, isAr = fal
   return isAr && !containsArabicText(value) ? "غير معروف" : value;
 }
 
+function listingPublicationMessage(listing: MarketplaceListing, isAr: boolean, copied = false) {
+  if (listing.status === "active" && listing.approvalStatus === "approved") {
+    if (copied) return isAr ? "📋 تم نشر نسخة العرض في السوق." : "📋 Your copied listing is live in the marketplace.";
+    return isAr ? "تم نشر عرضك في السوق." : "Your listing is live in the marketplace.";
+  }
+  const status = listingStatusLabel(listing.status, isAr);
+  return isAr ? `سبق نشر عرضك. حالته الحالية: ${status}.` : `Your listing was already published. Current status: ${status}.`;
+}
+
 export function listingChangeReasonLabel(reason: string, isAr = false) {
   if (!isAr) return reason;
   const labels: Record<string, string> = {
@@ -1012,10 +1107,10 @@ export function paymentMethodTradeInstruction(method: string, actor: "buyer" | "
   if (normalized === "Cardless ATM Withdrawal") {
     if (isAr) return actor === "seller"
       ? "السحب بلا بطاقة: أكّد فقط بعد سحب النقد فعليًا. ثم أكّد إرسال USDT وحدد الصفقة كمكتملة بزر منفصل. لا يلزم رفع صورة."
-      : "السحب بلا بطاقة: أرسل رمز السحب للبائع ثم أكّد ذلك من غرفة التداول. يؤكد البائع إرسال USDT ثم يُكمل الصفقة؛ لا يلزم منك تأكيد الاستلام أو رفع صورة.";
+      : "السحب بلا بطاقة: اتبع الخطوة الظاهرة في غرفة الصفقة. إذا وصلت بيانات السحب للبائع فلا تُرسل رمزًا آخر.";
     return actor === "seller"
       ? "Cardless ATM: confirm only after you collect the cash. Then confirm USDT sent and mark the trade completed with a separate button. No photo is required."
-      : "Cardless ATM: send the withdrawal code to the seller, then confirm it in the Trade Room. The seller confirms USDT sent and completes the trade; no buyer receipt confirmation or photo is required.";
+      : "Cardless ATM: follow the current step in the Trade Room. Once the seller has your withdrawal details, do not send another code.";
   }
   return isAr ? "اتبع الخط الزمني للصفقة وأكمل كل خطوة تحقق قبل المتابعة." : "Follow the trade timeline and complete each verification step before moving forward.";
 }
@@ -1067,6 +1162,9 @@ function ListingRatingStar({ reviewed }: { reviewed: boolean }) {
 }
 
 export const ListingCard = memo(function ListingCard({ listing, isAr, marketPricePerUsdt, desktopLayout = false, isOwnerListing, canViewPrivateIdentity = false, requiresBuyerSetup = false, isOwnListing, isBuying, onOpen, onManageListing }: ListingCardProps) {
+  // Listing card numbers retain their existing precision and whole-amount presentation.
+  const currencyText = (value: Parameters<typeof sharedCurrencyText>[0]) => sharedCurrencyText(value, { groupQuantities: true, preserveMoneyPrecision: true });
+  const moneyText = (value: string | number) => <span className="currency-money">{formatMoneyNumber(value)}</span>;
   const rating = sellerRatingDisplay(listing.sellerReputation, isAr);
   const score = sellerScoreDisplay(listing.sellerReputation, isAr);
   const hasBuyerReview = (listing.sellerReputation?.totalReviews ?? 0) > 0 && rating.value !== "—";
@@ -1143,12 +1241,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
   const sellerProfileLink = (
     <Link
       href={listing.sellerProfile?.username ? `/exchange/seller/${listing.sellerProfile.username}` : `/usdt-exchange?seller=${encodeURIComponent(listing.sellerId)}`}
-      className={cn(
-        "seller-marketplace-action seller-marketplace-action--profile focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] focus-visible:ring-offset-2 focus-visible:ring-offset-[#050505]",
-        isOwnerListing
-          ? "owner-cta-premium"
-          : `seller-rank-cta seller-rank-cta--${sellerRankKey}`,
-      )}
+      className="exchange-action-secondary seller-marketplace-action seller-marketplace-action--profile"
     >
       <span className="inline-flex items-center gap-2">
         <Users className="h-4 w-4" />
@@ -1160,6 +1253,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
   return (
     <Card
       id={`listing-${listing.id}`}
+      data-preserve-number-format
       className={cn(
         "group seller-listing-shell compact-listing border-white/10 bg-[#0B0B0B]/90 transition duration-300",
         desktopLayout ? "listing-card--desktop" : "listing-card--compact",
@@ -1335,13 +1429,8 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
           {requestBlockReason ? <p role="status" className="col-span-full rounded-xl border border-amber-500/30 p-3 text-sm text-amber-200">{requestBlockReason === "trade_limit" ? (isAr ? "البائع في 3 صفقات نشطة. انتظر انتهاء صفقة." : "Seller has 3 active trades. Wait for a trade to finish.") : (isAr ? "الرصيد محجوز للصفقات الحالية." : "Balance reserved for current trades.")}</p> : null}
           {desktopLayout && sellerProfileLink}
           {isOwnListing ? (
-            <Button
-              className={cn(
-                "seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold transition duration-300",
-                isOwnerListing
-                  ? "owner-cta-premium text-black"
-                  : `seller-rank-cta seller-rank-cta--${sellerRankKey} text-black`,
-              )}
+            <Button variant="exchange"
+              className="seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold"
               onClick={() => onManageListing(listing)}
               aria-label={isAr ? `إدارة العرض ${shortListingRef(listing)}` : `Manage listing ${shortListingRef(listing)}`}
             >
@@ -1352,14 +1441,9 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
               {desktopLayout && <ArrowRight className="h-4 w-4" />}
             </Button>
           ) : (
-            <Button
-              className={cn(
-                "seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold text-black transition duration-300",
-                isOwnerListing
-                  ? "owner-cta-premium"
-                  : `seller-rank-cta seller-rank-cta--${sellerRankKey}`,
-              )}
-              disabled={isBuying || Boolean(requestBlockReason)}
+            <Button variant="exchange"
+              className="seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold"
+              disabled={isBuying || (!requiresBuyerSetup && Boolean(requestBlockReason))}
               onClick={() => onOpen(listing, "listing_price")}
               aria-label={requiresBuyerSetup ? (isAr ? "إعداد حساب المشتري" : "Set Up Buyer Access") : isAr ? `شراء USDT من ${safeText(listing.sellerDisplayName, "البائع")}` : `Buy USDT from ${safeText(listing.sellerDisplayName, "seller")}`}
             >
@@ -1374,8 +1458,8 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
           {canOffer ? (
             <Button
               type="button"
-              variant="secondary"
-              className={cn("seller-marketplace-action seller-marketplace-action--offer w-full justify-between rounded-2xl border-[#C9A227]/45 bg-[#C9A227]/10 px-5 text-sm font-semibold text-[#F4D87A] transition duration-300 hover:border-[#F4D87A]/70 hover:bg-[#C9A227]/15", desktopLayout && "col-span-2")}
+              variant="exchange-secondary"
+              className={cn("seller-marketplace-action seller-marketplace-action--offer w-full justify-between rounded-2xl px-5 text-sm font-semibold", desktopLayout && "col-span-2")}
               disabled={isBuying || Boolean(requestBlockReason)}
               onClick={() => onOpen(listing, "buyer_offer")}
               aria-label={isAr ? `تقديم عرض سعر إلى ${safeText(listing.sellerDisplayName, "البائع")}` : `Make a price offer to ${safeText(listing.sellerDisplayName, "seller")}`}
@@ -1442,7 +1526,16 @@ export function UsdtExchangePage({
   // Read the same principal as the header in this render. Mirroring it through
   // an effect can briefly retain a previous account after sign-out.
   const sessionUser = canonicalSession ? canonicalSession.user : initialSessionUser ?? null;
-  const { confirmAction, actionDialog } = useActionDialog(isAr, `${sessionUser?.id ?? "signed-out"}:${canonicalSession?.isResolving ?? false}`);
+  const notificationActorKey = `${sessionUser?.id ?? "signed-out"}:${canonicalSession?.isResolving ?? false}`;
+  const notificationActorRef = useRef({ key: notificationActorKey, epoch: 0, mounted: true });
+  if (notificationActorRef.current.key !== notificationActorKey) {
+    notificationActorRef.current = { ...notificationActorRef.current, key: notificationActorKey, epoch: notificationActorRef.current.epoch + 1 };
+  }
+  useEffect(() => {
+    notificationActorRef.current.mounted = true;
+    return () => { notificationActorRef.current.mounted = false; notificationActorRef.current.epoch++; };
+  }, []);
+  const { confirmAction, actionDialog } = useActionDialog(isAr, `${sessionUser?.id ?? "signed-out"}:${canonicalSession?.isResolving ?? false}`, "exchange");
   const interfaceAccess = getInterfaceAccess(sessionUser);
   const buyRequestsHref = buyRequestsDestination(sessionUser, usdtRequestsEnabled);
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
@@ -1487,8 +1580,12 @@ export function UsdtExchangePage({
   const purchaseRequestsEpochRef = useRef(0);
   const activeTradeNavigationRef = useRef(false);
   const [myListings, setMyListings] = useState<MarketplaceListing[]>([]);
+  const listingActorKey = `${notificationActorKey}:${sessionUser?.sellerStatus ?? ""}:${sessionUser?.sellerApprovalVerified ?? false}:${sessionUser?.roles?.join(",") ?? sessionUser?.role ?? ""}`;
+  const listingActorRef = useRef({ key: listingActorKey, epoch: 0 });
+  if (listingActorRef.current.key !== listingActorKey) listingActorRef.current = { key: listingActorKey, epoch: listingActorRef.current.epoch + 1 };
   const [discordSharing, setDiscordSharing] = useState<DiscordListingSharingStatus | null>(null);
   const [discordShareActionKey, setDiscordShareActionKey] = useState<string | null>(null);
+  const discordShareControllerRef = useRef<AbortController | null>(null);
   const discordSharePollTimersRef = useRef<number[]>([]);
   const [statusMessage, setStatusMessage, statusMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [showVerificationCta, setShowVerificationCta] = useState(false);
@@ -1499,7 +1596,15 @@ export function UsdtExchangePage({
   const [listingActionKey, setListingActionKey] = useState<string | null>(null);
   const listingMutationInFlightRef = useRef(false);
   const sellerWorkspaceRevisionRef = useRef(0);
-  const listingCreateRequestInFlightRef = useRef(false);
+  const marketRevisionRef = useRef(0);
+  const listingPublishAttemptRef = useRef<{ signature: string; id: string } | null>(null);
+  const marketplaceChangedRef = useRef<(() => void) | null>(null);
+  const listingMutationControllerRef = useRef<AbortController | null>(null);
+  const listingMutationNeedsRefreshRef = useRef(false);
+  const [listingMutationNeedsRefresh, setListingMutationNeedsRefresh] = useState(false);
+  const listingReloadInFlightRef = useRef(false);
+  const [isReloadingListings, setIsReloadingListings] = useState(false);
+  const sellerWorkspaceReadsRef = useRef(new Set<AbortController>());
   const [listingCreateResult, setListingCreateResult] = useState<ListingCreateResult | null>(null);
   const [listingEditForm, setListingEditForm] = useState<ListingEditForm>({
     availableAmount: "",
@@ -1515,12 +1620,7 @@ export function UsdtExchangePage({
     changeReason: "",
     changeExplanation: "",
   });
-  const [listingEditOriginal, setListingEditOriginal] = useState<{
-    availableAmount: string;
-    price: string;
-    minimumTrade: string;
-    maximumTrade: string;
-  } | null>(null);
+  const [listingEditOriginal, setListingEditOriginal] = useState<ListingEditForm | null>(null);
   const [removalListing, setRemovalListing] = useState<MarketplaceListing | null>(null);
   const [removalReason, setRemovalReason] = useState("");
   const [removalError, setRemovalError, removalErrorFeedbackKey] = useActionFeedbackState<string | null>(null);
@@ -1544,6 +1644,7 @@ export function UsdtExchangePage({
   const [qaCommissionModeEnabled, setQaCommissionModeEnabled] = useState(false);
   const [qaCommissionResetEnabled, setQaCommissionResetEnabled] = useState(false);
   const [commissionPayOpen, setCommissionPayOpen] = useState(false);
+  const [commissionCheckoutOpen, setCommissionCheckoutOpen] = useState(false);
   const openCommissionIdRef = useRef<string | null>(null);
   useEffect(() => {
     openCommissionIdRef.current = commissionPayOpen ? sellerCommissionStatus?.commissionId ?? null : null;
@@ -1569,7 +1670,7 @@ export function UsdtExchangePage({
   const commissionPayableAmountDue = sellerCommissionStatus?.payableAmountDue
     ?? (sellerCommissionStatus?.pendingCount === 1 ? sellerCommissionStatus.amountDue : 0);
   const [requestActionKey, setRequestActionKey] = useState<string | null>(null);
-  const requestActionInFlightRef = useRef<string | null>(null);
+  const workspaceTradeMutationRef = useRef<{ key: string; actorId: string; controller: AbortController } | null>(null);
   const qaCommissionResetAttemptedRef = useRef(false);
   const [listingCreateForm, setListingCreateForm] = useState<ListingCreateForm>({
     availableAmount: "",
@@ -1731,6 +1832,22 @@ export function UsdtExchangePage({
   const [sellerEvidenceFiles, setSellerEvidenceFiles] = useState<Record<string, File | null>>({});
   const [sellerSafetyAcknowledgements, setSellerSafetyAcknowledgements] = useState<Record<string, boolean>>({});
   const [evidenceUploading, setEvidenceUploading] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setEvidenceUploading({});
+    setRequestActionKey(null);
+    return () => {
+      workspaceTradeMutationRef.current?.controller.abort();
+      workspaceTradeMutationRef.current = null;
+    };
+  }, [listingActorKey]);
+  useEffect(() => {
+    // Files and drafts belong to one account, including when a workspace stays
+    // mounted while the canonical session switches users.
+    setBuyerEvidenceFiles({});
+    setSellerEvidenceFiles({});
+    setTradeReviewDrafts({});
+    setSellerResponseDrafts({});
+  }, [sessionUser?.id]);
   const [notifications, setNotifications] = useState<AlphaExchangeNotification[]>([]);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState<number | null>(null);
   const [activityHistory, setActivityHistory] = useState<AlphaExchangeActivityLogEntry[]>([]);
@@ -1850,13 +1967,45 @@ export function UsdtExchangePage({
     };
   }, [sessionUser?.id]);
 
-  const refreshMyPurchaseRequests = useCallback((): Promise<PurchaseRequest[] | null> => {
+  useEffect(() => {
+    const reads = sellerWorkspaceReadsRef.current;
+    sellerWorkspaceRevisionRef.current += 1;
+    setMyListings([]);
+    setDiscordSharing(null);
+    setDiscordShareActionKey(null);
+    for (const timer of discordSharePollTimersRef.current) window.clearTimeout(timer);
+    discordSharePollTimersRef.current = [];
+    setSellerWorkspaceSummary(null);
+    setSellerCommissionStatus(null);
+    setSellerApplication(null);
+    setEditingListingId(null);
+    setListingEditOriginal(null);
+    setRemovalListing(null);
+    setListingActionKey(null);
+    setListingCreateResult(null);
+    setSellerWorkspaceMessage(null);
+    setListingMutationNeedsRefresh(false);
+    setIsReloadingListings(false);
+    listingMutationNeedsRefreshRef.current = false;
+    listingMutationInFlightRef.current = false;
+    listingReloadInFlightRef.current = false;
+    return () => {
+      listingMutationControllerRef.current?.abort();
+      listingMutationControllerRef.current = null;
+      discordShareControllerRef.current?.abort();
+      discordShareControllerRef.current = null;
+      for (const controller of reads) controller.abort();
+      reads.clear();
+    };
+  }, [listingActorKey, setSellerWorkspaceMessage]);
+
+  const refreshMyPurchaseRequests = useCallback((options?: { force?: boolean }): Promise<PurchaseRequest[] | null> => {
     const userId = sessionUser?.id;
     if (!userId) return Promise.resolve(null);
     // Focus, polling, notifications and a button click share the same read.
     // They must not queue duplicate queries or overwrite newer account data.
     const current = purchaseRequestsReadRef.current;
-    if (current?.userId === userId) return current.promise;
+    if (current?.userId === userId && !options?.force) return current.promise;
     current?.controller.abort();
     const controller = new AbortController();
     const pending = { userId, controller, promise: Promise.resolve(null) as Promise<PurchaseRequest[] | null> };
@@ -1890,21 +2039,41 @@ export function UsdtExchangePage({
     return pending.promise;
   }, [desktopWorkspaceNavigation, isAr, sessionUser?.id, tracedReadFetch]);
 
-  const refreshSellerWorkspace = useCallback(async (options?: { commissionId?: string }) => {
+  const refreshDiscordSharingStatus = useCallback(async () => {
+    const actor = listingActorRef.current;
+    const controller = new AbortController();
+    sellerWorkspaceReadsRef.current.add(controller);
+    try {
+      const sharing = await runClientRequest(controller, 15_000, async signal => {
+        const response = await tracedReadFetch("Discord sharing status refresh", "/api/alpha-exchange/discord-sharing", { cache: "no-store", signal });
+        if (!response.ok) return null;
+        const payload: unknown = await response.json();
+        return isDiscordListingSharingStatus(payload) ? payload : null;
+      });
+      if (sharing && actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch && notificationActorRef.current.mounted) setDiscordSharing(sharing);
+    } catch {
+      // Optional sharing must not hide listing controls or reject background polls.
+    } finally { sellerWorkspaceReadsRef.current.delete(controller); }
+  }, [tracedReadFetch]);
+
+  const refreshSellerWorkspace = useCallback(async (options?: { commissionId?: string; suppressCommissionSettlementMessage?: boolean; recoverListingMutation?: boolean }) => {
     const revisionAtStart = sellerWorkspaceRevisionRef.current;
+    const actor = listingActorRef.current;
+    const userId = sessionUser?.id;
+    if (!userId) return null;
+    const isCurrent = () => actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch && notificationActorRef.current.mounted;
+    const controller = new AbortController();
+    sellerWorkspaceReadsRef.current.add(controller);
+    void refreshMyPurchaseRequests();
+    void refreshDiscordSharingStatus();
     try {
       const commissionQuery = options?.commissionId?.trim()
         ? `?commissionId=${encodeURIComponent(options.commissionId.trim())}`
         : "";
-      const [, myListingsRes, discordSharingRes] = await Promise.all([
-        refreshMyPurchaseRequests(),
-        tracedReadFetch("Workspace data loading: my listings", `/api/alpha-exchange/my-listings${commissionQuery}`, { cache: "no-store" }),
-        tracedReadFetch("Workspace data loading: Discord sharing", "/api/alpha-exchange/discord-sharing", { cache: "no-store" }),
-      ]);
-      let refreshedCommissionStatus: SellerCommissionStatus | null = null;
-      let sellerWorkspaceLoadFailed = false;
-      if (myListingsRes.ok) {
-        const myListingsJson = (await myListingsRes.json()) as {
+      const result = await runClientRequest(controller, 15_000, async signal => {
+        const response = await tracedReadFetch("Workspace data loading: my listings", `/api/alpha-exchange/my-listings${commissionQuery}`, { cache: "no-store", signal });
+        if (!response.ok) return { payload: null, error: await readApiErrorMessage(response, safeErrorMessage("workspace", isAr)) };
+        const payload = await response.json() as {
           listings: MarketplaceListing[];
           summary?: {
             activeListingLimit: number;
@@ -1923,18 +2092,38 @@ export function UsdtExchangePage({
           qaCommissionModeEnabled?: boolean;
           qaCommissionResetEnabled?: boolean;
         };
+        if (!Array.isArray(payload.listings)) throw new Error("Invalid seller listings response");
+        payload.listings = payload.listings.filter(listing => listing?.status !== "closed" && listing?.status !== "cancelled");
+        if (payload.listings.some(listing => !confirmedSellerListing(listing, { sellerId: userId }))) throw new Error("Invalid seller listings response");
+        return { payload, error: null };
+      });
+      if (!isCurrent()) return null;
+      if (!result.payload) {
+        setWorkspaceError(result.error);
+        return null;
+      }
+      const myListingsJson = result.payload;
+      let refreshedCommissionStatus: SellerCommissionStatus | null = null;
+      {
         // A read started before a successful mutation cannot restore old data.
-        if (revisionAtStart === sellerWorkspaceRevisionRef.current) {
-          setMyListings((myListingsJson.listings ?? []).filter((listing) => listing.status !== "closed" && listing.status !== "cancelled"));
+        if (revisionAtStart !== sellerWorkspaceRevisionRef.current || listingMutationInFlightRef.current) return null;
+        setMyListings(myListingsJson.listings.filter((listing) => listing.status !== "closed" && listing.status !== "cancelled"));
+        if (options?.recoverListingMutation) {
+          listingMutationNeedsRefreshRef.current = false;
+          setListingMutationNeedsRefresh(false);
+          setEditingListingId(null);
+          setListingEditOriginal(null);
+          setRemovalListing(null);
+          setSellerWorkspaceMessage(isAr ? "أُعيد تحميل العروض المحفوظة. راجع التفاصيل الحالية قبل اتخاذ إجراء آخر." : "Saved listings reloaded. Review the current details before taking another action.");
         }
         setSellerWorkspaceSummary(myListingsJson.summary ?? null);
         let incomingCommissionStatus = myListingsJson.commissionStatus ?? null;
         const openCommissionId = openCommissionIdRef.current;
         if (incomingCommissionStatus && openCommissionId && Array.isArray(incomingCommissionStatus.payableRecords)
           && !incomingCommissionStatus.payableRecords.some((record) => record.commissionId === openCommissionId)) {
-          // Every refresh path (poll, focus, notification or manual action) must
-          // retire a settled payment panel before showing another record. A
-          // no-TxID deposit can settle without ever entering pending_verification.
+          // Retire the legacy selected record while automatic checkout stays
+          // mounted independently to show its verified receipt. Never retarget
+          // a submitted legacy TxID at the next outstanding record.
           openCommissionIdRef.current = null;
           setCommissionPayOpen(false);
           setCommissionPayMessage(null);
@@ -1954,9 +2143,11 @@ export function UsdtExchangePage({
             relatedTradeDisplayNumber: nextRecord?.relatedTradeDisplayNumber,
             selectionError: undefined,
           };
-          setSellerWorkspaceMessage(incomingCommissionStatus.pendingCount
-            ? (isAr ? "تم تحديث حالة الدفع. اختر العمولة التالية المستحقة عندما تكون مستعدًا." : "Payment status updated. Select the next outstanding commission when you are ready.")
-            : (isAr ? "تم التحقق من الدفع وتسوية جميع العمولات المستحقة." : "Payment verified. All commission dues are settled."));
+          if (!options?.suppressCommissionSettlementMessage) {
+            setSellerWorkspaceMessage(incomingCommissionStatus.pendingCount
+              ? (isAr ? "تم تحديث حالة الدفع. اختر العمولة التالية المستحقة عندما تكون مستعدًا." : "Payment status updated. Select the next outstanding commission when you are ready.")
+              : (isAr ? "تم التحقق من الدفع وتسوية جميع العمولات المستحقة." : "Payment verified. All commission dues are settled."));
+          }
         }
         setSellerCommissionStatus((current) => {
           const incoming = incomingCommissionStatus;
@@ -1980,29 +2171,28 @@ export function UsdtExchangePage({
         setCommissionWalletConfiguration(myListingsJson.commissionWalletConfiguration ?? null);
         setQaCommissionModeEnabled(Boolean(myListingsJson.qaCommissionModeEnabled));
         setQaCommissionResetEnabled(Boolean(myListingsJson.qaCommissionResetEnabled));
-      } else {
-        sellerWorkspaceLoadFailed = true;
-        setWorkspaceError(await readApiErrorMessage(myListingsRes, safeErrorMessage("workspace", isAr)));
       }
-      if (discordSharingRes.ok) {
-        setDiscordSharing(await discordSharingRes.json() as DiscordListingSharingStatus);
-      } else {
-        setDiscordSharing({
-          serverTime: new Date().toISOString(),
-          nextEligibleAt: null,
-          cooldownSecondsRemaining: 0,
-          linked: false,
-          available: false,
-          listings: [],
-        });
-      }
-      if (!sellerWorkspaceLoadFailed) setWorkspaceError(null);
+      setWorkspaceError(null);
       return refreshedCommissionStatus;
     } catch {
-      setWorkspaceError(safeErrorMessage("workspace", isAr));
+      if (isCurrent()) setWorkspaceError(safeErrorMessage("workspace", isAr));
       return null;
+    } finally { sellerWorkspaceReadsRef.current.delete(controller); }
+  }, [isAr, refreshDiscordSharingStatus, refreshMyPurchaseRequests, sessionUser?.id, setCommissionPayMessage, setSellerWorkspaceMessage, tracedReadFetch]);
+
+  const reloadSellerListings = useCallback(async () => {
+    if (listingReloadInFlightRef.current || listingMutationInFlightRef.current) return;
+    listingReloadInFlightRef.current = true;
+    setIsReloadingListings(true);
+    const actor = listingActorRef.current;
+    try { await refreshSellerWorkspace({ recoverListingMutation: true }); }
+    finally {
+      if (actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch) {
+        listingReloadInFlightRef.current = false;
+        setIsReloadingListings(false);
+      }
     }
-  }, [isAr, refreshMyPurchaseRequests, setCommissionPayMessage, setSellerWorkspaceMessage, tracedReadFetch]);
+  }, [refreshSellerWorkspace]);
 
   // Purchase requests are financial state, so the workspace must converge even
   // when a user disabled in-app notifications or an SSE connection was lost.
@@ -2034,8 +2224,9 @@ export function UsdtExchangePage({
   const syncListingState = useCallback((listing: MarketplaceListing | null, options?: { remove?: boolean }) => {
     if (!listing) return;
     sellerWorkspaceRevisionRef.current += 1;
+    marketRevisionRef.current += 1;
     const shouldRemove = options?.remove === true || listing.status === "closed" || listing.status === "cancelled";
-    const isPubliclyVisible = ["active", "matched", "in_trade"].includes(listing.status) && listing.approvalStatus !== "pending" && listing.approvalStatus !== "rejected";
+    const isPubliclyVisible = ["active", "matched", "in_trade"].includes(listing.status) && (listing.approvalStatus === undefined || listing.approvalStatus === "approved");
     setMyListings((prev) => {
       const next = shouldRemove ? prev.filter((item) => item.id !== listing.id) : [listing, ...prev.filter((item) => item.id !== listing.id)];
       return next.filter((item) => item.status !== "closed" && item.status !== "cancelled");
@@ -2113,15 +2304,7 @@ export function UsdtExchangePage({
     };
   }, [hasUnpaidCommissions, hasSellerWorkspaceAccess, isSessionResolving, refreshSellerWorkspace]);
 
-  const refreshDiscordSharingStatus = useCallback(async () => {
-    const response = await tracedReadFetch(
-      "Discord sharing status refresh",
-      "/api/alpha-exchange/discord-sharing",
-      { cache: "no-store" },
-    );
-    if (!response.ok) return;
-    setDiscordSharing(await response.json() as DiscordListingSharingStatus);
-  }, [tracedReadFetch]);
+
 
   const scheduleDiscordSharingRefreshes = useCallback(() => {
     for (const timer of discordSharePollTimersRef.current) window.clearTimeout(timer);
@@ -2132,6 +2315,7 @@ export function UsdtExchangePage({
   }, [refreshDiscordSharingStatus]);
 
   const openCommissionPaymentPanel = useCallback(() => {
+    setCommissionCheckoutOpen(true);
     setCommissionPayOpen(true);
     setCommissionPayMessage(null);
     setCommissionTxSignature("");
@@ -2139,21 +2323,41 @@ export function UsdtExchangePage({
     setCommissionAdvancedOpen(false);
   }, [setCommissionPayMessage]);
 
+  const commissionNavigationCleanupRef = useRef<(() => void) | null>(null);
+  const commissionAnchorHandledRef = useRef<string | null>(null);
+  useEffect(() => () => commissionNavigationCleanupRef.current?.(), []);
   const revealCommissionPaymentPanel = useCallback(() => {
     if (typeof window === "undefined") return;
+    commissionNavigationCleanupRef.current?.();
+    const route = window.location.pathname + window.location.search;
     let attempts = 0;
+    let frame = 0;
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      window.cancelAnimationFrame(frame);
+      for (const event of ["pointerdown", "keydown", "wheel", "touchmove"] as const) document.removeEventListener(event, stop, true);
+      if (commissionNavigationCleanupRef.current === stop) commissionNavigationCleanupRef.current = null;
+    };
+    commissionNavigationCleanupRef.current = stop;
     const reveal = () => {
-      const target = document.getElementById("commission-payment");
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (stopped || route !== window.location.pathname + window.location.search) { stop(); return; }
+      const target = document.getElementById("commission-checkout") ?? document.getElementById("commission-payment");
+      if (target && !target.closest("[hidden], [inert]")) {
+        const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
         target.focus({ preventScroll: true });
+        stop();
         return;
       }
       attempts += 1;
-      if (attempts < 24) window.requestAnimationFrame(reveal);
+      if (attempts < 60) frame = window.requestAnimationFrame(reveal);
+      else { stop(); router.push("/seller/commission-checkout"); }
     };
-    window.requestAnimationFrame(reveal);
-  }, []);
+    for (const event of ["pointerdown", "keydown", "wheel", "touchmove"] as const) document.addEventListener(event, stop, { capture: true, passive: true });
+    frame = window.requestAnimationFrame(reveal);
+  }, [router]);
 
   const openCommissionPayment = useCallback((commissionId: string) => {
     const normalizedCommissionId = commissionId.trim();
@@ -2200,16 +2404,34 @@ export function UsdtExchangePage({
   }, [isAr, openCommissionPaymentPanel, revealCommissionPaymentPanel, router, sellerCommissionStatus?.commissionId, sellerCommissionStatus?.payableAmountDue, sellerCommissionStatus?.payableRecords, setSellerWorkspaceMessage]);
 
   const reviewPayableCommissions = useCallback(() => {
-    if (typeof document !== "undefined") {
-      const target = document.getElementById("commission-status");
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
-        window.requestAnimationFrame(() => target.focus({ preventScroll: true }));
-        return;
-      }
-    }
-    navigateToPageSection(router, "/usdt-exchange?commission=review#commission-status");
-  }, [router]);
+    // Checkout resolves the authenticated seller's combined commissions and
+    // carried balance. Multiple records must still lead directly to payment.
+    if (!commissionPayOpen) openCommissionPaymentPanel();
+    revealCommissionPaymentPanel();
+  }, [commissionPayOpen, openCommissionPaymentPanel, revealCommissionPaymentPanel]);
+
+  // Generic commission anchors always reveal the same authenticated checkout.
+  // Exact-record notification links retain the authorization flow below.
+  useEffect(() => {
+    if (!hasSellerWorkspaceAccess || commissionPaymentIntent === "pay") return;
+    const revealCommissionAnchor = (event?: Event) => {
+      const anchor = pageSectionFromEvent(event);
+      if (!["commission-payment", "commission-checkout", "commission-status"].includes(anchor)) return;
+      const key = `${sessionUser?.id ?? ""}:${window.location.href}`;
+      if (!event && commissionAnchorHandledRef.current === key) return;
+      commissionAnchorHandledRef.current = key;
+      setCommissionCheckoutOpen(true);
+      setCommissionPayOpen(true);
+      revealCommissionPaymentPanel();
+    };
+    revealCommissionAnchor();
+    window.addEventListener("hashchange", revealCommissionAnchor);
+    window.addEventListener(PAGE_SECTION_NAVIGATION_EVENT, revealCommissionAnchor);
+    return () => {
+      window.removeEventListener("hashchange", revealCommissionAnchor);
+      window.removeEventListener(PAGE_SECTION_NAVIGATION_EVENT, revealCommissionAnchor);
+    };
+  }, [commissionPaymentIntent, hasSellerWorkspaceAccess, revealCommissionPaymentPanel, sessionUser?.id]);
 
   const openMarketplaceCompliancePayment = useCallback(() => {
     router.push("/dashboard/seller/compliance-payment");
@@ -2347,6 +2569,10 @@ export function UsdtExchangePage({
   }, [isAr, notificationCategory, notificationQuery, notificationUnreadOnly, sessionUser, tracedReadFetch]);
 
   const handleMarkAllNotificationsRead = useCallback(async () => {
+    const userId = sessionUser?.id;
+    const epoch = notificationActorRef.current.epoch;
+    const isCurrent = () => notificationActorRef.current.mounted && notificationActorRef.current.epoch === epoch
+      && notificationActorRef.current.key === notificationActorKey;
     try {
       const response = await fetch("/api/alpha-exchange/notifications", {
         method: "PATCH",
@@ -2357,13 +2583,21 @@ export function UsdtExchangePage({
         setStatusMessage(await readApiErrorMessage(response, safeErrorMessage("workspace", isAr)));
         return;
       }
+      const receipt = typeof response.json === "function" ? await response.json().catch(() => null) : null;
+      if (userId && isCurrent()) void dismissConfirmedBrowserNotifications(receipt, {
+        userId, isCurrent,
+      });
       await refreshNotifications();
     } catch {
       setStatusMessage(safeErrorMessage("workspace", isAr));
     }
-  }, [isAr, refreshNotifications, setStatusMessage]);
+  }, [isAr, refreshNotifications, sessionUser?.id, notificationActorKey, setStatusMessage]);
 
   const handleNotificationReadState = useCallback(async (notificationId: string, isRead: boolean) => {
+    const userId = sessionUser?.id;
+    const epoch = notificationActorRef.current.epoch;
+    const isCurrent = () => notificationActorRef.current.mounted && notificationActorRef.current.epoch === epoch
+      && notificationActorRef.current.key === notificationActorKey;
     try {
       const response = await fetch(`/api/alpha-exchange/notifications/${notificationId}`, {
         method: "PATCH",
@@ -2374,11 +2608,15 @@ export function UsdtExchangePage({
         setStatusMessage(await readApiErrorMessage(response, safeErrorMessage("workspace", isAr)));
         return;
       }
+      const receipt = typeof response.json === "function" ? await response.json().catch(() => null) : null;
+      if (isRead && userId && isCurrent()) void dismissConfirmedBrowserNotifications(receipt, {
+        userId, isCurrent,
+      });
       await refreshNotifications();
     } catch {
       setStatusMessage(safeErrorMessage("workspace", isAr));
     }
-  }, [isAr, refreshNotifications, setStatusMessage]);
+  }, [isAr, refreshNotifications, sessionUser?.id, notificationActorKey, setStatusMessage]);
 
   const handleDeleteNotification = useCallback(async (notificationId: string) => {
     try {
@@ -2401,13 +2639,14 @@ export function UsdtExchangePage({
     const controller = new AbortController();
     let cancelled = false;
 
+    const initialRevision = marketRevisionRef.current;
     async function loadListings(shellReadyAt: number, listingsPromise: Promise<Response>) {
       try {
         const listingsRes = await listingsPromise;
         if (cancelled) return;
         if (!listingsRes.ok) throw new Error("Marketplace listings are temporarily unavailable.");
         const listingsJson = (await listingsRes.json()) as { listings: MarketplaceListing[] };
-        if (cancelled) return;
+        if (cancelled || initialRevision !== marketRevisionRef.current) return;
         setListings(listingsJson.listings ?? []);
         listingsLoadedAtRef.current = Date.now();
         appendLoginJourneyStep("Dashboard data loading", shellReadyAt, Date.now());
@@ -2448,9 +2687,10 @@ export function UsdtExchangePage({
 
   const hasSelectedListing = selectedListingSnapshot !== null;
   useEffect(() => {
-    if (isLoadingListings || (isDashboardWorkspace && !hasSelectedListing)) return;
+    if (isDashboardWorkspace && !hasSelectedListing) return;
     let disposed = false;
     let controller: AbortController | null = null;
+    let marketChangedWhileLoading = false;
     const refreshListings = async () => {
       if (disposed || controller || document.visibilityState !== "visible") return;
       controller = new AbortController();
@@ -2461,7 +2701,8 @@ export function UsdtExchangePage({
         });
         if (!response.ok) return;
         const payload = await response.json() as { listings?: MarketplaceListing[] };
-        if (!disposed && revision === sellerWorkspaceRevisionRef.current && Array.isArray(payload.listings)) {
+        if (!disposed && !marketChangedWhileLoading && revision === sellerWorkspaceRevisionRef.current && Array.isArray(payload.listings)) {
+          marketRevisionRef.current += 1;
           setListings(payload.listings);
           listingsLoadedAtRef.current = Date.now();
           // A confirmed removal must not revive the dialog's old terms through
@@ -2476,7 +2717,17 @@ export function UsdtExchangePage({
         }
       } catch {
         // Retain the last usable market on transient read failures. Mutations still validate durable state.
-      } finally { controller = null; }
+      } finally {
+        controller = null;
+        if (!disposed && marketChangedWhileLoading) {
+          marketChangedWhileLoading = false;
+          void refreshListings();
+        }
+      }
+    };
+    marketplaceChangedRef.current = () => {
+      if (controller) marketChangedWhileLoading = true;
+      else void refreshListings();
     };
     const resume = () => { void refreshListings(); };
     if (hasSelectedListing) resume();
@@ -2485,12 +2736,13 @@ export function UsdtExchangePage({
     document.addEventListener("visibilitychange", resume);
     return () => {
       disposed = true;
+      marketplaceChangedRef.current = null;
       controller?.abort();
       window.clearInterval(interval);
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [closeListingModal, hasSelectedListing, isAr, isDashboardWorkspace, isLoadingListings, setStatusMessage, tracedReadFetch]);
+  }, [closeListingModal, hasSelectedListing, isAr, isDashboardWorkspace, setStatusMessage, tracedReadFetch]);
 
   useEffect(() => {
     if (!sessionUser) return;
@@ -2515,31 +2767,28 @@ export function UsdtExchangePage({
     setIsWorkspaceWidgetsLoading(true);
     setIsSellerApplicationLoading(true);
     let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
+      void (hasSellerWorkspaceAccess ? refreshSellerWorkspace() : refreshMyPurchaseRequests())
+        .finally(() => { if (!cancelled) setIsWorkspaceWidgetsLoading(false); });
       void (async () => {
         try {
-          const [applicationRes] = await Promise.all([
-            tracedReadFetch("Workspace data loading: seller application", "/api/alpha-exchange/seller-application", { cache: "no-store" }),
-            hasSellerWorkspaceAccess ? refreshSellerWorkspace() : refreshMyPurchaseRequests(),
-          ]);
-          if (cancelled) return;
-          if (applicationRes.ok) {
-            const applicationJson = (await applicationRes.json()) as { application: SellerApplication | null };
-            if (cancelled) return;
-            setSellerApplication(applicationJson.application);
-          }
+          const applicationJson = await runClientRequest(controller, 15_000, async signal => {
+            const response = await tracedReadFetch("Workspace data loading: seller application", "/api/alpha-exchange/seller-application", { cache: "no-store", signal });
+            if (!response.ok) return null;
+            return await response.json() as { application: SellerApplication | null };
+          });
+          if (!cancelled && applicationJson) setSellerApplication(applicationJson.application);
         } catch {
-          if (!cancelled) setWorkspaceError(safeErrorMessage("workspace", isAr));
+          if (!cancelled && !hasSellerWorkspaceAccess) setWorkspaceError(safeErrorMessage("workspace", isAr));
         } finally {
-          if (!cancelled) {
-            setIsSellerApplicationLoading(false);
-            setIsWorkspaceWidgetsLoading(false);
-          }
+          if (!cancelled) setIsSellerApplicationLoading(false);
         }
       })();
     }, 0);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [hasSellerWorkspaceAccess, isAr, isSessionResolving, refreshMyPurchaseRequests, refreshSellerWorkspace, sessionUser, tracedReadFetch]);
@@ -2616,7 +2865,12 @@ export function UsdtExchangePage({
       // Keep stream updates best-effort and preserve current UI state on malformed payloads.
     }
   }, [commissionPayOpen, hasSellerWorkspaceAccess, refreshSellerWorkspace, selectedCommissionIdForRefresh]);
-  useAuthenticatedNotificationStream({ enabled: Boolean(sessionUser && notificationsInitialized), onNotifications: handleNotificationStream });
+  const handleMarketplaceChanged = useCallback(() => marketplaceChangedRef.current?.(), []);
+  useAuthenticatedNotificationStream({
+    enabled: Boolean(sessionUser && notificationsInitialized),
+    onNotifications: handleNotificationStream,
+    onMarketplaceChanged: !isDashboardWorkspace || hasSelectedListing ? handleMarketplaceChanged : undefined,
+  });
 
   useEffect(() => {
     if (isSessionResolving) return;
@@ -2717,7 +2971,7 @@ export function UsdtExchangePage({
   }, [hasSellerWorkspaceAccess, myListings]);
 
   useEffect(() => {
-    if (isLoadingListings || selectedListing || selectedListingIntentRef.current || !sessionUser) return;
+    if (isLoadingListings || selectedListing || selectedListingIntentRef.current || !sessionUser || !interfaceAccess.trading) return;
     if (typeof window === "undefined") return;
     const listingId = new URLSearchParams(window.location.search).get("listing");
     if (!listingId) return;
@@ -2742,7 +2996,7 @@ export function UsdtExchangePage({
       usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
-  }, [isAr, isLoadingListings, listings, selectedListing, sessionUser, setStatusMessage, updateListingSelectionQuery]);
+  }, [interfaceAccess.trading, isAr, isLoadingListings, listings, selectedListing, sessionUser, setStatusMessage, updateListingSelectionQuery]);
 
   useEffect(() => {
     if (deepLinkAppliedRef.current) return;
@@ -2931,6 +3185,34 @@ export function UsdtExchangePage({
     return filteredListings.slice(0, mobileVisibleListingsCount);
   }, [filteredListings, isMobileViewport, mobileVisibleListingsCount]);
 
+  // Reveal the original card, including later mobile batches, without starting a trade.
+  useEffect(() => {
+    if (isLoadingListings || isSessionResolving || !sessionUser) return;
+    const url = new URL(window.location.href);
+    const id = buyerListingId(url.searchParams.get("buyerListing")
+      ?? (!interfaceAccess.trading ? url.searchParams.get("listing") : null));
+    if (!id) return;
+    const index = filteredListings.findIndex(listing => listing.id === id);
+    if (index >= visibleListings.length) {
+      setMobileVisibleListingsCount(index + 1);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      if (window.location.href !== url.href) return;
+      url.searchParams.delete("buyerListing");
+      url.searchParams.delete("listing");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      const card = document.getElementById(`listing-${id}`);
+      if (card) {
+        const actions = card.querySelector(".compact-listing__actions") ?? card;
+        actions.scrollIntoView({ block: "center" });
+      } else {
+        setStatusMessage(isAr ? "هذا العرض لم يعد متاحًا." : "This listing is no longer available.");
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [filteredListings, interfaceAccess.trading, isAr, isLoadingListings, isSessionResolving, sessionUser, setStatusMessage, visibleListings.length]);
+
   const uniqueCurrencies = useMemo(
     () => Array.from(new Set(listings.map((l) => l.currency))).sort(),
     [listings]
@@ -2952,11 +3234,12 @@ export function UsdtExchangePage({
   }, [isSessionResolving, sessionResolutionError, sessionUser, setStatusMessage, isAr, router, tradeReturnPath]);
 
   const openListingModal = useCallback((listing: MarketplaceListing, priceMode: "listing_price" | "buyer_offer" = "listing_price") => {
-    if (!requireAuth()) return;
-    if (!interfaceAccess.trading) {
-      router.push("/onboarding");
+    if (!interfaceAccess.trading && !isSessionResolving) {
+      // A fresh server read also handles expired sessions and activation in another tab.
+      window.location.assign(`/${locale}${buyerSetupPath(listing.id)}`);
       return;
     }
+    if (!requireAuth()) return;
     const supportedMethods = normalizePaymentMethodList(listing.paymentMethods, listing.paymentMethod);
     const offerBounds = getPriceOfferBounds(listing.price);
     selectedListingIntentRef.current = listing.id;
@@ -2978,7 +3261,7 @@ export function UsdtExchangePage({
       usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
-  }, [requireAuth, interfaceAccess.trading, router, setStatusMessage, updateListingSelectionQuery]);
+  }, [requireAuth, interfaceAccess.trading, isSessionResolving, locale, setStatusMessage, updateListingSelectionQuery]);
 
   const handleManageOwnedListing = useCallback((listing: MarketplaceListing) => {
     if (!requireAuth()) return;
@@ -3034,7 +3317,7 @@ export function UsdtExchangePage({
     }
   }
 
-  async function submitPurchaseRequest() {
+  async function submitPurchaseRequest(cardlessReleaseOnAcceptance: boolean) {
     if (!selectedListing) return;
     if (selectedListing.bankTransferProvider === "wise" && (!wise.enabled || !wise.reviewedAccounts.some(account => account.id === buyerInfo.buyerWiseAccountId))) {
       setStatusMessage(isAr ? "اختر حساب Wise الشخصي الذي تمت مراجعة ملكيته لإرسال USD." : "Select your ownership-reviewed personal Wise account for sending USD.");
@@ -3103,6 +3386,7 @@ export function UsdtExchangePage({
             ...(selectedListing.bankTransferProvider === "wise" ? { currency: "USD", bankTransferProvider: "wise", buyerWiseAccountId: buyerInfo.buyerWiseAccountId } : {}),
             ...(isCardlessAtmPaymentMethod(selectedListingPaymentMethod) ? {
               bankName: buyerInfo.cardlessBankName,
+              cardlessReleaseOnAcceptance,
               cardlessWithdrawalCode: buyerInfo.cardlessWithdrawalCode,
               cardlessVerificationKind: buyerInfo.cardlessVerificationKind,
               cardlessVerificationValue: buyerInfo.cardlessVerificationValue,
@@ -3192,7 +3476,8 @@ export function UsdtExchangePage({
 
   async function handlePurchaseSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await submitPurchaseRequest();
+    const button = (event.nativeEvent as SubmitEvent).submitter;
+    await submitPurchaseRequest(button?.getAttribute("data-atm-release") === "on-acceptance");
   }
 
   const selectedOfferBounds = selectedListing ? getPriceOfferBounds(selectedListing.price) : null;
@@ -3292,7 +3577,7 @@ export function UsdtExchangePage({
         : `You already have ${sellerWorkspaceSummary.openListingCount} open listings, including listings awaiting review. Close one before creating another.`)
       : (sellerWorkspaceSummary?.blockedReason
         ?? (isAr ? "إنشاء العروض متوقف حالياً. راجع العروض النشطة أو العمولة أو حالة الامتثال." : "Listing creation is currently blocked."));
-  const isListingCreateSubmitDisabled = (!listingCreateIsWise && !marketReferenceAvailable) || listingCreateMissingRequired || listingCreatePriceInvalid || listingCreateTradeRangeInvalid || listingCreationBlocked;
+  const isListingCreateSubmitDisabled = Boolean(listingActionKey) || listingMutationNeedsRefresh || isReloadingListings || (!listingCreateIsWise && !marketReferenceAvailable) || listingCreateMissingRequired || listingCreatePriceInvalid || listingCreateTradeRangeInvalid || listingCreationBlocked;
   const listingCreateGuardCardTone = listingCreatePriceInvalid
     ? "border-red-500/60 bg-red-500/10 shadow-[0_0_0_3px_rgba(239,68,68,0.16)]"
     : listingCreatePriceValid
@@ -3308,7 +3593,9 @@ export function UsdtExchangePage({
   const listingEditMinTrade = toNumber(listingEditForm.minimumTrade);
   const listingEditMaxTrade = toNumber(listingEditForm.maximumTrade || listingEditForm.availableAmount);
   const listingEditCurrency = listingEditForm.currency.trim().toUpperCase();
-  const listingEditPriceInvalid = marketReferenceAvailable && listingEditCurrency === "ILS" && listingEditPrice > maxAllowedListingPrice;
+  const listingEditChanges = listingEditOriginal ? sellerListingEditChanges(listingEditOriginal, listingEditForm) : {};
+  const listingEditChangesPrice = "price" in listingEditChanges || "currency" in listingEditChanges;
+  const listingEditPriceInvalid = listingEditChangesPrice && marketReferenceAvailable && listingEditCurrency === "ILS" && listingEditPrice > maxAllowedListingPrice;
   const listingEditPriceValid = (listingEditCurrency !== "ILS" || marketReferenceAvailable) && listingEditPrice > 0 && !listingEditPriceInvalid;
   const listingEditTradeRangeInvalid = listingEditMaxTrade <= 0 || listingEditMaxTrade > listingEditAmount || listingEditMaxTrade < listingEditMinTrade;
   const listingEditSelectedMethods = normalizePaymentMethodList(listingEditForm.paymentMethods, undefined);
@@ -3329,7 +3616,7 @@ export function UsdtExchangePage({
     || (listingEditRequiresBankAccount && !listingEditForm.bankAccountId)
     || listingEditBankAccountMismatch
     || (listingEditIsWise && (!wise.enabled || listingEditForm.currency !== "USD" || !wise.reviewedAccounts.some(account => account.id === listingEditForm.wiseAccountId)));
-  const isListingEditSubmitDisabled = (listingEditCurrency === "ILS" && !marketReferenceAvailable) || listingEditMissingRequired || listingEditPriceInvalid || listingEditTradeRangeInvalid;
+  const isListingEditSubmitDisabled = Boolean(listingActionKey) || listingMutationNeedsRefresh || isReloadingListings || (listingEditChangesPrice && listingEditCurrency === "ILS" && !marketReferenceAvailable) || listingEditMissingRequired || listingEditPriceInvalid || listingEditTradeRangeInvalid;
   const listingEditNeedsReason = listingEditOriginal
     ? listingEditRequiresReason(listingEditOriginal, {
         availableAmount: listingEditForm.availableAmount,
@@ -3433,10 +3720,16 @@ export function UsdtExchangePage({
   const handlePrefetchTradeRoom = useCallback((requestId: string) => {
     prefetchTradeRoom(router, requestId, sessionUser?.id);
   }, [router, sessionUser?.id]);
-  const handleOpenTradeRoom = useCallback((requestId: string) => {
+  const handleOpenTradeRoom = useCallback((requestId: string, selectedTrade?: PurchaseRequest) => {
+    const trade = selectedTrade ?? myRequests.find(request => request.id === requestId);
+    const documentHref = tradeRoomLocationDocument(locale, trade);
+    if (documentHref) {
+      window.location.assign(documentHref);
+      return;
+    }
     prefetchTradeRoom(router, requestId, sessionUser?.id);
     router.push(`/trade-room/${requestId}`);
-  }, [router, sessionUser?.id]);
+  }, [locale, myRequests, router, sessionUser?.id]);
   const pendingSellerRequests = useMemo(() => sellerRequests.filter((request) => request.status === "pending"), [sellerRequests]);
   const myListingsById = useMemo(() => new Map(myListings.map((listing) => [listing.id, listing])), [myListings]);
   const listingsById = useMemo(() => new Map(listings.map((listing) => [listing.id, listing])), [listings]);
@@ -3454,8 +3747,8 @@ export function UsdtExchangePage({
     return {
       activeListings: myListings.filter((listing) => isRequestableMarketplaceListing(listing)).length,
       pendingRequests: pendingSellerRequests.length,
-      completedTrades: insightMetrics.completedTrades,
-      totalUsdtSold: insightMetrics.totalUsdtSold,
+      completedTrades: sellerRankSummary?.completedTrades ?? null,
+      totalUsdtSold: sellerRankSummary?.lifetimeCompletedVolumeUsdt ?? null,
       estimatedEarnings: insightMetrics.estimatedEarnings,
       rating: sellerRatingDisplay(metrics, isAr),
       score: sellerScoreDisplay(metrics, isAr),
@@ -3695,22 +3988,6 @@ export function UsdtExchangePage({
               onClick: openMarketplaceCompliancePayment,
             }
           : null,
-        commissionWorkspaceAction.kind !== "none"
-          ? {
-              title: sellerCommissionStatus?.status === "overdue"
-                ? (isAr ? "العمولة متأخرة" : "Commission overdue")
-                : (isAr ? "عمولة مستحقة" : "Commission due"),
-              body: sellerCommissionStatus?.status === "overdue"
-                ? (isAr ? "أكمل الدفع لاستعادة جميع صلاحيات البائع." : "Complete the payment to restore full seller access.")
-                : (isAr ? "سدّد العمولة المستحقة لقبول طلبات جديدة. عروضك تبقى ظاهرة ويمكنك إكمال صفقاتك الحالية." : "Pay outstanding commission to accept new requests. Your listings stay visible and existing trades can finish."),
-              action: commissionWorkspaceAction.kind === "pay-one"
-                ? (isAr ? "ادفع الآن" : "Pay now")
-                : (isAr ? "مراجعة غير المدفوع" : "Review unpaid"),
-              onClick: commissionWorkspaceAction.kind === "pay-one"
-                ? () => openCommissionPayment(commissionWorkspaceAction.commissionId)
-                : reviewPayableCommissions,
-            }
-          : null,
         latestOpenSellerTrade
           ? {
               title: isAr ? "صفقة بانتظارك" : "Trade waiting",
@@ -3832,7 +4109,7 @@ export function UsdtExchangePage({
       if (active.length > 1 && desktopWorkspaceNavigation) {
         return;
       }
-      handleOpenTradeRoom(active[0].id);
+      handleOpenTradeRoom(active[0].id, active[0]);
     } finally {
       if (epoch === purchaseRequestsEpochRef.current) activeTradeNavigationRef.current = false;
     }
@@ -4055,18 +4332,10 @@ export function UsdtExchangePage({
   if (standardCommissionDueActive) {
     workspaceCards.push({
       key: "commission",
-      title: isAr ? "🚨 عمولة مستحقة" : "🚨 Commission Due",
-      subtitle: commissionWorkspaceAction.kind === "pay-one"
-        ? (isAr ? "ادفع مبلغ العمولة المحدد" : "Pay the exact commission")
-        : (isAr
-          ? `راجع ${sellerCommissionStatus?.pendingCount ?? 0} من العمولات غير المدفوعة`
-          : `Review ${sellerCommissionStatus?.pendingCount ?? 0} unpaid commissions`),
-      stat: commissionWorkspaceAction.kind === "pay-one"
-        ? formatExactCommissionUsdt(sellerCommissionStatus?.payableAmountDue ?? 0)
-        : `${sellerCommissionStatus?.pendingCount ?? 0}`,
-      onClick: commissionWorkspaceAction.kind === "pay-one"
-        ? () => openCommissionPayment(commissionWorkspaceAction.commissionId)
-        : reviewPayableCommissions,
+      title: isAr ? "💳 العمولة" : "💳 Commission",
+      subtitle: isAr ? "الشبكة والمبلغ وحالة الدفع" : "Network, amount and payment status",
+      stat: isAr ? "فتح الدفع ←" : "Open payment →",
+      onClick: reviewPayableCommissions,
       icon: ShieldCheck,
       tone: "amber",
     });
@@ -4304,88 +4573,160 @@ export function UsdtExchangePage({
   }, [isTradeIntentNotification]);
 
   const isListingActionBusy = useCallback(
-    () => Boolean(listingActionKey),
-    [listingActionKey],
+    () => Boolean(listingActionKey) || listingMutationNeedsRefresh || isReloadingListings,
+    [isReloadingListings, listingActionKey, listingMutationNeedsRefresh],
   );
 
+  // All listing writes share a synchronous guard, deadline and account fence.
+  // An unconfirmed result is reconciled by reading saved listings, never by retrying the write.
+  async function performListingMutation(options: {
+    key: string; path: string; method: "POST" | "PATCH" | "DELETE"; body: Record<string, unknown>;
+    validate: (payload: { listing?: MarketplaceListing; success?: boolean }, replay: boolean) => boolean;
+    onSuccess: (payload: { listing?: MarketplaceListing; success?: boolean }) => void;
+    onError?: (message: string) => void;
+  }) {
+    const userId = sessionUser?.id;
+    if (!userId || isSessionResolving || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current || listingReloadInFlightRef.current) return;
+    const actor = listingActorRef.current;
+    const controller = new AbortController();
+    const isCurrent = () => notificationActorRef.current.mounted && actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch;
+    listingMutationInFlightRef.current = true;
+    listingMutationControllerRef.current = controller;
+    sellerWorkspaceRevisionRef.current += 1;
+    setListingActionKey(options.key);
+    setSellerWorkspaceMessage(null);
+    const report = options.onError ?? setSellerWorkspaceMessage;
+    const requireReload = (message?: string) => {
+      sellerWorkspaceRevisionRef.current += 1;
+      listingMutationNeedsRefreshRef.current = true;
+      setListingMutationNeedsRefresh(true);
+      const recovery = isAr
+        ? "لم نتمكن من تأكيد نتيجة الإجراء. أعد تحميل العروض للتحقق من الحالة المحفوظة قبل أي إجراء آخر. لم تتم إعادة إرسال الطلب."
+        : "We could not confirm the result. Reload listings to check the saved state before another action. The request was not resent.";
+      report(message ? `${message} ${recovery}` : recovery);
+    };
+    try {
+      let requestBody = options.body;
+      if (options.method === "POST") {
+        const signature = JSON.stringify([userId, options.key, options.body]);
+        if (listingPublishAttemptRef.current?.signature !== signature) {
+          listingPublishAttemptRef.current = { signature, id: crypto.randomUUID() };
+        }
+        requestBody = { ...options.body, clientOperationId: listingPublishAttemptRef.current.id };
+      }
+      const result = await runClientRequest(controller, 15_000, async signal => {
+        const response = await fetch(options.path, {
+          method: options.method,
+          headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": userId },
+          body: JSON.stringify(requestBody), signal,
+        });
+        if (!response.ok) return { payload: null, status: response.status, error: await readApiErrorMessage(response, safeErrorMessage("listing", isAr)) };
+        const payload = await response.json() as { listing?: MarketplaceListing; success?: boolean; clientOperationId?: string };
+        const replay = options.method === "POST" && response.status === 200;
+        if (!payload || (replay && payload.clientOperationId !== requestBody.clientOperationId) || !options.validate(payload, replay)) throw new Error("Listing mutation receipt does not confirm the requested change");
+        return { payload, status: response.status, error: null };
+      });
+      if (!isCurrent()) return;
+      if (!result.payload) {
+        if (result.status === 401) {
+          void refreshCanonicalSession?.({ force: true });
+          report(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
+        } else if (result.status >= 500) requireReload(result.error ?? undefined);
+        else {
+          report(result.error ?? safeErrorMessage("listing", isAr));
+          backgroundRefreshSellerWorkspace();
+        }
+        return;
+      }
+      if (options.method === "POST") listingPublishAttemptRef.current = null;
+      options.onSuccess(result.payload);
+      backgroundRefreshSellerWorkspace();
+    } catch {
+      if (isCurrent()) requireReload();
+    } finally {
+      if (listingMutationControllerRef.current === controller) {
+        listingMutationControllerRef.current = null;
+        listingMutationInFlightRef.current = false;
+        if (isCurrent()) setListingActionKey(null);
+      }
+    }
+  }
+
+  function listingCanChange(listing: MarketplaceListing) {
+    if (listing.sellerId !== sessionUser?.id) return false;
+    if (sellerListingHasTradeLock(listing)) {
+      setSellerWorkspaceMessage(isAr ? "هذا العرض مرتبط بصفقة نشطة. افتح غرفة التداول لإكمال الصفقة قبل تعديل العرض أو إيقافه أو تجديده أو إغلاقه." : "This listing has an active trade. Open the trade room to complete it before editing, pausing, renewing or closing the listing.");
+      return false;
+    }
+    return !["completed", "cancelled", "closed"].includes(listing.status);
+  }
+
   async function handleSellerListingStatus(listing: MarketplaceListing, nextStatus: "active" | "paused") {
+    if (!listingCanChange(listing)) return;
     if (nextStatus === "active" && listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
       return;
     }
-    const actionLabel = nextStatus === "paused" ? "pause" : "resume";
-    if (listingMutationInFlightRef.current) return;
-    listingMutationInFlightRef.current = true;
-    setSellerWorkspaceMessage(null);
-    setListingActionKey(`${listing.id}:${actionLabel}`);
-    try {
-      const response = await fetch(`/api/alpha-exchange/listings/${listing.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          setSellerWorkspaceMessage(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
-          return;
-        }
-        setSellerWorkspaceMessage(await readApiErrorMessage(response, safeErrorMessage("listing", isAr)));
-        return;
-      }
-
-      const payload = await response.json() as { listing?: MarketplaceListing };
-      syncListingState(payload.listing ?? null);
-      setSellerWorkspaceMessage(nextStatus === "paused"
-        ? (isAr ? "⏸ تم إيقاف العرض مؤقتًا. لن يظهر للمشترين حتى تستأنفه." : "⏸ Listing paused. It is no longer visible to buyers until you resume it.")
-        : (isAr ? "▶ تم استئناف العرض وهو ظاهر الآن في السوق." : "▶ Listing resumed. Your listing is now live in the marketplace."));
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(safeErrorMessage("listing", isAr));
-    } finally {
-      listingMutationInFlightRef.current = false;
-      setListingActionKey(null);
-    }
+    await performListingMutation({
+      key: `${listing.id}:${nextStatus === "paused" ? "pause" : "resume"}`,
+      path: `/api/alpha-exchange/listings/${encodeURIComponent(listing.id)}`, method: "PATCH", body: { status: nextStatus },
+      validate: payload => confirmedSellerListing(payload.listing, { sellerId: listing.sellerId, listingId: listing.id, status: nextStatus }),
+      onSuccess: payload => {
+        syncListingState(payload.listing!);
+        setSellerWorkspaceMessage(nextStatus === "paused"
+          ? (isAr ? "⏸ تم إيقاف العرض مؤقتًا. لن يظهر للمشترين حتى تستأنفه." : "⏸ Listing paused. It is no longer visible to buyers until you resume it.")
+          : (isAr ? "▶ تم استئناف العرض وهو ظاهر الآن في السوق." : "▶ Listing resumed. Your listing is now live in the marketplace."));
+      },
+    });
   }
 
   async function handleDiscordListingShare(listing: MarketplaceListing) {
-    if (discordShareActionKey) return;
+    if (!sessionUser || isSessionResolving || listing.sellerId !== sessionUser.id || discordShareControllerRef.current) return;
+    const actor = listingActorRef.current;
+    const isCurrent = () => notificationActorRef.current.mounted && actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch;
+    const controller = new AbortController();
+    discordShareControllerRef.current = controller;
     setDiscordShareActionKey(listing.id);
     try {
-      const response = await fetch(
-        `/api/alpha-exchange/listings/${encodeURIComponent(listing.id)}/discord-share`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requestKey: crypto.randomUUID() }),
-        },
-      );
-      const payload = await response.json() as {
-        accepted?: boolean;
-        sharing?: DiscordListingSharingStatus;
-        error?: string;
-      };
-      if (payload.sharing) setDiscordSharing(payload.sharing);
+      const { response, payload } = await runClientRequest(controller, 15_000, async signal => {
+        const response = await fetch(`/api/alpha-exchange/listings/${encodeURIComponent(listing.id)}/discord-share`, {
+          method: "POST", headers: { "Content-Type": "application/json", "x-alpha-expected-user-id": sessionUser.id },
+          body: JSON.stringify({ requestKey: crypto.randomUUID() }), signal,
+        });
+        const payload = await response.json() as { accepted?: boolean; mappingId?: string; sharing?: DiscordListingSharingStatus; error?: string };
+        return { response, payload };
+      });
+      if (!isCurrent()) return;
+      if (isDiscordListingSharingStatus(payload?.sharing)) setDiscordSharing(payload.sharing);
       if (!response.ok) {
-        setSellerWorkspaceMessage(isAr ? "مشاركة العرض عبر Discord غير متاحة مؤقتًا." : (payload.error || "Discord listing sharing is temporarily unavailable."));
+        if (response.status === 401) void refreshCanonicalSession?.({ force: true });
+        setSellerWorkspaceMessage(isAr ? "مشاركة العرض عبر Discord غير متاحة مؤقتًا." : (typeof payload?.error === "string" ? payload.error : "Discord listing sharing is temporarily unavailable."));
+        if (response.status >= 500) { setDiscordSharing(null); scheduleDiscordSharingRefreshes(); }
         return;
       }
-      setSellerWorkspaceMessage(
-        payload.accepted
-          ? (isAr ? "تم قبول مشاركة Discord ويجري النشر في الخلفية." : "Discord share accepted. Publishing is processing in the background.")
-          : (isAr ? "لهذا العرض حالة مشاركة حالية على Discord." : "This listing already has a current Discord share state."),
-      );
+      if (typeof payload?.accepted !== "boolean" || !payload.mappingId || !isDiscordListingSharingStatus(payload.sharing)) throw new Error("Unconfirmed Discord share receipt");
+      setSellerWorkspaceMessage(payload.accepted
+        ? (isAr ? "تم قبول مشاركة Discord ويجري النشر في الخلفية." : "Discord share accepted. Publishing is processing in the background.")
+        : (isAr ? "لهذا العرض حالة مشاركة حالية على Discord." : "This listing already has a current Discord share state."));
       scheduleDiscordSharingRefreshes();
     } catch {
-      setSellerWorkspaceMessage(isAr ? "مشاركة العرض عبر Discord غير متاحة مؤقتًا." : "Discord listing sharing is temporarily unavailable.");
+      if (!isCurrent()) return;
+      setDiscordSharing(null);
+      setSellerWorkspaceMessage(isAr
+        ? "تعذّر تأكيد مشاركة Discord. نتحقق من حالة المشاركة المحفوظة دون إعادة إرسال الطلب. لا تزال إجراءات العرض الأخرى متاحة."
+        : "The Discord share could not be confirmed. Checking its saved status without resending the request. Other listing actions remain available.");
+      scheduleDiscordSharingRefreshes();
     } finally {
-      setDiscordShareActionKey(null);
+      if (discordShareControllerRef.current === controller) {
+        discordShareControllerRef.current = null;
+        if (isCurrent()) setDiscordShareActionKey(null);
+      }
     }
   }
 
   async function handleSellerListingDelete(listing: MarketplaceListing) {
-    if (listingMutationInFlightRef.current) return;
+    if (listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current || !listingCanChange(listing)) return;
     setRemovalError(null);
     setSellerWorkspaceMessage(null);
     setRemovalListing(listing);
@@ -4394,328 +4735,257 @@ export function UsdtExchangePage({
   }
 
   async function confirmSellerListingRemoval() {
-    if (!removalListing || listingMutationInFlightRef.current) return;
-    const reportRemovalError = (message: string) => {
-      setRemovalError(message);
-      setSellerWorkspaceMessage(message);
-    };
+    if (!removalListing || !listingCanChange(myListings.find(listing => listing.id === removalListing.id) ?? removalListing)) return;
+    const reportRemovalError = (message: string) => { setRemovalError(message); setSellerWorkspaceMessage(message); };
     const reasonResult = validateListingChangeReason({ reason: removalReason, explanation: removalExplanation });
-    if (!reasonResult.ok) {
-      reportRemovalError(reasonResult.error);
-      return;
-    }
+    if (!reasonResult.ok) { reportRemovalError(reasonResult.error); return; }
     const listing = removalListing;
-    listingMutationInFlightRef.current = true;
     setRemovalError(null);
-    setListingActionKey(`${listing.id}:delete`);
-    try {
-      const response = await fetch(`/api/alpha-exchange/listings/${listing.id}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ changeReason: reasonResult.reason, changeExplanation: reasonResult.explanation }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          reportRemovalError(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
-          return;
-        }
-        reportRemovalError(await readApiErrorMessage(response, safeErrorMessage("listing", isAr)));
-        return;
-      }
-      syncListingState(listing, { remove: true });
-      setSellerWorkspaceMessage(isAr ? "🗑 تم حذف العرض بنجاح." : "🗑 Listing removed successfully.");
-      setRemovalListing(null);
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      reportRemovalError(safeErrorMessage("listing", isAr));
-    } finally {
-      listingMutationInFlightRef.current = false;
-      setListingActionKey(null);
-    }
+    await performListingMutation({
+      key: `${listing.id}:delete`, path: `/api/alpha-exchange/listings/${encodeURIComponent(listing.id)}`, method: "DELETE",
+      body: { changeReason: reasonResult.reason, changeExplanation: reasonResult.explanation },
+      validate: payload => payload.success === true,
+      onError: reportRemovalError,
+      onSuccess: () => {
+        syncListingState(listing, { remove: true });
+        setSellerWorkspaceMessage(isAr ? "🗑 تم حذف العرض بنجاح." : "🗑 Listing removed successfully.");
+        setRemovalListing(null);
+      },
+    });
   }
 
   async function handleSellerListingDuplicate(listing: MarketplaceListing) {
+    if (listing.sellerId !== sessionUser?.id) return;
     if (listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
       return;
     }
-    setListingActionKey(`${listing.id}:duplicate`);
-    try {
-      const response = await fetch("/api/alpha-exchange/listings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          photos: listing.photos ?? [],
-          availableAmount: listing.availableAmount,
-          price: listing.price,
-          currency: listing.currency ?? "ILS",
-          network: listing.network,
-          paymentMethods: listing.paymentMethods ?? [listing.paymentMethod ?? ""],
-          bankAccountId: listing.bankAccountId,
-          ...(listing.bankTransferProvider === "wise" ? { bankTransferProvider: "wise", wiseAccountId: listing.wiseAccountId } : {}),
-          bankName: listing.bankName ?? "",
-          minimumTrade: listing.minimumTrade ?? "0",
-          maximumTrade: listing.maximumTrade ?? listing.availableAmount,
-          sellerDescription: listing.sellerDescription ?? "",
-          acceptedCommissionPolicy: true,
-        }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          setSellerWorkspaceMessage(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
-          return;
-        }
-        setSellerWorkspaceMessage(await readApiErrorMessage(response, safeErrorMessage("listing", isAr)));
-        return;
-      }
-      const payload = await response.json() as { listing?: MarketplaceListing; destination?: string };
-      syncListingState(payload.listing ?? null);
-      setSellerWorkspaceMessage(isAr ? "📋 تم نسخ العرض بنجاح. راجعه وانشره عندما يصبح جاهزًا." : "📋 Listing duplicated successfully. Review and publish it when ready.");
-      setEditingListingId(null);
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(safeErrorMessage("listing", isAr));
-    } finally {
-      setListingActionKey(null);
-    }
+    const body = {
+      photos: listing.photos ?? [], availableAmount: listing.availableAmount, price: listing.price,
+      currency: listing.currency ?? "ILS", network: listing.network,
+      paymentMethods: listing.paymentMethods ?? [listing.paymentMethod ?? ""], bankAccountId: listing.bankAccountId,
+      ...(listing.bankTransferProvider === "wise" ? { bankTransferProvider: "wise", wiseAccountId: listing.wiseAccountId } : {}),
+      bankName: listing.bankName ?? "", minimumTrade: listing.minimumTrade ?? "0",
+      maximumTrade: listingMaximumForAvailableAmount(listing), sellerDescription: listing.sellerDescription ?? "",
+      acceptedCommissionPolicy: true,
+    };
+    await performListingMutation({
+      key: `${listing.id}:duplicate`, path: "/api/alpha-exchange/listings", method: "POST", body,
+      validate: (payload, replay) => confirmedListingPublication(payload.listing, { sellerId: listing.sellerId, differentFromId: listing.id }, body, replay),
+      onSuccess: payload => {
+        syncListingState(payload.listing!);
+        setSellerWorkspaceMessage(listingPublicationMessage(payload.listing!, isAr, true));
+        setEditingListingId(null);
+      },
+    });
   }
 
   async function handleSellerListingRenew(listing: MarketplaceListing) {
+    if (!listingCanChange(listing) || listing.status === "draft") return;
     if (listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
       return;
     }
-    setListingActionKey(`${listing.id}:renew`);
-    try {
-      const response = await fetch(`/api/alpha-exchange/listings/${listing.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "renew" }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          setSellerWorkspaceMessage(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
-          return;
-        }
-        setSellerWorkspaceMessage(await readApiErrorMessage(response, safeErrorMessage("listing", isAr)));
-        return;
-      }
-      const payload = await response.json() as { listing?: MarketplaceListing; destination?: string };
-      syncListingState(payload.listing ?? listing);
-      setSellerWorkspaceMessage(isAr ? "🔄 تم تجديد العرض وأصبح مباشرًا بموعد انتهاء جديد." : "🔄 Listing renewed. Your listing is now live with a refreshed expiry.");
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(safeErrorMessage("listing", isAr));
-    } finally {
-      setListingActionKey(null);
-    }
+    await performListingMutation({
+      key: `${listing.id}:renew`, path: `/api/alpha-exchange/listings/${encodeURIComponent(listing.id)}`, method: "PATCH", body: { action: "renew" },
+      validate: payload => confirmedSellerListing(payload.listing, { sellerId: listing.sellerId, listingId: listing.id, status: "active" })
+        && Date.parse(payload.listing.expiresAt ?? "") > Date.now()
+        && Number.isFinite(Date.parse(payload.listing.lastRenewedAt ?? ""))
+        && payload.listing.lastRenewedAt !== listing.lastRenewedAt,
+      onSuccess: payload => {
+        syncListingState(payload.listing!);
+        setSellerWorkspaceMessage(isAr ? "🔄 تم تجديد العرض وأصبح مباشرًا بموعد انتهاء جديد." : "🔄 Listing renewed. Your listing is now live with a refreshed expiry.");
+      },
+    });
   }
 
   async function handleSellerListingCreateSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (listingCreateRequestInFlightRef.current) return;
-    if (listingCreationBlocked) {
-      setListingCreateResult({ tone: "error", message: listingCreationBlockedReason });
-      return;
-    }
-    listingCreateRequestInFlightRef.current = true;
+    if (!sessionUser || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current) return;
+    if (listingCreationBlocked) { setListingCreateResult({ tone: "error", message: listingCreationBlockedReason }); return; }
     setListingCreateResult(null);
-    setSellerWorkspaceMessage(null);
-    setListingActionKey("create:new");
-    try {
-      const response = await fetch("/api/alpha-exchange/listings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          availableAmount: listingCreateForm.availableAmount,
-          price: listingCreateForm.price,
-          currency: listingCreateIsWise ? "USD" : "ILS",
-          network: listingCreateForm.network,
-          ...(listingCreateIsWise ? { bankTransferProvider: "wise", wiseAccountId: listingCreateForm.wiseAccountId } : {}),
-          paymentMethods: listingCreateSelectedMethods,
-          bankAccountId: listingCreateRequiresBankAccount ? listingCreateForm.bankAccountId || undefined : undefined,
-          bankName: listingCreateRequiresBank ? serializeIsraeliBankSelection(listingCreateSelectedBanks) : undefined,
-          minimumTrade: listingCreateForm.minimumTrade,
-          maximumTrade: listingCreateForm.maximumTrade || listingCreateForm.availableAmount,
-          sellerDescription: listingCreateForm.sellerDescription,
-          responseTime: DEFAULT_RESPONSE_TIME,
-          acceptedCommissionPolicy: listingCommissionAgreement,
-        }),
-      });
-      if (!response.ok) {
-        let failureMessage: string;
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          failureMessage = "Your session has expired. Please sign in again.";
-        } else {
-          failureMessage = await readApiErrorMessage(response, safeErrorMessage("listing", isAr));
-        }
-        setListingCreateResult({ tone: "error", message: failureMessage });
-        return;
-      }
-      const payload = await response.json() as { listing?: MarketplaceListing; destination?: string };
-      syncListingState(payload.listing ?? null);
-      setListingCreateForm((prev) => ({
-        ...prev,
-        availableAmount: "",
-        price: "",
-        currency: "ILS",
-        bankTransferProvider: "israeli_bank",
-        wiseAccountId: "",
-        paymentMethods: getDefaultListingPaymentMethods(sessionUser?.preferredPaymentMethods),
-        bankAccountId: "",
-        bankName: "",
-        minimumTrade: "0",
-        maximumTrade: "",
-        sellerDescription: "",
-      }));
-      setListingCommissionAgreement(false);
-      setListingCreateResult({
-        tone: "success",
-        message: isAr ? "تم إرسال العرض للمراجعة. سيظهر للمشترين بعد الموافقة." : "Listing submitted for review. Buyers will see it after approval.",
-      });
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      setListingCreateResult({ tone: "error", message: safeErrorMessage("listing", isAr) });
-    } finally {
-      listingCreateRequestInFlightRef.current = false;
-      setListingActionKey(null);
-    }
+    const body = {
+      availableAmount: listingCreateForm.availableAmount, price: listingCreateForm.price,
+      currency: listingCreateIsWise ? "USD" : "ILS", network: listingCreateForm.network,
+      ...(listingCreateIsWise ? { bankTransferProvider: "wise", wiseAccountId: listingCreateForm.wiseAccountId } : {}),
+      paymentMethods: listingCreateSelectedMethods,
+      bankAccountId: listingCreateRequiresBankAccount ? listingCreateForm.bankAccountId || undefined : undefined,
+      bankName: listingCreateRequiresBank ? serializeIsraeliBankSelection(listingCreateSelectedBanks) : undefined,
+      minimumTrade: listingCreateForm.minimumTrade, maximumTrade: listingCreateForm.maximumTrade || listingCreateForm.availableAmount,
+      sellerDescription: listingCreateForm.sellerDescription, responseTime: DEFAULT_RESPONSE_TIME,
+      acceptedCommissionPolicy: listingCommissionAgreement,
+    };
+    await performListingMutation({
+      key: "create:new", path: "/api/alpha-exchange/listings", method: "POST", body,
+      validate: (payload, replay) => confirmedListingPublication(payload.listing, { sellerId: sessionUser.id }, body, replay),
+      onError: message => { setListingCreateResult({ tone: "error", message }); setSellerWorkspaceMessage(message); },
+      onSuccess: payload => {
+        syncListingState(payload.listing!);
+        setListingCreateForm((prev) => ({
+          ...prev, availableAmount: "", price: "", currency: "ILS", bankTransferProvider: "israeli_bank", wiseAccountId: "",
+          paymentMethods: getDefaultListingPaymentMethods(sessionUser.preferredPaymentMethods), bankAccountId: "", bankName: "",
+          minimumTrade: "0", maximumTrade: "", sellerDescription: "",
+        }));
+        setListingCommissionAgreement(false);
+        setListingCreateResult({ tone: "success", message: listingPublicationMessage(payload.listing!, isAr) });
+      },
+    });
   }
 
   async function handleSellerListingEditSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingListingId || listingMutationInFlightRef.current) return;
-    const requiresReason = listingEditOriginal
-      ? listingEditRequiresReason(listingEditOriginal, {
-          availableAmount: listingEditForm.availableAmount,
-          price: listingEditForm.price,
-          minimumTrade: listingEditForm.minimumTrade,
-          maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
-        })
-      : false;
+    if (!editingListingId || !listingEditOriginal || !sessionUser || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current) return;
+    const listing = myListings.find(candidate => candidate.id === editingListingId);
+    if (!listing || !listingCanChange(listing)) return;
+    const requiresReason = listingEditRequiresReason(listingEditOriginal, {
+      availableAmount: listingEditForm.availableAmount, price: listingEditForm.price,
+      minimumTrade: listingEditForm.minimumTrade, maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
+    });
     if (requiresReason) {
       const reasonResult = validateListingChangeReason({ reason: listingEditForm.changeReason, explanation: listingEditForm.changeExplanation });
-      if (!reasonResult.ok) {
-        setSellerWorkspaceMessage(reasonResult.error);
-        return;
-      }
+      if (!reasonResult.ok) { setSellerWorkspaceMessage(reasonResult.error); return; }
     }
-    listingMutationInFlightRef.current = true;
-    setSellerWorkspaceMessage(null);
-    setListingActionKey(`${editingListingId}:save`);
-    try {
-      const response = await fetch(`/api/alpha-exchange/listings/${editingListingId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          availableAmount: listingEditForm.availableAmount,
-          price: listingEditForm.price,
-          currency: listingEditForm.currency,
-          bankTransferProvider: listingEditForm.bankTransferProvider ?? "israeli_bank",
-          wiseAccountId: listingEditIsWise ? listingEditForm.wiseAccountId : undefined,
-          network: listingEditForm.network,
-          paymentMethods: listingEditSelectedMethods,
-          bankAccountId: listingEditRequiresBankAccount ? listingEditForm.bankAccountId || undefined : undefined,
-          bankName: listingEditRequiresBank ? serializeIsraeliBankSelection(listingEditSelectedBanks) : undefined,
-          minimumTrade: listingEditForm.minimumTrade,
-          maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
-          sellerDescription: listingEditForm.sellerDescription,
-          changeReason: requiresReason ? listingEditForm.changeReason : undefined,
-          changeExplanation: requiresReason ? listingEditForm.changeExplanation : undefined,
-        }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          void refreshCanonicalSession?.({ force: true });
-          setSellerWorkspaceMessage(isAr ? "انتهت جلستك. سجّل الدخول مرة أخرى." : "Your session has expired. Please sign in again.");
-          return;
-        }
-        setSellerWorkspaceMessage(await readApiErrorMessage(response, safeErrorMessage("listing", isAr)));
-        return;
-      }
-      const payload = await response.json() as { listing?: MarketplaceListing; destination?: string };
-      syncListingState(payload.listing ?? null);
-      setEditingListingId(null);
-      setListingEditOriginal(null);
-      setSellerWorkspaceMessage(isAr ? "✅ تم تحديث العرض بنجاح وأصبحت التغييرات ظاهرة للمشترين." : "✅ Listing updated successfully. Changes are now visible to buyers.");
-      backgroundRefreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(safeErrorMessage("listing", isAr));
-    } finally {
-      listingMutationInFlightRef.current = false;
-      setListingActionKey(null);
+    const changes = sellerListingEditChanges(listingEditOriginal, listingEditForm);
+    if (!Object.keys(changes).length) {
+      setSellerWorkspaceMessage(isAr ? "لم تتغير تفاصيل العرض." : "No listing details have changed.");
+      return;
     }
+    const body = { ...changes, ...(requiresReason ? { changeReason: listingEditForm.changeReason, changeExplanation: listingEditForm.changeExplanation } : {}) };
+    await performListingMutation({
+      key: `${editingListingId}:save`, path: `/api/alpha-exchange/listings/${encodeURIComponent(editingListingId)}`, method: "PATCH", body,
+      validate: payload => confirmedSellerListing(payload.listing, { sellerId: sessionUser.id, listingId: editingListingId, changes }),
+      onSuccess: payload => {
+        syncListingState(payload.listing!);
+        setEditingListingId(null);
+        setListingEditOriginal(null);
+        setSellerWorkspaceMessage(payload.listing!.status === "draft"
+          ? (isAr ? "✅ تم حفظ التغييرات. العرض بانتظار الموافقة قبل ظهوره للمشترين." : "✅ Changes saved. This listing is awaiting approval before buyers can see it.")
+          : payload.listing!.status === "active"
+            ? (isAr ? "✅ تم تحديث العرض بنجاح وأصبحت التغييرات ظاهرة للمشترين." : "✅ Listing updated successfully. Changes are now visible to buyers.")
+            : (isAr ? "✅ تم حفظ التغييرات. يبقى العرض غير ظاهر للمشترين حتى تفعيله." : "✅ Changes saved. The listing remains hidden until it is activated."));
+      },
+    });
   }
 
-  async function fileToDataUrl(file: File) {
-    return await new Promise<string>((resolve, reject) => {
+  function beginWorkspaceTradeMutation(request: PurchaseRequest, side: "buyer" | "seller", key: string) {
+    if (workspaceTradeMutationRef.current || !sessionUser || isSessionResolving) return null;
+    const context = sellerActionContextRef.current;
+    const current = context.requests.find(item => item.id === request.id);
+    if (context.userId !== sessionUser.id || !current
+      || current[side === "buyer" ? "buyerId" : "sellerId"] !== sessionUser.id
+      || tradeActionConfirmationKey(current) !== tradeActionConfirmationKey(request)) return null;
+    const actor = listingActorRef.current;
+    const mutation = { key, actorId: sessionUser.id, controller: new AbortController() };
+    workspaceTradeMutationRef.current = mutation;
+    return {
+      ...mutation,
+      isCurrent: () => notificationActorRef.current.mounted && workspaceTradeMutationRef.current === mutation
+        && actor.key === listingActorRef.current.key && actor.epoch === listingActorRef.current.epoch,
+      finish: () => {
+        if (workspaceTradeMutationRef.current === mutation) {
+          workspaceTradeMutationRef.current = null;
+          setRequestActionKey(null);
+        }
+      },
+    };
+  }
+
+  function acceptWorkspaceTrade(request: PurchaseRequest) {
+    setMyRequests(current => current.map(item => item.id === request.id ? request : item));
+  }
+
+  async function reconcileWorkspaceTrade(requestId: string) {
+    // A read already in flight before the write cannot acknowledge that write.
+    const requests = await refreshMyPurchaseRequests({ force: true });
+    return requests?.find(request => request.id === requestId);
+  }
+
+  function workspaceMutationFailure(result: WorkspaceTradeMutationResult<PurchaseRequest>, kind: "request" | "review" | "evidence") {
+    if (result.kind === "rejected") {
+      if ([401, 403, 409].includes(result.status)) void refreshCanonicalSession?.({ force: true });
+      return isAr ? safeErrorMessage(kind, true)
+        : (result.error ?? "The action was not saved. Your draft or file has been kept.");
+    }
+    if (result.kind === "preparation_failed") return isAr
+      ? "تعذر تجهيز العملية أو تغيّرت تفاصيل الصفقة. تم الاحتفاظ بالمسودة أو الملف؛ راجع الصفقة قبل المحاولة مجددًا."
+      : "The action could not be prepared or the trade details changed. Your draft or file has been kept; review the trade before trying again.";
+    return isAr
+      ? "تعذر تأكيد حفظ العملية. تم الاحتفاظ بالمسودة أو الملف. افتح غرفة الصفقة للتحقق من أحدث حالة قبل المحاولة مجددًا."
+      : "We could not confirm whether the action was saved. Your draft or file has been kept. Open the Trade Room to check the latest state before trying again.";
+  }
+
+  async function fileToDataUrl(file: File, signal: AbortSignal) {
+    return new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") resolve(reader.result);
-        else reject(new Error("Failed to read evidence file."));
+      const cleanup = () => signal.removeEventListener("abort", cancel);
+      const cancel = () => {
+        cleanup();
+        reader.abort();
+        reject(new DOMException("Request cancelled", "AbortError"));
       };
-      reader.onerror = () => reject(new Error("Failed to read evidence file."));
+      reader.onload = () => {
+        cleanup();
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Unable to read evidence file."));
+      };
+      reader.onerror = () => { cleanup(); reject(new Error("Unable to read evidence file.")); };
+      if (signal.aborted) { cancel(); return; }
+      signal.addEventListener("abort", cancel, { once: true });
       reader.readAsDataURL(file);
     });
   }
 
   async function uploadTradeEvidenceFile(requestId: string, side: "buyer" | "seller", file: File) {
+    const target = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+    if (!target) return false;
+    const setMessage = side === "buyer" ? setStatusMessage : setSellerWorkspaceMessage;
     if (!ALLOWED_EVIDENCE_TYPES.has(file.type)) {
-      const message = "Unsupported evidence format. Use PNG, JPG, JPEG, WEBP, or PDF.";
-      if (side === "buyer") setStatusMessage(message);
-      else setSellerWorkspaceMessage(message);
+      setMessage(isAr ? "صيغة الملف غير مدعومة. استخدم JPG أو PNG أو WEBP أو PDF." : "Unsupported file type. Use JPG, PNG, WEBP or PDF.");
       return false;
     }
     if (file.size > MAX_EVIDENCE_SIZE_BYTES) {
-      const message = isAr ? "ملف الإثبات كبير جدًا. الحد الأقصى 8 ميجابايت." : "Evidence file is too large. Maximum size is 8MB.";
-      if (side === "buyer") setStatusMessage(message);
-      else setSellerWorkspaceMessage(message);
+      setMessage(isAr ? "حجم الملف كبير جدًا. الحد الأقصى 8 ميغابايت." : "File is too large. Maximum size is 8 MB.");
       return false;
     }
-
     const evidenceKey = `${requestId}:${side}`;
-    setEvidenceUploading((prev) => ({ ...prev, [evidenceKey]: true }));
+    const mutation = beginWorkspaceTradeMutation(target, side, `evidence:${evidenceKey}`);
+    if (!mutation) return false;
+    let expected: { id: string; side: "buyer" | "seller"; mimeType: string; sizeBytes: number } | null = null;
+    const confirm = (received: PurchaseRequest | undefined) => expected && matchesWorkspaceTrade(target, received)
+      && confirmsTradeRoomEvidence(target, received, expected) ? received : null;
+    setEvidenceUploading(previous => ({ ...previous, [evidenceKey]: true }));
     try {
-      const fileData = await fileToDataUrl(file);
-      const response = await fetch(`/api/alpha-exchange/purchase-requests/${requestId}/evidence`, {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(requestId)}/evidence`,
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          side,
-          fileName: file.name,
-          mimeType: file.type,
-          sizeBytes: file.size,
-          fileData,
-        }),
+        timeoutMs: 30_000,
+        body: async signal => {
+          const fileData = await fileToDataUrl(file, signal);
+          const id = await tradeRoomEvidenceId({ requestId, actorId: mutation.actorId, side, mimeType: file.type, fileData });
+          const current = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+          if (!current || tradeActionConfirmationKey(current) !== tradeActionConfirmationKey(target)) throw new Error("Trade changed.");
+          expected = { id, side, mimeType: file.type, sizeBytes: file.size };
+          return { side, fileName: file.name, mimeType: file.type, sizeBytes: file.size, fileData };
+        },
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(requestId)),
       });
-      const payload = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        const message = isAr ? safeErrorMessage("evidence", true) : (payload.error ?? safeErrorMessage("evidence", false));
-        if (side === "buyer") setStatusMessage(message);
-        else setSellerWorkspaceMessage(message);
-        return false;
-      }
-      if (side === "buyer") {
-        setBuyerEvidenceFiles((prev) => ({ ...prev, [requestId]: null }));
-        setStatusMessage(isAr ? "تم رفع إثبات المشتري." : "Buyer evidence uploaded.");
-      } else {
-        setSellerEvidenceFiles((prev) => ({ ...prev, [requestId]: null }));
-        setSellerWorkspaceMessage(isAr ? "تم رفع إثبات البائع." : "Seller evidence uploaded.");
-      }
-      await refreshSellerWorkspace();
+      if (!mutation.isCurrent() || result.kind === "cancelled") return false;
+      if (result.kind !== "confirmed") { setMessage(workspaceMutationFailure(result, "evidence")); return false; }
+      acceptWorkspaceTrade(result.value);
+      if (side === "buyer") setBuyerEvidenceFiles(previous => ({ ...previous, [requestId]: previous[requestId] === file ? null : previous[requestId] }));
+      else setSellerEvidenceFiles(previous => ({ ...previous, [requestId]: previous[requestId] === file ? null : previous[requestId] }));
+      setMessage(side === "buyer"
+        ? (isAr ? "تم رفع إثبات المشتري." : "Buyer evidence uploaded.")
+        : (isAr ? "تم رفع إثبات البائع." : "Seller evidence uploaded."));
+      void refreshSellerWorkspace();
       return true;
-    } catch {
-      if (side === "buyer") setStatusMessage(safeErrorMessage("evidence", isAr));
-      else setSellerWorkspaceMessage(safeErrorMessage("evidence", isAr));
-      return false;
     } finally {
-      setEvidenceUploading((prev) => ({ ...prev, [evidenceKey]: false }));
+      if (mutation.isCurrent()) setEvidenceUploading(previous => ({ ...previous, [evidenceKey]: false }));
+      mutation.finish();
     }
   }
 
@@ -4724,37 +4994,38 @@ export function UsdtExchangePage({
     nextStatus: "accepted" | "declined" | "funds_received" | "usdt_release_pending" | "usdt_sent",
     options?: { safetyAcknowledged?: boolean },
   ) {
+    const targetRequest = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+    if (!targetRequest) return;
     const actionKey = `${requestId}:${nextStatus}`;
-    if (requestActionInFlightRef.current || requestActionKey) return;
-    const targetRequest = myRequests.find((request) => request.id === requestId);
-    if (!targetRequest || !sessionUser) return;
-    const confirmingUserId = sessionUser.id;
+    const mutation = beginWorkspaceTradeMutation(targetRequest, "seller", actionKey);
+    if (!mutation) return;
     const isPriceOffer = targetRequest.priceMode === "buyer_offer";
     const safetyAcknowledged = options?.safetyAcknowledged === true;
-    requestActionInFlightRef.current = actionKey;
     try {
       if (targetRequest.feePolicyVersion === "buyer_seller_1pct_v1" && ["accepted", "funds_received"].includes(nextStatus)
         && !await confirmAction(`${sellerFeeResponsibilityNotice(isAr ? "ar" : "en")}\n${targetRequest.currency} ${targetRequest.fiatAmount}`)) return;
-      const currentContext = sellerActionContextRef.current;
-      const currentRequest = currentContext.requests.find((request) => request.id === requestId);
-      if (currentContext.userId !== confirmingUserId || !currentRequest
-        || tradeActionConfirmationKey(currentRequest) !== tradeActionConfirmationKey(targetRequest)) {
+      if (!mutation.isCurrent()) return;
+      const currentRequest = sellerActionContextRef.current.requests.find(request => request.id === requestId);
+      if (!currentRequest || tradeActionConfirmationKey(currentRequest) !== tradeActionConfirmationKey(targetRequest)) {
         setSellerWorkspaceMessage(isAr
           ? "تغيّرت الصفقة أثناء التأكيد. راجع تفاصيلها الحالية وحاول مجددًا."
           : "The trade changed while you were confirming. Review its current details and try again.");
         return;
       }
       setRequestActionKey(actionKey);
-      const response = await fetch(`/api/alpha-exchange/purchase-requests/${requestId}`, {
+      const confirm = (received: PurchaseRequest | undefined) => matchesWorkspaceTrade(targetRequest, received)
+        && confirmsTradeRoomStatus(targetRequest, received, nextStatus) ? received : null;
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(requestId)}`,
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus, safetyAcknowledged }),
+        body: () => ({ status: nextStatus, safetyAcknowledged }),
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(requestId)),
       });
-      const payload = (await response.json()) as { error?: string; request?: PurchaseRequest; destination?: string };
-      if (!response.ok) {
-        setSellerWorkspaceMessage(isAr ? safeErrorMessage("request", true) : (payload.error ?? safeErrorMessage("request", false)));
-        return;
-      }
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setSellerWorkspaceMessage(workspaceMutationFailure(result, "request")); return; }
+      acceptWorkspaceTrade(result.value);
       if (nextStatus === "accepted") setSellerWorkspaceMessage(isPriceOffer
         ? (isAr ? "تم قبول عرض السعر وإنشاء الصفقة بالسعر المتفق عليه." : "Price offer accepted. The trade was created at the agreed price.")
         : (isAr ? "تم قبول الطلب وإنشاء الصفقة." : "Request accepted and trade created."));
@@ -4762,19 +5033,11 @@ export function UsdtExchangePage({
       else if (nextStatus === "usdt_release_pending") setSellerWorkspaceMessage(isAr ? "بدأ إرسال USDT." : "USDT release started.");
       else if (nextStatus === "usdt_sent") setSellerWorkspaceMessage(isAr ? "تم تحديد USDT كمُرسل." : "USDT sent marked.");
       else setSellerWorkspaceMessage(isPriceOffer ? (isAr ? "تم رفض عرض السعر." : "Price offer declined.") : (isAr ? "تم رفض الطلب." : "Request declined."));
-      if (payload.request) {
-        setMyRequests((current) => current.map((request) => request.id === payload.request?.id ? payload.request : request));
-      }
-      if (nextStatus === "accepted" && navigateAfterSuccess(router, payload.destination, isAr ? "تم قبول الطلب بنجاح." : "Request accepted successfully.")) {
-        void refreshSellerWorkspace();
-        return;
-      }
-      await refreshSellerWorkspace();
-    } catch {
-      setSellerWorkspaceMessage(isAr ? "تعذر الاتصال بالخادم الآن. حاول مرة أخرى." : "Unable to reach the server right now. Please try again.");
+      if (nextStatus === "accepted") navigateAfterSuccess(router, buildTradeRoomDestination(result.value, mutation.actorId),
+        isAr ? "تم قبول الطلب بنجاح." : "Request accepted successfully.");
+      void refreshSellerWorkspace();
     } finally {
-      if (requestActionInFlightRef.current === actionKey) requestActionInFlightRef.current = null;
-      setRequestActionKey(null);
+      mutation.finish();
     }
   }
 
@@ -4854,69 +5117,96 @@ export function UsdtExchangePage({
   }
 
   async function handleBuyerTradeStatus(request: PurchaseRequest, nextStatus: "payment_sent" | "completed" | "cancelled") {
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    const payload = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      setStatusMessage(isAr ? safeErrorMessage("request", true) : (payload.error ?? safeErrorMessage("request", false)));
-      return;
-    }
-    const paymentMethod = normalizeMarketplacePaymentMethod(request.paymentMethod) ?? request.paymentMethod;
-    setStatusMessage(
-      nextStatus === "payment_sent"
-        ? (paymentMethod === "Cardless ATM Withdrawal"
-          ? (isAr ? "تم تحديد السحب كجاهز." : "Withdrawal marked as ready.")
-          : (isAr ? "تم تأكيد إرسال الدفعة." : "Payment sent confirmed."))
-        : nextStatus === "completed"
-          ? (isAr ? "اكتملت الصفقة وأصبح التقييم متاحًا." : "Trade completed. Review window is open.")
-          : (isAr ? "تم إلغاء الطلب." : "Request cancelled."),
-    );
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "buyer", `${request.id}:${nextStatus}`);
+    if (!mutation) return;
+    try {
+      const confirm = (received: PurchaseRequest | undefined) => matchesWorkspaceTrade(request, received)
+        && confirmsTradeRoomStatus(request, received, nextStatus) ? received : null;
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}`,
+        method: "PATCH",
+        body: () => ({ status: nextStatus }),
+        confirm: payload => confirm(workspaceRequestReceipt(payload)),
+        reconcile: async () => confirm(await reconcileWorkspaceTrade(request.id)),
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setStatusMessage(workspaceMutationFailure(result, "request")); return; }
+      acceptWorkspaceTrade(result.value);
+      const paymentMethod = normalizeMarketplacePaymentMethod(request.paymentMethod) ?? request.paymentMethod;
+      setStatusMessage(
+        nextStatus === "payment_sent"
+          ? (paymentMethod === "Cardless ATM Withdrawal"
+            ? (isAr ? "تم تحديد السحب كجاهز." : "Withdrawal marked as ready.")
+            : (isAr ? "تم تأكيد إرسال الدفعة." : "Payment sent confirmed."))
+          : nextStatus === "completed"
+            ? (isAr ? "اكتملت الصفقة وأصبح التقييم متاحًا." : "Trade completed. Review window is open.")
+            : (isAr ? "تم إلغاء الطلب." : "Request cancelled."),
+      );
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   async function handleSubmitBuyerReview(request: PurchaseRequest) {
     const comment = String(tradeReviewDrafts[request.id] ?? "").trim();
-    if (!comment) {
-      setStatusMessage(safeErrorMessage("review", isAr));
+    if (!comment) { setStatusMessage(safeErrorMessage("review", isAr)); return; }
+    if (comment.length > 500) {
+      setStatusMessage(isAr ? "يجب ألا يتجاوز التقييم 500 حرف. تم الاحتفاظ بالمسودة." : "Reviews must be 500 characters or fewer. Your draft has been kept.");
       return;
     }
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "buyer_review", rating: 5, comment }),
-    });
-    await response.json();
-    if (!response.ok) {
-      setStatusMessage(safeErrorMessage("review", isAr));
-      return;
-    }
-    setTradeReviewDrafts((prev) => ({ ...prev, [request.id]: "" }));
-    setStatusMessage(isAr ? "تم إرسال التقييم." : "Review submitted.");
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "buyer", `buyer-review:${request.id}`);
+    if (!mutation) return;
+    const expected = { actorId: mutation.actorId, rating: 5, comment };
+    try {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}/review`,
+        method: "POST",
+        body: () => ({ mode: "buyer_review", rating: 5, comment }),
+        confirm: payload => confirmedWorkspaceBuyerReview(request, payload, expected),
+        reconcile: async () => {
+          const received = await reconcileWorkspaceTrade(request.id);
+          return confirmsWorkspaceBuyerReviewRead(request, received, expected) ? received : null;
+        },
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setStatusMessage(workspaceMutationFailure(result, "review")); return; }
+      acceptWorkspaceTrade(result.value);
+      setTradeReviewDrafts(previous => ({ ...previous, [request.id]: previous[request.id]?.trim() === comment ? "" : previous[request.id] }));
+      setStatusMessage(isAr ? "تم إرسال التقييم." : "Review submitted.");
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   async function handleSubmitSellerResponse(request: PurchaseRequest) {
     const message = String(sellerResponseDrafts[request.id] ?? "").trim();
-    if (!message) {
-      setSellerWorkspaceMessage(safeErrorMessage("review", isAr));
+    if (!message) { setSellerWorkspaceMessage(safeErrorMessage("review", isAr)); return; }
+    if (message.length > 500) {
+      setSellerWorkspaceMessage(isAr ? "يجب ألا يتجاوز الرد 500 حرف. تم الاحتفاظ بالمسودة." : "Replies must be 500 characters or fewer. Your draft has been kept.");
       return;
     }
-    const response = await fetch(`/api/alpha-exchange/purchase-requests/${request.id}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "seller_response", message }),
-    });
-    await response.json();
-    if (!response.ok) {
-      setSellerWorkspaceMessage(safeErrorMessage("review", isAr));
-      return;
-    }
-    setSellerResponseDrafts((prev) => ({ ...prev, [request.id]: "" }));
-    setSellerWorkspaceMessage(isAr ? "تم إرسال الرد على التقييم." : "Review response submitted.");
-    await refreshSellerWorkspace();
+    const mutation = beginWorkspaceTradeMutation(request, "seller", `seller-response:${request.id}`);
+    if (!mutation) return;
+    const expected = { actorId: mutation.actorId, message };
+    try {
+      const result = await runWorkspaceTradeMutation({
+        ...mutation,
+        path: `/api/alpha-exchange/purchase-requests/${encodeURIComponent(request.id)}/review`,
+        method: "POST",
+        body: () => ({ mode: "seller_response", message }),
+        confirm: payload => confirmedWorkspaceSellerResponse(request, payload, expected),
+        reconcile: async () => {
+          const received = await reconcileWorkspaceTrade(request.id);
+          return confirmsWorkspaceSellerResponseRead(request, received, expected) ? received : null;
+        },
+      });
+      if (!mutation.isCurrent() || result.kind === "cancelled") return;
+      if (result.kind !== "confirmed") { setSellerWorkspaceMessage(workspaceMutationFailure(result, "review")); return; }
+      acceptWorkspaceTrade(result.value);
+      setSellerResponseDrafts(previous => ({ ...previous, [request.id]: previous[request.id]?.trim() === message ? "" : previous[request.id] }));
+      setSellerWorkspaceMessage(isAr ? "تم إرسال الرد على التقييم." : "Review response submitted.");
+      void refreshSellerWorkspace();
+    } finally { mutation.finish(); }
   }
 
   const unreadNotificationsCount = notifications.filter((item) => !item.isRead).length;
@@ -4952,10 +5242,10 @@ export function UsdtExchangePage({
           </select>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="secondary" onClick={() => setNotificationUnreadOnly((prev) => !prev)}>
+          <Button type="button" size="sm" variant="exchange-secondary" onClick={() => setNotificationUnreadOnly((prev) => !prev)}>
             {notificationUnreadOnly ? (isAr ? "عرض غير المقروء فقط" : "Showing unread only") : (isAr ? "إظهار غير المقروء فقط" : "Show unread only")}
           </Button>
-          <Button type="button" size="sm" variant="secondary" onClick={() => void handleMarkAllNotificationsRead()}>
+          <Button type="button" size="sm" variant="exchange-secondary" onClick={() => void handleMarkAllNotificationsRead()}>
             {isAr ? "تحديد الكل كمقروء" : "Mark All Read"}
           </Button>
         </div>
@@ -5008,10 +5298,10 @@ export function UsdtExchangePage({
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <Button type="button" size="sm" variant="secondary" className="h-9 px-3" onClick={() => void handleNotificationReadState(notification.id, !notification.isRead)}>
+                      <Button type="button" size="sm" variant="exchange-secondary" className="h-9 px-3" onClick={() => void handleNotificationReadState(notification.id, !notification.isRead)}>
                         {notification.isRead ? (isAr ? "غير مقروء" : "Unread") : (isAr ? "مقروء" : "Read")}
                       </Button>
-                      <Button type="button" size="sm" variant="secondary" className="h-9 px-3" onClick={() => void handleDeleteNotification(notification.id)}>
+                      <Button type="button" size="sm" variant="exchange-secondary" className="h-9 px-3" onClick={() => void handleDeleteNotification(notification.id)}>
                         {isAr ? "حذف" : "Delete"}
                       </Button>
                     </div>
@@ -5025,7 +5315,7 @@ export function UsdtExchangePage({
               <Button
                 type="button"
                 size="sm"
-                variant="secondary"
+                variant="exchange-secondary"
                 onClick={() => setNotificationCenterExpanded((prev) => !prev)}
               >
                 {currencyText(notificationCenterExpanded ? (isAr ? "عرض أقل" : "Show less") : (isAr ? `عرض المزيد (${sortedNotifications.length - defaultVisibleCount})` : `View more (${sortedNotifications.length - defaultVisibleCount})`))}
@@ -5160,7 +5450,7 @@ export function UsdtExchangePage({
       sessionEmail={sessionUser?.email ?? ""}
       methods={sellerApplicationMethods}
       onExpandedChange={setIsSellerApplicationExpanded}
-      onSetUpBuyer={() => router.push("/onboarding")}
+      onSetUpBuyer={() => window.location.assign(`/${locale}${buyerSetupPath()}`)}
       onFormChange={(field, value) => {
         sellerFormTouchedRef.current = true;
         setSellerForm((prev) => ({ ...prev, [field]: value }));
@@ -5190,10 +5480,10 @@ export function UsdtExchangePage({
           key={action.key}
           type="button"
           variant="ghost"
-          className={index === 0 ? requestPrimary : requestSecondary}
+          className={action.key === "hero-create-listing" ? `${requestPrimary} seller-cta` : index === 0 ? requestPrimary : requestSecondary}
           onClick={action.onClick}
         >
-          {currencyText(action.label)}
+          {action.key === "hero-create-listing" ? <CreateListingLabel>{action.label}</CreateListingLabel> : currencyText(action.label)}
         </Button>
       ))}
       {buyRequestsShortcut}
@@ -5201,7 +5491,7 @@ export function UsdtExchangePage({
   ) : (
     <div className="account-welcome__actions">
       {welcomeRole === "owner" ? (
-        <Link href="/admin/alpha-exchange" className="gold-gradient inline-flex min-h-11 items-center justify-center rounded-full px-6 py-3 text-sm font-semibold text-black">{isAr ? "لوحة المالك" : "Owner Dashboard"}</Link>
+        <Link href="/admin/alpha-exchange" className="exchange-action-primary inline-flex min-h-11 items-center justify-center rounded-full px-6 py-3 text-sm font-semibold">{isAr ? "لوحة المالك" : "Owner Dashboard"}</Link>
       ) : (
         <Link href="/usdt-exchange#marketplace" className={`${requestSecondary} w-full sm:w-auto`}>
           <Store className="h-4 w-4" aria-hidden="true" />
@@ -5211,6 +5501,11 @@ export function UsdtExchangePage({
       )}
       {buyRequestsShortcut}
     </div>
+  );
+
+  const hasSignatureWelcome = (welcomeRole === "buyer" || welcomeRole === "approved_seller") && sellerStatusForLanding !== "suspended";
+  const welcomeAccountIdentity = (
+    <WelcomeAccountIdentity key={String(sessionUser?.id) + ":" + workspaceDisplayId + ":" + String(isAr) + ":" + welcomeRole} displayId={workspaceDisplayId} isAr={isAr} isOwner={welcomeRole === "owner"} />
   );
 
   if (!sessionUser) return null;
@@ -5225,6 +5520,40 @@ export function UsdtExchangePage({
       ) : null}
       {sessionUser ? (
         <>
+          {hasSignatureWelcome ? (
+            <>
+              {welcomeRole === "buyer" ? (
+                <ExchangeWelcomeSignature
+                  role="buyer"
+                  locale={isAr ? "ar" : "en"}
+                  name={workspacePrimaryName}
+                  identity={welcomeAccountIdentity}
+                  summary={buyerProfileSummary ?? null}
+                  error={buyerRankError}
+                  onActiveTrades={() => { void openActiveTrades(); }}
+                  actions={welcomeActions}
+                  workspace={integrateWorkspace ? workspaceNavigation : undefined}
+                />
+              ) : (
+                <ExchangeWelcomeSignature
+                  role="approved_seller"
+                  locale={isAr ? "ar" : "en"}
+                  name={workspacePrimaryName}
+                  identity={welcomeAccountIdentity}
+                  summary={sellerRankSummary ?? null}
+                  error={sellerRankError}
+                  actions={welcomeActions}
+                  workspace={integrateWorkspace ? workspaceNavigation : undefined}
+                />
+              )}
+              {!isDashboardWorkspace ? <div className="mt-4">
+                <div className="rounded-2xl border border-white/10 bg-black/25 p-3">
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "سوق اليوم" : "Today’s Market"}</p>
+                  <p className="mt-1 text-sm font-semibold text-white">{currencyText("USDT / ILS")} {currencyText(marketPricePerUsdt > 0 ? `₪${marketPricePerUsdt.toFixed(5)}` : "—")}</p>
+                </div>
+              </div> : null}
+            </>
+          ) : (
           <AccountWelcome
             role={welcomeRole}
             locale={isAr ? "ar" : "en"}
@@ -5260,24 +5589,7 @@ export function UsdtExchangePage({
                 </div>
                 <div className="rounded-2xl border border-white/10 bg-black/25 p-3">
                   <p className="text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{welcomeRole === "owner" ? (isAr ? "هوية المالك العامة" : "Public owner identity") : (isAr ? "معرّف AT" : "AT ID")}</p>
-                  <div className="mt-1 flex items-center gap-2">
-                    <Link href="/profile" className="text-sm font-semibold text-[#93C5FD] underline-offset-2 hover:underline">{currencyText(workspaceDisplayId)}</Link>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      className="h-7 px-2"
-                      onClick={() => {
-                        if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          void navigator.clipboard.writeText(workspaceDisplayId);
-                        }
-                        if (isSellerWorkspaceUser) setSellerWorkspaceMessage(isAr ? `تم نسخ ${workspaceDisplayId}` : `Copied ${workspaceDisplayId}`);
-                        else setStatusMessage(isAr ? `تم نسخ ${workspaceDisplayId}` : `Copied ${workspaceDisplayId}`);
-                      }}
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+                  <div className="mt-1">{welcomeAccountIdentity}</div>
                 </div>
                 <div className="rounded-2xl border border-white/10 bg-black/25 p-3">
                   <p className="text-[11px] uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "سوق اليوم" : "Today’s Market"}</p>
@@ -5286,6 +5598,7 @@ export function UsdtExchangePage({
               </div>
               )}
           </AccountWelcome>
+          )}
 
           {showBuyerSellerApplicationUpFront && (!isDashboardWorkspace || sellerApplicationEligibility !== "application_pending") ? sellerApplicationPanel : null}
           {isDashboardWorkspace && isApprovedSeller ? (
@@ -5295,7 +5608,7 @@ export function UsdtExchangePage({
                   <ShieldCheck className="h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
                   <CardTitle className="text-lg">{isAr ? "بائع معتمد" : "Approved Seller"}</CardTitle>
                 </div>
-                <Button type="button" variant="secondary" disabled={isWorkspaceWidgetsLoading || !showSellerWorkspace} onClick={workspaceCards.find((card) => card.key === "listings")?.onClick}>
+                <Button type="button" variant="exchange-secondary" disabled={isWorkspaceWidgetsLoading || !showSellerWorkspace} onClick={workspaceCards.find((card) => card.key === "listings")?.onClick}>
                   {isAr ? "عرض وإدارة العروض" : "View and Manage Listings"}
                 </Button>
               </CardContent>
@@ -5319,7 +5632,7 @@ export function UsdtExchangePage({
                     key={item.title}
                     type="button"
                     onClick={item.onClick}
-                    className={`rounded-2xl border border-amber-500/20 bg-amber-500/8 p-4 text-start transition hover:-translate-y-0.5 hover:border-amber-400/35 hover:bg-amber-500/12 ${/commission|عمول/i.test(item.title) ? "commission-surface" : ""}`}
+                    className={`rounded-2xl border border-[#A9D8F3]/30 bg-[#A9D8F3]/5 p-4 text-start transition hover:border-[#BCE3F7]/50 hover:bg-[#A9D8F3]/10 ${/commission|عمول/i.test(item.title) ? "commission-surface" : ""}`}
                   >
                     <p className="text-xs uppercase tracking-[0.14em] text-amber-200/80">{currencyText(item.title)}</p>
                     <p className="mt-2 text-sm font-semibold text-white">{currencyText(item.body)}</p>
@@ -5366,6 +5679,9 @@ export function UsdtExchangePage({
             wiseEnabled={wise.enabled}
             wiseAccounts={wise.accounts}
             wiseAccountsLoading={wise.loading}
+            listingMutationNeedsRefresh={listingMutationNeedsRefresh}
+            isReloadingListings={isReloadingListings}
+            reloadSellerListings={reloadSellerListings}
             {...{
               discordShareActionKey,
               discordSharing,
@@ -5450,7 +5766,7 @@ export function UsdtExchangePage({
               {recentCompletedTrades.length > 1 ? (
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="exchange-secondary"
                   size="sm"
                   className="mt-3"
                   aria-expanded={showAllCompletedTrades}
@@ -5499,7 +5815,7 @@ export function UsdtExchangePage({
                 <GroupedDecimalInput className="currency-money" disabled={mixedPriceCurrencies} placeholder={mixedPriceCurrencies ? (isAr ? "اختر عملة لتصفية السعر" : "Choose a currency to filter price") : `${isAr ? "أقل سعر" : "Min price"} (${currencyFilter === "all" ? uniqueCurrencies[0] ?? "ILS" : currencyFilter})`} value={minPriceFilter} onValueChange={setMinPriceFilter} />
                 <GroupedDecimalInput className="currency-money" disabled={mixedPriceCurrencies} placeholder={mixedPriceCurrencies ? (isAr ? "اختر عملة لتصفية السعر" : "Choose a currency to filter price") : `${isAr ? "أعلى سعر" : "Max price"} (${currencyFilter === "all" ? uniqueCurrencies[0] ?? "ILS" : currencyFilter})`} value={maxPriceFilter} onValueChange={setMaxPriceFilter} />
                 <Input placeholder={isAr ? "الحد الأدنى لنقاط ألفا" : "Min Alpha Score"} value={trustScoreFilter} onChange={(event) => setTrustScoreFilter(event.target.value)} />
-                <Button type="button" variant={onlineOnlyFilter ? "default" : "secondary"} onClick={() => setOnlineOnlyFilter((prev) => !prev)}>
+                <Button type="button" variant={onlineOnlyFilter ? "exchange" : "exchange-secondary"} onClick={() => setOnlineOnlyFilter((prev) => !prev)}>
                   {onlineOnlyFilter ? (isAr ? "البائعون المتصلون فقط" : "Online Sellers Only") : (isAr ? "إظهار البائعين المتصلين فقط" : "Show Online Sellers Only")}
                 </Button>
               </div>
@@ -5509,7 +5825,7 @@ export function UsdtExchangePage({
           <Link href={demandListingIntent ? `/usdt-exchange/requests/${encodeURIComponent(demandListingIntent)}` : buyRequestsHref} className={requestPrimary}>
             {currencyText(demandListingIntent ? (isAr ? "العودة إلى طلب USDT" : "Return to the USDT request") : (isAr ? "طلبات الشراء" : "Buy Requests"))}
           </Link>
-          <p className="mt-2 text-sm leading-6 text-gray-300">{currencyText(demandListingIntent ? (isAr ? "عد إلى الطلب بعد موافقة المالك على عرضك." : "Return to the request after your listing receives owner approval.") : interfaceAccess.canSell ? (isAr ? "تصفح طلبات المشترين وأرسل سعرك من عرضك المعتمد." : "Browse buyer requests and send your price from an approved listing.") : (isAr ? "انشر المبلغ المطلوب وراجع ردود البائعين المعتمدين." : "Post the amount you need and review responses from approved sellers."))}</p>
+          <p className="mt-2 text-sm leading-6 text-gray-300">{currencyText(demandListingIntent ? (isAr ? "بعد نشر عرضك، عد إلى طلب الشراء لإرسال سعرك." : "After publishing your listing, return to the buy request to send your price.") : interfaceAccess.canSell ? (isAr ? "تصفح طلبات المشترين وأرسل سعرك من عرضك المعتمد." : "Browse buyer requests and send your price from an approved listing.") : (isAr ? "انشر المبلغ المطلوب وراجع ردود البائعين المعتمدين." : "Post the amount you need and review responses from approved sellers."))}</p>
         </div> : null}
         {sessionUser && hasBuyerRole ? <MarketplacePriceAlertPanel key={sessionUser.id} userId={sessionUser.id} isAr={isAr} /> : null}
         <div id="buyer-marketplace-listings" tabIndex={desktopBuyerNavigation ? -1 : undefined} className={cn("mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2 min-[1440px]:grid-cols-3", desktopBuyerNavigation && "scroll-mt-24")}>
@@ -5553,8 +5869,8 @@ export function UsdtExchangePage({
                 {isAr ? "يمكن للبائعين المعتمدين إنشاء عرض من لوحة البائع." : "Approved sellers can create a listing from their Seller Dashboard."}
               </p>
               {canAccessListingCreation ? (
-                <Button type="button" className="mt-4" onClick={() => scrollToCreateListingSection()}>
-                  {isAr ? "إنشاء عرض" : "Create Listing"}
+                <Button variant="exchange" type="button" className="mt-4 seller-cta" onClick={() => scrollToCreateListingSection()}>
+                  <CreateListingLabel>{isAr ? "إنشاء عرض" : "Create Listing"}</CreateListingLabel>
                 </Button>
               ) : null}
             </CardContent>
@@ -5565,7 +5881,7 @@ export function UsdtExchangePage({
           <div className="mt-4 flex justify-center">
             <Button
               type="button"
-              variant="secondary"
+              variant="exchange-secondary"
               onClick={() => setMobileVisibleListingsCount((prev) => prev + MOBILE_MARKETPLACE_BATCH_SIZE)}
             >
               {isAr ? "عرض المزيد" : "Load More Listings"}
@@ -5615,6 +5931,7 @@ export function UsdtExchangePage({
             commissionPayMessage,
             commissionPayMessageFeedbackKey,
             commissionPayOpen,
+            commissionCheckoutOpen,
             commissionPayableAmountDue,
             commissionPayerType,
             commissionQrDataUrl,
@@ -5625,7 +5942,19 @@ export function UsdtExchangePage({
             deferredSellerPanelsReady,
             evidenceUploading,
             groupedActivityHistory,
-            onCommissionSettled: () => { void refreshSellerWorkspace(); },
+            onCommissionSettled: async () => {
+              // The checkout receipt owns automatic-payment feedback and focus.
+              // Preserve unrelated action errors and explicit historical TxID feedback.
+              const clearCommissionFeedback = () => setSellerWorkspaceMessage((current) => [
+                "Payment status updated. Select the next outstanding commission when you are ready.",
+                "Payment verified. All commission dues are settled.",
+                "تم تحديث حالة الدفع. اختر العمولة التالية المستحقة عندما تكون مستعدًا.",
+                "تم التحقق من الدفع وتسوية جميع العمولات المستحقة.",
+              ].includes(current ?? "") ? null : current);
+              clearCommissionFeedback();
+              await refreshSellerWorkspace({ suppressCommissionSettlementMessage: true });
+              clearCommissionFeedback();
+            },
             handleCommissionPayNow,
             handleOpenTradeRoom,
             handlePrefetchTradeRoom,
@@ -5637,6 +5966,7 @@ export function UsdtExchangePage({
             isMobileViewport,
             isWorkspaceWidgetsLoading,
             desktopNavigation: desktopSellerNavigation,
+            showWelcomeHero: !hasSignatureWelcome,
             purchaseRequestsState: desktopSellerNavigation ? purchaseRequestsState : "ready",
             onRetryPurchaseRequests: () => {
               setPurchaseRequestsState("loading");
@@ -5869,10 +6199,10 @@ export function UsdtExchangePage({
             </p>
             <div className={`mt-5 flex flex-wrap gap-3 ${isAr ? "md:justify-end" : ""}`}>
               <a href="#marketplace">
-                <Button>{isAr ? "ابدأ التداول" : "Start Trading"}</Button>
+                <Button variant="exchange">{isAr ? "ابدأ التداول" : "Start Trading"}</Button>
               </a>
               {WHATSAPP_URL ? <a href={WHATSAPP_URL} target="_blank" rel="noreferrer">
-                <Button variant="secondary" className="gap-2">
+                <Button variant="exchange-secondary" className="gap-2">
                   <MessageCircle className="h-4 w-4" />
                   {isAr ? "تواصل عبر واتساب" : "Contact on WhatsApp"}
                 </Button>
@@ -5897,12 +6227,13 @@ export function UsdtExchangePage({
                   <h3 className="text-lg font-semibold text-white">{isAr ? "إزالة العرض" : "Remove listing"}</h3>
                   <p className="mt-1 text-xs text-[#9CA3AF]">{currencyText(isAr ? "يتم تسجيل سبب الإزالة للشفافية." : `Removing ${shortListingRef(removalListing)} is recorded for marketplace accountability.`)}</p>
                 </div>
-                <button type="button" aria-label={isAr ? "إغلاق نافذة إزالة العرض" : "Close removal dialog"} onClick={() => setRemovalListing(null)} className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/20 text-[#D1D5DB] transition hover:border-[#C9A227] hover:text-[#C9A227]">
+                <button type="button" aria-label={isAr ? "إغلاق نافذة إزالة العرض" : "Close removal dialog"} onClick={() => setRemovalListing(null)} className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/20 text-[#D1D5DB] transition hover:border-[#A9D8F3] hover:text-[#A9D8F3]">
                   <X className="h-4 w-4" />
                 </button>
               </div>
               <div className="mt-4 space-y-3">
                 {removalError ? <ActionFeedback revealKey={removalErrorFeedbackKey} as="p" role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-100">{currencyText(removalError)}</ActionFeedback> : null}
+                {listingMutationNeedsRefresh ? <Button type="button" variant="exchange-secondary" disabled={isReloadingListings} onClick={() => void reloadSellerListings()}>{isReloadingListings ? (isAr ? "جارٍ إعادة التحميل..." : "Reloading...") : (isAr ? "إعادة تحميل العروض" : "Reload listings")}</Button> : null}
                 <div>
                   <label htmlFor="removal-reason" className="text-xs font-semibold uppercase tracking-[0.12em] text-[#FDE68A]">{isAr ? "السبب" : "Reason"} <span className="text-red-300">*</span></label>
                   <select
@@ -5932,16 +6263,16 @@ export function UsdtExchangePage({
                   />
                 </div>
                 <div className="flex gap-2 pt-1">
-                  <Button
+                  <Button variant="exchange"
                     type="button"
                     className="w-full"
-                    disabled={!validateListingChangeReason({ reason: removalReason, explanation: removalExplanation }).ok || listingActionKey === `${removalListing.id}:delete`}
+                    disabled={!validateListingChangeReason({ reason: removalReason, explanation: removalExplanation }).ok || isListingActionBusy()}
                     data-feedback-submit
                     onClick={() => void confirmSellerListingRemoval()}
                   >
                     {listingActionKey === `${removalListing.id}:delete` ? (isAr ? "جارٍ الإزالة..." : "Removing...") : (isAr ? "إزالة العرض" : "Remove Listing")}
                   </Button>
-                  <Button type="button" variant="secondary" className="w-full" onClick={() => setRemovalListing(null)}>{isAr ? "إلغاء" : "Cancel"}</Button>
+                  <Button type="button" variant="exchange-secondary" className="w-full" onClick={() => setRemovalListing(null)}>{isAr ? "إلغاء" : "Cancel"}</Button>
                 </div>
               </div>
             </div>

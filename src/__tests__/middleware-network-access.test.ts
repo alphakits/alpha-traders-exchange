@@ -52,6 +52,34 @@ describe("VPN checks cannot be skipped through application entry points", () => 
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe("https://www.alphatraders.co.il/en/login?redirectTo=%2Fen%2Fdashboard");
   });
+  it.each([
+    ["8.8.8.8", "Mozilla/5.0 (iPhone) CriOS/145 Mobile Safari/604.1", "en"],
+    ["2606:4700:4700::1111", "Mozilla/5.0 (Linux; Android 15) Chrome/145 Mobile", "ar"],
+    ["::ffff:8.8.8.8", "Mozilla/5.0 (iPhone) Version/26 Mobile Safari/605.1.15", "ar"],
+  ])("keeps sign-in and origin checks on a shared ISP address %s", async (address, browser, locale) => {
+    vi.stubEnv("VERCEL", ""); vi.stubEnv("VERCEL_ENV", "");
+    vi.stubEnv("RAILWAY_PROJECT_ID", "test-project"); vi.stubEnv("RAILWAY_ENVIRONMENT_ID", "test-env");
+    vi.stubEnv("ALPHA_TRUSTED_INGRESS", "railway-public");
+    vi.stubEnv("ALPHA_NETWORK_ACCESS_MODE", "vpn-tor");
+    vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "ipregistry");
+    vi.stubEnv("IPREGISTRY_API_KEY", `middleware-isp-test-${++key}`);
+    fetchMock.mockResolvedValue(Response.json({
+      ip: address.replace(/^::ffff:/, ""), connection: { type: "isp" },
+      security: { is_vpn: true, is_proxy: false, is_tor: false, is_relay: false, is_cloud_provider: false, is_threat: false },
+    }));
+    const headers = { "user-agent": browser, "x-real-ip": address, "x-forwarded-for": "1.1.1.1", "x-vercel-forwarded-for": "1.1.1.1" };
+    const login = await middleware(request(`/${locale}/login`, "GET", headers));
+    expect(login.headers.get("x-middleware-next")).toBe("1");
+    expect(login.headers.get("set-cookie")).toBeNull();
+    const path = `/${locale}/usdt-exchange`;
+    const exchange = await middleware(request(path, "GET", headers));
+    expect(exchange.status).toBe(307);
+    expect(exchange.headers.get("location")).toBe(`https://www.alphatraders.co.il/${locale}/login?redirectTo=${encodeURIComponent(path)}`);
+    const rejected = await middleware(request("/api/auth/login", "POST", { ...headers, origin: "https://attacker.example" }));
+    expect(rejected.status).toBe(403);
+    expect(await rejected.json()).toEqual({ error: "Invalid request origin." });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it("admits normal Safari through a verified Apple relay while preserving the sign-in gate", async () => {
     vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "ipregistry");
     vi.stubEnv("IPREGISTRY_API_KEY", `middleware-relay-key-${++key}`);

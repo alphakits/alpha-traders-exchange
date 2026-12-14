@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getCurrentSessionUser } from "@/lib/auth";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 import { isTwilioSendEnabled } from "@/lib/notification-platform";
 import { buildPageMetadata } from "@/lib/seo";
 import { AccountSettingsPanel } from "@/components/settings/account-settings-panel";
@@ -28,11 +28,12 @@ export default async function SettingsPage({ params, searchParams }: { params: P
   const user = await getCurrentSessionUser();
   if (!user) redirect(`/${locale}/login?redirectTo=/${locale}/settings`);
   const sellerBankAccess = hasSellerOperationalAccess(user);
+  const channels = getPhoneVerificationChannels();
   return (
     <AccountSettingsPanel
       locale={locale === "ar" ? "ar" : "en"}
-      phoneVerificationEnabled={isMarketplacePhoneVerificationRequired()}
-      phoneVerificationChannels={getPhoneVerificationChannels()}
+      phoneVerificationEnabled={isMarketplacePhoneVerificationRequired() || isMarketplaceWhatsAppVerificationRequired() || channels.whatsapp}
+      phoneVerificationChannels={channels}
       smsDeliveryEnabled={isTwilioSendEnabled()}
       initialTab={query.tab === "security" ? "security" : query.tab === "profile"
         ? "profile"

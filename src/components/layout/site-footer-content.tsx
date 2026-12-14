@@ -1,5 +1,6 @@
 "use client";
 
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { canShowInterfaceLink, getInterfaceAccess, type InterfaceSessionUser } from "@alpha-traders/contracts";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { brandText, currencyText } from "@/components/ui/currency-text";
@@ -159,6 +160,7 @@ function FooterNavSection({ section, locale }: { section: FooterSection; locale:
       <ul className="space-y-2">
         {section.items.map((item) => {
           const Icon = item.icon;
+          const isCreateListing = item.href.includes("#create-listing");
           // Native navigation preserves the section through an HTTP sign-in
           // redirect. Client-router redirects discard the original fragment.
           const documentNavigation = item.href.includes("#") && isProtectedPage(item.href);
@@ -168,13 +170,15 @@ function FooterNavSection({ section, locale }: { section: FooterSection; locale:
               <NavigationLink
                 href={documentNavigation ? `/${locale}${item.href}` : item.href}
                 {...(documentNavigation ? {} : { locale })}
-                className="group inline-flex min-h-11 items-center gap-2 text-sm text-[#B9C0CD] transition-colors hover:text-white md:min-h-0"
+                className={isCreateListing ? "seller-cta seller-cta-inline inline-flex items-center" : "group inline-flex min-h-11 items-center gap-2 text-sm text-[#B9C0CD] transition-colors hover:text-white md:min-h-0"}
               >
+                {isCreateListing ? <CreateListingLabel>{isAr ? item.ar : item.en}</CreateListingLabel> : <>
                 <Icon className="h-3.5 w-3.5 text-[#C9A227]/80 transition-transform duration-200 group-hover:translate-x-0.5" />
                 <span className="relative">
                   {currencyText(isAr ? item.ar : item.en)}
                   <span className="pointer-events-none absolute -bottom-0.5 left-0 h-px w-full origin-left scale-x-0 bg-[#C9A227]/80 transition-transform duration-200 group-hover:scale-x-100" />
                 </span>
+                </>}
               </NavigationLink>
             </li>
           );
@@ -374,7 +378,13 @@ export function SiteFooterContent({ locale, whatsappUrl }: { locale: AppLocale; 
 
       <div className="relative border-t border-white/10 bg-black/40">
         <div className="section-container flex flex-col gap-2 py-4 text-xs text-[#B8BFCC] md:flex-row md:items-center md:justify-between">
-          <p>© {year}{brandText(" Alpha Traders")}</p>
+          <div className="space-y-1">
+            <p>© {year}{brandText(" Alpha Traders")}</p>
+            <p>
+              {isAr ? "المشغّل المسجّل" : "Registered business operator"}{" "}
+              <bdi lang="he" dir="rtl">גוזין מארק</bdi>
+            </p>
+          </div>
           <p>{isAr ? "مبني للمتداولين المحترفين. صُنع بدقة. الإصدار 1.3" : "Built for Professional Traders. Made with precision. Version 1.3"}</p>
           <FooterConnectionCheck isAr={isAr} />
         </div>

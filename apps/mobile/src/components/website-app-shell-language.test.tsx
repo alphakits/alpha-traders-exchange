@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   loadTokens: vi.fn(),
   canOpenURL: vi.fn(),
   openURL: vi.fn(),
+  getPresented: vi.fn(), dismissNotification: vi.fn(), postMessage: vi.fn(), uuid: vi.fn(),
+  appState: "active",
+  onAppState: null as ((state: string) => void) | null,
   props: null as WebViewProps | null,
   launchReady: null as (() => void) | null,
 }));
@@ -22,7 +25,9 @@ vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Image: () => null,
   Pressable: ({ children }: PropsWithChildren) => children,
-  AppState: { currentState: "active", addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: { get currentState() { return mocks.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
+    mocks.onAppState = listener; return { remove: vi.fn() };
+  } },
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
   Linking: { canOpenURL: mocks.canOpenURL, openURL: mocks.openURL },
   Platform: { OS: "ios" },
@@ -34,10 +39,20 @@ vi.mock("./launch-screen", () => ({ LaunchScreen: ({ onReady }: { onReady: () =>
   return <div data-testid="launch-screen" />;
 } }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: PropsWithChildren) => children }));
-vi.mock("react-native-webview", () => ({ default: (props: WebViewProps) => { mocks.props = props; return null; } }));
+vi.mock("react-native-webview", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return { default: forwardRef<unknown, WebViewProps>((props, ref) => {
+    mocks.props = props;
+    useImperativeHandle(ref, () => ({ postMessage: mocks.postMessage, injectJavaScript: vi.fn(), reload: vi.fn() }));
+    return null;
+  }) };
+});
+vi.mock("expo-crypto", () => ({ randomUUID: mocks.uuid }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.2.0" } } }));
 vi.mock("expo-status-bar", () => ({ StatusBar: () => null }));
 vi.mock("expo-notifications", () => ({
+  getPresentedNotificationsAsync: mocks.getPresented,
+  dismissNotificationAsync: mocks.dismissNotification,
   getLastNotificationResponse: () => null,
   addNotificationResponseReceivedListener: () => ({ remove: vi.fn() }),
   addNotificationReceivedListener: () => ({ remove: vi.fn() }),
@@ -76,6 +91,11 @@ beforeEach(() => {
   mocks.values.clear();
   mocks.props = null;
   mocks.launchReady = null;
+  mocks.appState = "active";
+  mocks.onAppState = null;
+  mocks.getPresented.mockResolvedValue([]);
+  mocks.dismissNotification.mockResolvedValue(undefined);
+  mocks.uuid.mockImplementation(() => `random-${mocks.uuid.mock.calls.length}`);
   mocks.values.set("alpha.mobile.website.session-migrated.v1", "1");
   mocks.getItem.mockImplementation(async (key: string) => mocks.values.get(key) ?? null);
   mocks.setItem.mockImplementation(async (key: string, value: string) => { mocks.values.set(key, value); });
@@ -209,3 +229,65 @@ describe("Trade Room native refresh gesture isolation", () => {
   });
 });
 
+
+
+describe("native Notification Center bridge integration", () => {
+  const revision = "2026-11-28T10:00:00.000Z";
+  const presented = { request: { identifier: "exact-os-card", content: { data: {
+    userId: "test-user", notificationId: "notice-1", notificationRevision: revision,
+  } } } };
+  const sendMessage = (message: object, url = `${origin}/en/notifications`) => mocks.props?.onMessage?.({
+    nativeEvent: { url, data: JSON.stringify(message) },
+  } as WebViewMessageEvent);
+  const start = async () => {
+    mocks.getPresented.mockResolvedValue([presented]);
+    render(<WebsiteAppShell />);
+    await waitFor(() => expect(mocks.props).not.toBeNull());
+    await act(async () => sendMessage({ type: "alpha.web.session", version: 1, authenticated: true,
+      userId: "test-user", bridgeSessionId: "document-1", locale: "en" }));
+    const request = mocks.postMessage.mock.calls.map(([data]) => JSON.parse(data as string))
+      .find(message => message.type === "alpha.native.notification-state-request");
+    expect(request).toMatchObject({ userId: "test-user", bridgeSessionId: "document-1", notificationIds: ["notice-1"] });
+    return { type: "alpha.web.notification-state", version: 1, userId: "test-user",
+      bridgeSessionId: "document-1", requestId: request.requestId,
+      notifications: [{ id: "notice-1", revision, isRead: true }] };
+  };
+
+  it("requires a trusted document and matching canonical handshake before an individual OS dismissal", async () => {
+    const response = await start();
+    expect(mocks.dismissNotification).not.toHaveBeenCalled();
+    await act(async () => sendMessage(response, "https://attacker.example/en/notifications"));
+    await act(async () => sendMessage({ ...response, requestId: "guessed" }));
+    expect(mocks.dismissNotification).not.toHaveBeenCalled();
+    await act(async () => sendMessage(response));
+    expect(mocks.dismissNotification).toHaveBeenCalledExactlyOnceWith("exact-os-card");
+  });
+
+  it.each(["logout", "navigation", "failure", "process-recovery", "background"])(
+    "invalidates a delayed canonical response on %s", async transition => {
+      const response = await start();
+      await act(async () => {
+        if (transition === "logout") sendMessage({ type: "alpha.web.session", version: 1, authenticated: false, locale: "en" });
+        if (transition === "navigation") mocks.props?.onLoadStart?.({ nativeEvent: { url: `${origin}/en/login` } } as never);
+        if (transition === "failure") mocks.props?.onError?.({ nativeEvent: { url: `${origin}/en/notifications` } } as never);
+        if (transition === "process-recovery") mocks.props?.onRenderProcessGone?.({} as never);
+        if (transition === "background") { mocks.appState = "background"; mocks.onAppState?.("background"); }
+        sendMessage(response);
+      });
+      expect(mocks.dismissNotification).not.toHaveBeenCalled();
+    });
+
+  it("rechecks on foreground without treating the current badge as read authority", async () => {
+    const response = await start();
+    await act(async () => sendMessage({ ...response, notifications: [{ id: "notice-1", revision, isRead: false }] }));
+    expect(mocks.dismissNotification).not.toHaveBeenCalled();
+    await act(async () => { mocks.appState = "background"; mocks.onAppState?.("background"); });
+    await act(async () => { mocks.appState = "active"; mocks.onAppState?.("active"); });
+    const requests = mocks.postMessage.mock.calls.map(([data]) => JSON.parse(data as string))
+      .filter(message => message.type === "alpha.native.notification-state-request");
+    expect(requests).toHaveLength(2);
+    expect(requests[1].requestId).not.toBe(response.requestId);
+    await act(async () => sendMessage({ ...response, requestId: requests[1].requestId }));
+    expect(mocks.dismissNotification).toHaveBeenCalledExactlyOnceWith("exact-os-card");
+  });
+});

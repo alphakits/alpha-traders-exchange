@@ -1,6 +1,6 @@
 import { BrandedText as Text } from "../src/components/branded-text";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { Redirect, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { normalizePhoneVerificationCodeInput, type MobileNotificationPreferencesUpdateRequest } from "@alpha-traders/contracts";
@@ -15,6 +15,7 @@ import { useAuth } from "../src/auth/auth-context";
 import { GoldButton } from "../src/components/gold-button";
 import { LanguageSwitch } from "../src/components/language-switch";
 import { NativePageShell } from "../src/components/native-page-shell";
+import { trustedWebUrl } from "../src/navigation/trusted-web-links";
 import { useLocale } from "../src/i18n/locale-context";
 import { useBiometricLock } from "../src/security/biometric-lock-context";
 import { AccountProfilePanel } from "../src/screens/account-profile-panel";
@@ -49,7 +50,7 @@ export default function SettingsScreen() {
   const queryClient = useQueryClient();
   const [phone, setPhone] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
-  const [phoneChannel, setPhoneChannel] = useState<"sms" | "whatsapp">("sms");
+  const [chosenPhoneChannel, setPhoneChannel] = useState<"sms" | "whatsapp">("sms");
   const [phoneSentTo, setPhoneSentTo] = useState<string | null>(null);
   const [phoneCooldown, setPhoneCooldown] = useState(0);
   useEffect(() => {
@@ -66,6 +67,9 @@ export default function SettingsScreen() {
     queryFn: ({ signal }) => requestWithSession((tokens, requestLocale) =>
       getMobileNotificationPreferences(tokens, requestLocale, signal)),
   });
+  const phoneChannels = notificationQuery.data?.capabilities.phoneVerificationChannels;
+  const phoneChannel = phoneChannels?.whatsapp && !phoneChannels.sms ? "whatsapp" : chosenPhoneChannel;
+  const channelAvailable = (channel: "sms" | "whatsapp") => channel === "whatsapp" ? phoneChannels?.whatsapp === true : phoneChannels?.sms !== false;
   const notificationMutation = useMutation({
     mutationFn: (preferences: MobileNotificationPreferencesUpdateRequest) => requestWithSession((tokens, requestLocale) =>
       updateMobileNotificationPreferences(tokens, requestLocale, preferences)),
@@ -113,6 +117,15 @@ export default function SettingsScreen() {
     },
   });
   if (status !== "authenticated" || !user) return <Redirect href="/(public)/login" />;
+
+  async function openWebVerification() {
+    const url = trustedWebUrl("accountVerification", locale);
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert(isAr ? "افتح رابط التحقق في المتصفح" : "Open this verification link in your browser", url);
+    }
+  }
 
   async function toggleBiometricLock() {
     const result = biometric.isEnabled ? await biometric.disable() : await biometric.enable();
@@ -169,8 +182,9 @@ export default function SettingsScreen() {
                   {isAr ? "توثيق رقم الهاتف" : "Verify phone number"}
                 </Text>
                 <Text style={[styles.body, isRTL && styles.rtlText]}>
-                  {isAr
-                    ? "أدخل رقمك بالصيغة الدولية، ثم أدخل الرمز المكوّن من 6 أرقام."
+                  {phoneChannels?.whatsapp && !phoneChannels.sms
+                    ? (isAr ? "أدخل رقمك بالصيغة الدولية. سيصلك الرمز في واتساب أو واتساب للأعمال." : "Enter your number in international format. Your code will arrive in WhatsApp or WhatsApp Business.")
+                    : isAr ? "أدخل رقمك بالصيغة الدولية، ثم أدخل الرمز المكوّن من 6 أرقام."
                     : "Enter your phone in international format, then enter the 6-digit code."}
                 </Text>
                 <TextInput
@@ -188,8 +202,8 @@ export default function SettingsScreen() {
                 />
                 <View style={[styles.phoneActions, isRTL && styles.rowReverse]}>
                   {(["sms", "whatsapp"] as const).map(channel => (
-                    <GoldButton key={channel} accessibilityLabel={channel === "sms" ? "SMS" : "WhatsApp"} accessibilityState={{ selected: phoneChannel === channel }} disabled={channel === "whatsapp" || phoneSendMutation.isPending || phoneVerifyMutation.isPending || notificationQuery.data?.capabilities.phoneVerificationChannels?.[channel] === false} variant={phoneChannel === channel ? "gold" : "outline"} onPress={() => setPhoneChannel(channel)} style={styles.phoneAction}>
-                      {channel === "sms" ? "SMS" : isAr ? "WhatsApp (غير متاح حاليًا)" : "WhatsApp (currently unavailable)"}
+                    <GoldButton key={channel} accessibilityLabel={channel === "sms" ? "SMS" : "WhatsApp"} accessibilityState={{ selected: phoneChannel === channel }} disabled={!channelAvailable(channel) || phoneSendMutation.isPending || phoneVerifyMutation.isPending} variant={phoneChannel === channel ? "gold" : "outline"} onPress={() => setPhoneChannel(channel)} style={styles.phoneAction}>
+                      {channel === "sms" ? "SMS" : "WhatsApp"}{!channelAvailable(channel) && (isAr ? " (غير متاح حاليًا)" : " (currently unavailable)")}
                     </GoldButton>
                   ))}
                 </View>
@@ -208,7 +222,7 @@ export default function SettingsScreen() {
                 />
                 <View style={[styles.phoneActions, isRTL && styles.rowReverse]}>
                   <GoldButton
-                    disabled={!phone.trim() || phoneVerifyMutation.isPending || phoneCooldown > 0 || notificationQuery.data.capabilities.phoneVerificationChannels?.[phoneChannel] === false}
+                    disabled={!phone.trim() || phoneVerifyMutation.isPending || phoneCooldown > 0 || !channelAvailable(phoneChannel)}
                     loading={phoneSendMutation.isPending}
                     onPress={() => {
                       setPhoneMessage(null);
@@ -245,9 +259,14 @@ export default function SettingsScreen() {
             ) : !notificationQuery.data.capabilities.phoneVerification ? (
               <Text style={[styles.status, isRTL && styles.rtlText]}>
                 {isAr
-                  ? "التحقق من البريد الإلكتروني هو طريقة التحقق الوحيدة المفعّلة حاليًا. التحقق عبر الهاتف ورسائل SMS متوقفان."
-                  : "Email verification is the only verification method currently enabled. Phone verification and SMS are off."}
+                  ? "التحقق من رقم الهاتف غير متاح في التطبيق حاليًا."
+                  : "Phone verification is currently unavailable in the app."}
               </Text>
+            ) : null}
+            {!notificationQuery.data.phone.verified ? (
+              <GoldButton variant="outline" onPress={openWebVerification}>
+                {isAr ? "افتح التحقق من الحساب على الموقع" : "Open account verification on the website"}
+              </GoldButton>
             ) : null}
             <View style={styles.whatsappPanel}>
               <Text style={[styles.preferenceLabel, isRTL && styles.rtlText]}>WhatsApp Business</Text>

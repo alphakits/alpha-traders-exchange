@@ -5,8 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
+  scheduleListingPublicationEmails: vi.fn(),
   getUsdtIlsReferenceRate: vi.fn(),
-  createMarketplaceListing: vi.fn(),
+  createMarketplaceListingWithOutcome: vi.fn(),
   canPublishListings: vi.fn(),
   checkSharedRateLimit: vi.fn(),
   getMarketplaceListingById: vi.fn(),
@@ -17,8 +18,12 @@ const mocks = vi.hoisted(() => ({
   updateSellerAvailabilityStatus: vi.fn(),
 }));
 
+vi.mock("@/lib/marketplace-email-events", () => ({
+  scheduleListingPublicationEmails: mocks.scheduleListingPublicationEmails,
+}));
+
 vi.mock("@/lib/alpha-exchange-store", () => ({
-  createMarketplaceListing: mocks.createMarketplaceListing,
+  createMarketplaceListingWithOutcome: mocks.createMarketplaceListingWithOutcome,
   canPublishListings: mocks.canPublishListings,
   getMarketplaceListingById: mocks.getMarketplaceListingById,
   getMyMarketplaceListings: mocks.getMyMarketplaceListings,
@@ -92,7 +97,7 @@ function listing(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getUsdtIlsReferenceRate.mockReset().mockResolvedValue(3.05437);
-  mocks.createMarketplaceListing.mockReset().mockResolvedValue(listing());
+  mocks.createMarketplaceListingWithOutcome.mockReset().mockResolvedValue({ listing: listing(), created: true });
   mocks.updateMarketplaceListingForSeller.mockReset().mockResolvedValue(listing());
   mocks.requireMobileApiUser.mockResolvedValue({
     user: {
@@ -122,21 +127,52 @@ beforeEach(() => {
 });
 
 describe("mobile seller workspace routes", () => {
-  function submitListing(action: "create" | "update", price: string) {
+  function submitListing(action: "create" | "update", price: string, fields: Record<string, unknown> = {}) {
     const body = {
       action: "update", availableAmount: "1000", price, currency: "ILS", network: "TRC20",
       paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
       acceptedCommissionPolicy: true, expirationHours: 24, changeReason: "Price updated",
-      changeExplanation: "Update the listing price.",
+      changeExplanation: "Update the listing price.", ...fields,
     };
     return action === "create"
       ? POST(new NextRequest("https://www.alphatraders.co.il/api/mobile/v1/seller/listings", { method: "POST", headers, body: JSON.stringify(body) }))
       : PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", body), { params: Promise.resolve({ listingId: "listing-own" }) });
   }
 
+  it.each(["create", "update"] as const)("preserves three bank names on a native transfer listing %s and rejects a fourth", async action => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    const bankName = "Bank Leumi, Bank Hapoalim, Discount";
+    const fields = { bankName, paymentMethods: ["Bank Transfer"], bankAccountId: "bank-1" };
+    const result = await submitListing(action, "3.20", fields);
+    expect(result.status).toBe(action === "create" ? 201 : 200);
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
+    expect(mutation).toHaveBeenLastCalledWith(expect.objectContaining({ bankName }));
+    mutation.mockClear();
+    expect((await submitListing(action, "3.20", { ...fields, bankName: bankName + ", Yahav" })).status).toBe(400);
+    expect((await submitListing(action, "3.20", { ...fields, paymentMethods: ["Cardless ATM Withdrawal"] })).status).toBe(400);
+    expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("returns a live listing and schedules its publication emails on native publish", async () => {
+    const response = await submitListing("create", "3.20");
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({ listing: { id: "listing-own", status: "active" } });
+    expect(mocks.scheduleListingPublicationEmails).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "listing-own", approvalStatus: "approved" }));
+  });
+
+  it("returns an existing listing on a native publish retry without scheduling another email", async () => {
+    const clientOperationId = crypto.randomUUID();
+    mocks.createMarketplaceListingWithOutcome.mockResolvedValueOnce({ listing: listing(), created: false });
+    const response = await submitListing("create", "3.20", { clientOperationId });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ listing: { id: "listing-own" } });
+    expect(mocks.createMarketplaceListingWithOutcome).toHaveBeenCalledWith(expect.objectContaining({ clientOperationId }));
+    expect(mocks.scheduleListingPublicationEmails).not.toHaveBeenCalled();
+  });
+
   it.each(["create", "update"] as const)("validates native %s at the same rounded settlement ceiling as web", async (action) => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());
-    const mutation = action === "create" ? mocks.createMarketplaceListing : mocks.updateMarketplaceListingForSeller;
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
     for (const price of ["3.40", "3.404"]) {
       const response = await submitListing(action, price);
       expect(response.status).toBe(action === "create" ? 201 : 200);
@@ -148,6 +184,20 @@ describe("mobile seller workspace routes", () => {
     mocks.getUsdtIlsReferenceRate.mockRejectedValue(new FxReferenceUnavailableError());
     expect((await submitListing(action, "3.20")).status).toBe(503);
     expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it.each(["create", "update"] as const)("returns account verification recovery when the seller cannot %s", async action => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    const mutation = action === "create" ? mocks.createMarketplaceListingWithOutcome : mocks.updateMarketplaceListingForSeller;
+    mutation.mockRejectedValueOnce(Object.assign(new Error("details for internal use"), {
+      name: "TradeBlockedError", code: "WHATSAPP_VERIFICATION_REQUIRED",
+    }));
+    const response = await submitListing(action, "3.20");
+    expect(response.status).toBe(403);
+    const { error } = await response.json();
+    expect(error.code).toBe("WHATSAPP_VERIFICATION_REQUIRED");
+    expect(error.message).toMatch(/https:\/\/www\.alphatraders\.co\.il\/(ar|en)\/verify-account/);
+    expect(error.message).not.toContain("details for internal use");
   });
 
   it("refuses resumption without a quote but still permits pausing", async () => {
@@ -227,6 +277,24 @@ describe("mobile seller workspace routes", () => {
       "private-phone-marker",
     ]) {
       expect(serialized).not.toContain(privateValue);
+    }
+  });
+
+  it("offers a verification route only to sellers who need WhatsApp proof to publish", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
+    try {
+      mocks.getSellerListingWorkspaceSummary.mockResolvedValue({ canCreateListing: false });
+      const unverified = await GET(collectionRequest());
+      expect((await unverified.json()).summary).toMatchObject({ canCreateListing: false, requiresWhatsAppVerification: true });
+      const verifiedAt = "2026-10-01T10:00:00Z";
+      const phone = "+972501234567";
+      mocks.requireMobileApiUser.mockResolvedValueOnce({ user: {
+        id: "seller-1", verifiedPhone: phone, phoneVerifiedAt: verifiedAt, whatsappPhoneVerification: { phone, verifiedAt },
+      } });
+      const restricted = await GET(collectionRequest());
+      expect((await restricted.json()).summary).not.toHaveProperty("requiresWhatsAppVerification");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

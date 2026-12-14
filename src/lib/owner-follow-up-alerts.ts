@@ -6,6 +6,21 @@ import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 export const OWNER_FOLLOW_UP_REASON = "owner_follow_up_v1:";
 export const COMMISSION_FOLLOW_UP_DELAY_MS = 15 * 60_000;
 
+/**
+ * Verification retries are observations of one payment episode, not new events.
+ * Accept legacy v1 reasons so an existing read/archived alert remains acknowledged.
+ */
+export function ownerFollowUpEventKey(reason?: string): string | undefined {
+  if (!reason?.startsWith(OWNER_FOLLOW_UP_REASON)) return undefined;
+  const prefix = OWNER_FOLLOW_UP_REASON + "commission:";
+  if (!reason.startsWith(prefix)) return reason;
+  const parts = reason.slice(prefix.length).split(":");
+  if (parts.length < 3 || !parts[0]) return reason;
+  const [commissionId, status, ...submittedAt] = parts;
+  if (!["submission", "undefined", "null", "pending_verification", "failed", "verified"].includes(status)) return reason;
+  return prefix + commissionId + ":submission:" + submittedAt.join(":");
+}
+
 export type OwnerFollowUpAlert = {
   reason: string;
   title: string;
@@ -70,7 +85,7 @@ export function ownerFollowUpAlerts(
     if (!failed && !delayed) continue;
     const reference = formatCommissionId(commission.displayNumber, commission.id);
     alerts.push({
-      reason: `${OWNER_FOLLOW_UP_REASON}commission:${commission.id}:${commission.paymentVerificationStatus}:${commission.paymentSubmittedAt ?? ""}`,
+      reason: `${OWNER_FOLLOW_UP_REASON}commission:${commission.id}:submission:${commission.paymentSubmittedAt?.trim() ?? ""}`,
       title: "Action required: commission verification",
       titleAr: "إجراء مطلوب: التحقق من دفعة عمولة",
       message: failed

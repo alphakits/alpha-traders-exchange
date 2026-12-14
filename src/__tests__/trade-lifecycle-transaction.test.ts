@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
-import { AlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
+import { AlphaExchangeRepository, type ExchangeDatabaseClient } from "@/lib/alpha-exchange-repository";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
 const at = "2026-10-17T00:00:00.000Z";
@@ -26,12 +26,77 @@ function fixture(fail?: (sql: string) => Error | undefined) {
     return { rows: [] };
   });
   const release = vi.fn();
-  const repo = new AlphaExchangeRepository({ connect: vi.fn().mockResolvedValue({ query, release }), query: vi.fn(), on: vi.fn() } as unknown as Pool);
+  const poolQuery = vi.fn();
+  const repo = new AlphaExchangeRepository({ connect: vi.fn().mockResolvedValue({ query, release }), query: poolQuery, on: vi.fn() } as unknown as Pool);
   vi.spyOn(repo, "ensureReady").mockResolvedValue();
-  return { repo, query, release };
+  return { repo, query, poolQuery, release };
 }
 
 describe("canonical trade lifecycle transaction", () => {
+
+  it.each(["commit", "close"] as const)("binds policy reads to the held connection and revokes the handle after %s", async finish => {
+    const { repo, query, poolQuery } = fixture();
+    const tx = (await repo.beginTradeLifecycleTransaction(["purchase_requests"]))!;
+    const client = tx.databaseClient!;
+    await client.query("select 1 as policy_probe");
+    expect(query).toHaveBeenCalledWith("select 1 as policy_probe");
+    expect(poolQuery).not.toHaveBeenCalled();
+    if (finish === "commit") await tx.commit(tx.snapshot, { selectedTables: ["purchase_requests"] });
+    else await tx.close();
+    const calls = query.mock.calls.length;
+    expect(() => client.query("select 2 as stale_probe")).toThrow("closed or read-only");
+    expect(query).toHaveBeenCalledTimes(calls);
+  });
+
+  it("does not expose a released connection through a lightweight committed retry", async () => {
+    const { repo, query, release } = fixture();
+    const original = query.getMockImplementation()!;
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      const result = await original(sql, values);
+      if (sql.includes("json_agg")) Object.assign(result.rows[0], { read_only_retry: true });
+      return result;
+    });
+    const tx = (await repo.beginTradeLifecycleTransaction(["purchase_requests"], "target", "completed"))!;
+    expect(release).toHaveBeenCalledExactlyOnceWith(false);
+    const calls = query.mock.calls.length;
+    expect(() => tx.databaseClient!.query("select 1")).toThrow("closed or read-only");
+    expect(query).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([false, true])("scopes rebase policy reads to the canonical connection and rolls back query errors (fail=%s)", async fail => {
+    const { repo, query, poolQuery } = fixture();
+    const tx = (await repo.beginTradeLifecycleTransaction(["purchase_requests"]))!;
+    const incoming = tx.snapshot;
+    await tx.close();
+    query.mockClear();
+    query.mockImplementation(async (sql: string) => {
+      if (sql === "select 1 as rebase_policy" && fail) throw new Error("Controlled rebase policy failure");
+      if (sql.includes("json_agg")) return { rows: [{ version: "13", purchase_requests: [request("first"), request("target"), request("last")] }] } as never;
+      if (sql.includes("select version::text")) return { rows: [{ version: "13" }] } as never;
+      return { rows: [] };
+    });
+    let captured: ExchangeDatabaseClient | undefined;
+    const save = repo.saveSnapshot(incoming, {
+      selectedTables: ["purchase_requests"], rebaseTables: ["purchase_requests"],
+      rebaseOnLatest: async (snapshot, client) => {
+        captured = client;
+        await client!.query("select 1 as rebase_policy");
+        return snapshot;
+      },
+    });
+    if (fail) await expect(save).rejects.toThrow("Controlled rebase policy failure");
+    else await save;
+    expect(query).toHaveBeenCalledWith("select 1 as rebase_policy");
+    expect(poolQuery).not.toHaveBeenCalled();
+    expect(query.mock.calls.some(([sql]) => /^(insert|update|delete)\b/i.test(sql))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => sql === "commit")).toBe(!fail);
+    expect(query.mock.calls.some(([sql]) => sql === "rollback")).toBe(fail);
+    const calls = query.mock.calls.length;
+    expect(() => captured!.query("select 2 as expired_rebase_policy")).toThrow("closed or read-only");
+    expect(query).toHaveBeenCalledTimes(calls);
+  });
+
+
   it.each([false, true])("rejects receipt bytes without a declared matching evidence row (selected=%s)", async selected => {
     const { repo, query, release } = fixture();
     const tx = (await repo.beginTradeLifecycleTransaction(["purchase_requests", "evidence"]))!;

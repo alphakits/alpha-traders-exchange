@@ -1,7 +1,7 @@
 import { classifyOwnerCommandFailure, requestOwnerCommandOnce } from "./owner-account-command";
 
 export type OwnerTradeAction = "force-complete" | "force-close" | "unlock-review" | "resolve-dispute";
-export type PendingTradeAction = { id: string; action: OwnerTradeAction; outcome: "pending" | "saved" | "unknown" };
+export type PendingTradeAction = { id: string; action: OwnerTradeAction; outcome: "pending" | "saved" | "unknown"; disputeId?: string; startedAt?: string };
 export const TRADE_ACTION_EVENT = "alpha-trade-action-change";
 const actions = ["force-complete", "force-close", "unlock-review", "resolve-dispute"];
 const inFlight = new Set<string>();
@@ -13,7 +13,7 @@ export function readPendingTradeAction(tradeId: string): PendingTradeAction | nu
   const raw = sessionStorage.getItem(key(tradeId));
   if (!raw) return null;
   const value = JSON.parse(raw);
-  if (!value || typeof value.id !== "string" || !actions.includes(value.action) || !["pending", "saved", "unknown"].includes(value.outcome)) throw new Error("Invalid action recovery state");
+  if (!value || typeof value.id !== "string" || !actions.includes(value.action) || !["pending", "saved", "unknown"].includes(value.outcome) || (value.disputeId !== undefined && typeof value.disputeId !== "string") || (value.startedAt !== undefined && (typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt))))) throw new Error("Invalid action recovery state");
   return value;
 }
 function save(tradeId: string, operation: PendingTradeAction | null) {
@@ -35,7 +35,7 @@ export async function executeTradeOwnerAction(input: {
   try {
     if (!input.tradeId || !actions.includes(input.action) || !input.reason.trim() || input.reason.trim().length > 1000
       || (input.action === "resolve-dispute" && !input.disputeId) || inFlight.has(input.tradeId) || readPendingTradeAction(input.tradeId)) return { outcome: "blocked" };
-    operation = { id: crypto.randomUUID(), action: input.action, outcome: "pending" };
+    operation = { id: crypto.randomUUID(), action: input.action, outcome: "pending", startedAt: new Date().toISOString(), ...(input.disputeId ? { disputeId: input.disputeId } : {}) };
     save(input.tradeId, operation);
   } catch { return { outcome: "blocked" }; }
   inFlight.add(input.tradeId);
@@ -51,7 +51,9 @@ export async function executeTradeOwnerAction(input: {
       : payload?.success === true;
     const outcome = result.ok ? acknowledged && !payload?.error ? "saved" : "unknown"
       : classifyOwnerCommandFailure(result.status, result.payload).outcome;
-    if (readPendingTradeAction(input.tradeId)?.id === operation.id) save(input.tradeId, outcome === "rejected" ? null : { ...operation, outcome });
+    try {
+      if (readPendingTradeAction(input.tradeId)?.id === operation.id) save(input.tradeId, outcome === "unknown" ? { ...operation, outcome } : null);
+    } catch { /* A storage failure cannot undo a canonical server acknowledgement. */ }
     return { outcome };
   } catch {
     try { if (readPendingTradeAction(input.tradeId)?.id === operation.id) save(input.tradeId, { ...operation, outcome: "unknown" }); } catch { /* Persisted pending marker still blocks repeats. */ }

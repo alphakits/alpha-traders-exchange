@@ -8,7 +8,7 @@ describe("FooterNewsletterSignup", () => {
   });
 
   it("submits an English newsletter request and clears the email", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true }) });
     vi.stubGlobal("fetch", fetchMock);
 
     render(<FooterNewsletterSignup locale="en" />);
@@ -33,7 +33,7 @@ describe("FooterNewsletterSignup", () => {
   });
 
   it("shows localized Arabic feedback when rate limited", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 429 });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 429, json: async () => ({ ok: false }) });
     vi.stubGlobal("fetch", fetchMock);
 
     render(<FooterNewsletterSignup locale="ar" />);

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getFirstActionableTradeForUser, getFirstActiveTradeForUser, getTradeRoomRequestForUserById, resolveTradeRoomRequestForNotification } from "@/lib/alpha-exchange-store";
+import { getFundedTradeForParticipant } from "@/lib/funded-trade-access";
+import { isMarketplaceWhatsAppVerificationRequired, needsMarketplacePhoneVerification } from "@/lib/phone-verification";
 import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
 import { buildTradeRoomDestination } from "@/lib/trade-room-destination";
 import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
@@ -7,13 +9,24 @@ import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
 export async function GET(request: NextRequest) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
-  if (emailVerificationRequired) return emailVerificationRequired;
 
   const { searchParams } = new URL(request.url);
   const includePending = searchParams.get("includePending") === "1" || searchParams.get("includePending") === "true";
   const sourceNotificationId = String(searchParams.get("notificationId") ?? "").trim() || null;
   const explicitRequestId = String(searchParams.get("requestId") ?? "").trim() || null;
+
+  if (explicitRequestId && isMarketplaceWhatsAppVerificationRequired() && needsMarketplacePhoneVerification(user)) {
+    const funded = await getFundedTradeForParticipant(user, explicitRequestId);
+    if (funded) {
+      return NextResponse.json({
+        activeRequestId: funded.id,
+        destination: buildTradeRoomDestination(funded, user.id),
+        reason: "explicit_request",
+      });
+    }
+  }
+  const verification = requireMarketplaceVerificationForTrading(user);
+  if (verification) return verification;
 
   if (explicitRequestId) {
     const resolvedRequest = await getTradeRoomRequestForUserById({

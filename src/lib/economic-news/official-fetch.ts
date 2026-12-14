@@ -68,8 +68,10 @@ export async function collectOfficialResults(events: CalendarEvent[], now: numbe
       try {
         if (url.endsWith("/news/current-releases")) {
           const index = await get(url);
-          const links = [...(index.html ?? "").matchAll(/href=["']([^"']*\/news\/\d{4}\/(?:gross-domestic-product|gdp)[^"']*advance[^"']*)["']/gi)]
-            .map(match => new URL(match[1], url!).href).filter(allowedOfficialUrl);
+          const estimate = seriesKey(event) === "official-bea-gdp-third" ? /-third-estimate(?:-|$)/i : /-advance(?:-|$)/i;
+          const links = [...(index.html ?? "").matchAll(/href=["']([^"']*\/news\/\d{4}\/(?:gross-domestic-product|gdp)[^"']*)["']/gi)]
+            .map(match => new URL(match[1], url!)).filter(link => link.host === "www.bea.gov"
+              && allowedOfficialUrl(link.href) && estimate.test(link.pathname)).map(link => link.href);
           if (!links.length) { result.pending.push(event.id); continue; }
           url = links[0];
         }

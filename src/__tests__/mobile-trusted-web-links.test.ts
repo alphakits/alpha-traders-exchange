@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { trustedWebUrl } from "../../apps/mobile/src/navigation/trusted-web-links";
 
 describe("native trusted website links", () => {
+  it.each(["en", "ar"] as const)("opens the account verification flow in %s", locale => {
+    expect(trustedWebUrl("accountVerification", locale)).toBe(`https://www.alphatraders.co.il/${locale}/verify-account`);
+  });
+
   it("keeps account and legal handoffs on the production origin", () => {
     expect(trustedWebUrl("forgotPassword", "ar")).toBe(
       "https://www.alphatraders.co.il/ar/forgot-password",

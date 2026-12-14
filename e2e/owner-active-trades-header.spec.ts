@@ -127,6 +127,11 @@ test.describe("Owner active trades in the shared website/app header", () => {
         await header.locator(`[data-trade-id="${fixturePrefix}${index}"]`).getByRole("link").click();
         await expect(page).toHaveURL(new RegExp(`/${locale}/trade-room/${fixturePrefix}${index}$`));
         await expect(page.locator("h1")).toContainText(`#TR-00970${index}`);
+        await expect(header).toHaveCount(0);
+        const exchange = page.getByRole("banner").getByRole("link", { name: locale === "ar" ? "العودة إلى السوق" : "Back to Exchange", exact: true });
+        await expect(exchange).toHaveAttribute("href", `/${locale}/usdt-exchange`);
+        await exchange.click();
+        await expect(page).toHaveURL(new RegExp(`/${locale}/usdt-exchange$`));
         await expect(trigger).toHaveAttribute("aria-expanded", "false");
         await expect(panel).toBeHidden();
       }
@@ -164,7 +169,8 @@ test.describe("Owner active trades in the shared website/app header", () => {
     const destination = await lastTrade.getAttribute("href");
     await lastTrade.click();
     await expect(page).toHaveURL(new RegExp(`${destination}$`));
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(header).toHaveCount(0);
+    await expect(page.getByRole("banner").getByRole("link", { name: "Back to Exchange", exact: true })).toBeVisible();
   });
 
   test("serves both active rooms to the owner without changing trade data", async ({ request }) => {

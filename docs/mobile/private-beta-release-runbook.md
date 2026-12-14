@@ -40,7 +40,7 @@ Record the commit SHA and retain the release-gate output. The production API at
 Do not copy production secrets or data into a preview environment.
 
 Production App Review accounts are created only with the ordinary registration,
-verification, seller-approval, listing, and owner-approval flows. Never expose
+verification, seller approval, and direct listing publication flows. Never expose
 or use production-disabled setup/testing routes as a reviewer backdoor.
 
 After the exact backend commit is deployed, run the credential-free public

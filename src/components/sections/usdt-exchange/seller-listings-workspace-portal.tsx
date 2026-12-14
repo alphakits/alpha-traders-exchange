@@ -1,12 +1,15 @@
 "use client";
 
 
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatListingCardUsdt } from "@alpha-traders/contracts";
 import { brandText, currencyText, moneyText } from "@/components/ui/currency-text";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { ActionFeedback } from "@/components/ui/action-feedback";
 import { listingMaximumForAvailableAmount, listingMaximumTracksAvailableAmount } from "@/lib/listing-trade-limits";
 import { isListingCommissionRequiredMessage } from "@/lib/listing-commission-policy";
+import { sellerListingHasTradeLock } from "@/lib/seller-listing-client";
+import { groupOwnTrades } from "@/lib/trades-workspace";
 
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { createPortal } from "react-dom";
@@ -18,7 +21,7 @@ import { GroupedDecimalInput } from "@/components/ui/grouped-decimal-input";
 import { Textarea } from "@/components/ui/textarea";
 import { DiscordShareAction, type DiscordListingSharingStatus } from "@/components/sections/usdt-exchange/discord-share-action";
 import { sellerListingWorkspaceAnchor } from "@/lib/action-destinations";
-import { getIsraeliBankDisplayName, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { getIsraeliBankDisplayName, getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { MARKETPLACE_PAYMENT_METHODS, MAX_LISTING_PAYMENT_METHODS, type MarketplacePaymentMethod } from "@/lib/marketplace-payment-methods";
 import { LISTING_CHANGE_REASONS } from "@/lib/listing-change-reasons";
 import { ensurePayoutBankIsSupported, syncListingBankSelection } from "@/lib/seller-listing-bank-selection";
@@ -44,12 +47,7 @@ export type ListingEditForm = {
   changeExplanation: string;
 };
 
-type ListingEditOriginal = {
-  availableAmount: string;
-  price: string;
-  minimumTrade: string;
-  maximumTrade: string;
-};
+type ListingEditOriginal = ListingEditForm;
 
 export type SellerListingsWorkspacePortalProps = {
   wiseEnabled?: boolean;
@@ -70,6 +68,9 @@ export type SellerListingsWorkspacePortalProps = {
   isMobileViewport: boolean;
   isWorkspaceWidgetsLoading: boolean;
   listingActionKey: string | null;
+  listingMutationNeedsRefresh?: boolean;
+  isReloadingListings?: boolean;
+  reloadSellerListings?: () => Promise<void>;
   listingEditAmount: number;
   listingEditBankAccountMismatch: boolean;
   listingEditForm: ListingEditForm;
@@ -183,6 +184,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
     toggleSelection,
   } = props;
 
+  const bankSelectionLimit = getListingBankSelectionLimit(listingEditSelectedMethods);
   return (() => {
           const sellerListingsWorkspace = (
           <Card
@@ -194,6 +196,11 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
               {sellerWorkspaceMessage ? (
                 <ActionFeedback revealKey={sellerWorkspaceMessageFeedbackKey} as="p" role="status" aria-live="polite" className={cn("rounded-xl border border-white/20 bg-white/5 p-3 text-sm text-white", isListingCommissionRequiredMessage(sellerWorkspaceMessage) && "commission-notice commission-surface")}>{currencyText(sellerWorkspaceMessage)}</ActionFeedback>
               ) : null}
+              {props.listingMutationNeedsRefresh ? (
+                <Button type="button" size="sm" variant="exchange-secondary" disabled={props.isReloadingListings} onClick={() => void props.reloadSellerListings?.()}>
+                  {props.isReloadingListings ? (isAr ? "جارٍ إعادة التحميل..." : "Reloading...") : (isAr ? "إعادة تحميل العروض" : "Reload listings")}
+                </Button>
+              ) : null}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <CardTitle>{isAr ? "قائمتي" : "My Listings"}</CardTitle>
@@ -203,7 +210,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                   <Button
                     type="button"
                     size="sm"
-                    variant="secondary"
+                    variant="exchange-secondary"
                     className="h-9 w-full sm:w-auto"
                     onClick={() => {
                       const newestListing = sortedDashboardListings[0];
@@ -235,8 +242,8 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                   <Store className="mx-auto h-5 w-5 text-[#C9A227]" />
                   <p className="mt-2 text-sm font-medium text-white">{isAr ? "ليس لديك عروض نشطة حتى الآن" : "You don’t have any active listings yet."}</p>
                   <p className="mt-1 text-xs text-[#9CA3AF]">{isAr ? "أنشئ عرضًا لاستقبال الطلبات." : "Create a listing to receive requests."}</p>
-                  <Button type="button" size="sm" className="mt-3 h-9" onClick={() => { void scrollToCreateListingSection(); }}>
-                    {isAr ? "إنشاء عرض" : "Create Listing"}
+                  <Button variant="exchange" type="button" size="sm" className="mt-3 seller-cta" onClick={() => { void scrollToCreateListingSection(); }}>
+                    <CreateListingLabel>{isAr ? "إنشاء عرض" : "Create Listing"}</CreateListingLabel>
                   </Button>
                 </div>
               ) : null}
@@ -248,9 +255,11 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                 const listingBusy = isListingActionBusy(listing.id);
                 const isDashboardListingExpanded = sellerExpandedListingId === listing.id;
                 const isAwaitingApproval = listing.status === "draft" && listing.approvalStatus === "pending";
-                const isLockedForActiveTrade = Boolean(listing.activeTradeRequestId)
-                  || listing.status === "matched"
-                  || listing.status === "in_trade";
+                const isLockedForActiveTrade = sellerListingHasTradeLock(listing);
+                const cannotChangeListing = isLockedForActiveTrade || ["completed", "cancelled", "closed"].includes(listing.status);
+                const needsRenewal = listing.status === "expired" || Date.parse(listing.expiresAt ?? "") <= Date.now();
+                const activeTradeId = listing.activeTradeRequestId || groupOwnTrades(sellerRequests, listing.sellerId, "seller").active
+                  .find(request => request.listingId === listing.id && request.status !== "pending")?.id;
                 const listingPaymentMethods = normalizePaymentMethodList(listing.paymentMethods, listing.paymentMethod)
                   .map((method) => `${paymentMethodLabel(method, isAr)}${listing.bankTransferProvider === "wise" && method === "Bank Transfer" ? " · Wise · USD" : ""}`)
                   .join(isAr ? "، " : ", ") || (isAr ? "غير محدد" : "Not set");
@@ -267,6 +276,8 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                   ? (isAr ? "انتظر موافقة Alpha Traders" : "Wait for Alpha Traders approval")
                   : isLockedForActiveTrade
                     ? (isAr ? "أكمل الصفقة النشطة" : "Complete the active trade")
+                    : needsRenewal && ["active", "paused", "expired"].includes(listing.status)
+                      ? (isAr ? "جدّد العرض لتحديث صلاحيته وإظهاره للمشترين" : "Renew to restore a future expiry and go live")
                     : listing.status === "paused"
                       ? (isAr ? "استأنف عندما تكون جاهزاً" : "Resume when ready")
                       : listing.status === "active"
@@ -279,6 +290,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                     tabIndex={-1}
                     data-seller-compact-listing="true"
                     data-listing-id={listing.id}
+                    data-preserve-number-format
                     className="scroll-mt-24 overflow-hidden rounded-2xl border border-white/10 bg-black/20 transition-all duration-200 hover:border-[#C9A227]/30"
                   >
                     <button
@@ -292,8 +304,8 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                         <p className="truncate text-sm font-semibold text-white">{isAr ? "العرض" : "Listing"} {currencyText(shortListingRef(listing))}</p>
                         <p className="mt-0.5 text-xs text-[#9CA3AF]">{currencyText(listingAttention)}</p>
                       </div>
-                      <p className="text-xs text-[#D1D5DB]"><span className="text-[#9CA3AF]">{currencyText(isAr ? "الكمية " : "Amount ")}</span>{currencyText(`${formatListingCardUsdt(listing.availableAmount)} USDT`)}</p>
-                        <p className="text-xs text-[#D1D5DB]"><span className="text-[#9CA3AF]">{currencyText(isAr ? "السعر " : "Price ")}</span>{currencyText(listing.currency === "USD" ? `${toNumber(listing.price).toFixed(2)} USD` : formatIls(toNumber(listing.price)))}</p>
+                      <p className="text-xs text-[#D1D5DB]"><span className="text-[#9CA3AF]">{currencyText(isAr ? "الكمية " : "Amount ")}</span>{currencyText(`${formatListingCardUsdt(listing.availableAmount)} USDT`, { groupQuantities: true, preserveMoneyPrecision: true })}</p>
+                        <p className="text-xs text-[#D1D5DB]"><span className="text-[#9CA3AF]">{currencyText(isAr ? "السعر " : "Price ")}</span>{currencyText(listing.currency === "USD" ? `${toNumber(listing.price).toFixed(2)} USD` : formatIls(toNumber(listing.price)), { groupQuantities: true, preserveMoneyPrecision: true })}</p>
                       <p className="min-w-0 truncate text-xs text-[#D1D5DB]" title={listingPaymentMethods}><span className="text-[#9CA3AF]">{isAr ? "الدفع " : "Payment "}</span>{currencyText(listingPaymentMethods)}</p>
                       <p className={cn("text-xs font-medium", isAwaitingApproval || isLockedForActiveTrade ? "text-amber-200" : "text-[#BFDBFE]")}>{brandText(listingRequiredAction)}</p>
                       <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#F4D87A]">{isDashboardListingExpanded ? (isAr ? "إغلاق" : "Close") : (isAr ? "إدارة" : "Manage")}<ChevronDown className={cn("h-4 w-4 transition-transform", isDashboardListingExpanded && "rotate-180")} /></span>
@@ -327,13 +339,20 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                         }}
                       />
                     </div>
+                    {isLockedForActiveTrade ? (
+                      <div className="mt-3 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-sm text-amber-100">
+                        <p>{isAr ? "التعديل والإيقاف والتجديد والإزالة مقفلة لحماية شروط الصفقة النشطة. أكمل الصفقة في غرفة التداول أولاً." : "Edit, pause, renew and remove are locked to protect the active trade’s agreed terms. Complete the trade in its room first."}</p>
+                        {activeTradeId ? <a className="mt-2 inline-flex min-h-11 items-center rounded-lg border border-amber-300/40 px-3 font-semibold underline underline-offset-4" href={`/${locale}/trade-room/${encodeURIComponent(activeTradeId)}`}>{isAr ? "فتح غرفة التداول" : "Open trade room"}</a>
+                          : <p className="mt-2">{isAr ? "افتح صفقاتك النشطة من لوحة البائع لمتابعة الصفقة." : "Open Active Trades from your seller dashboard to continue the trade."}</p>}
+                      </div>
+                    ) : null}
                     <div className="mt-3 flex flex-wrap gap-2">
                       <Button
                         type="button"
                         size="sm"
-                        variant="secondary"
+                        variant="exchange-secondary"
                         className="min-h-11"
-                        disabled={listingBusy}
+                        disabled={listingBusy || cannotChangeListing}
                         onClick={() => {
                           setEditingListingId(listing.id);
                           const editForm: ListingEditForm = {
@@ -355,40 +374,36 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                             changeReason: "",
                             changeExplanation: "",
                           };
-                          setListingEditForm(listing.bankTransferProvider === "wise" ? editForm : syncListingBankSelection(editForm, sellerBankAccounts));
-                          setListingEditOriginal({
-                            availableAmount: listing.availableAmount,
-                            price: listing.price,
-                            minimumTrade: listing.minimumTrade ?? "0",
-                            maximumTrade: listingMaximumForAvailableAmount(listing),
-                          });
+                          const preparedForm = listing.bankTransferProvider === "wise" ? editForm : syncListingBankSelection(editForm, sellerBankAccounts);
+                          setListingEditForm(preparedForm);
+                          setListingEditOriginal(editForm);
                         }}
                       >
                         <Edit3 className="h-4 w-4" />
                         {isAr ? "تعديل" : "Edit"}
                       </Button>
-                      {listing.status === "paused" ? (
-                        <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingStatus(listing, "active")}>
+                      {listing.status === "paused" && !needsRenewal ? (
+                        <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={listingBusy || cannotChangeListing} onClick={() => void handleSellerListingStatus(listing, "active")}>
                           <PlayCircle className="h-4 w-4" />
                           {listingActionKey === `${listing.id}:resume` ? (isAr ? "جارٍ الاستئناف..." : "Resuming...") : (isAr ? "استئناف" : "Resume")}
                         </Button>
                       ) : listing.status === "active" ? (
-                        <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingStatus(listing, "paused")}>
+                        <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={listingBusy || cannotChangeListing} onClick={() => void handleSellerListingStatus(listing, "paused")}>
                           <PauseCircle className="h-4 w-4" />
                           {listingActionKey === `${listing.id}:pause` ? (isAr ? "جارٍ الإيقاف..." : "Pausing...") : (isAr ? "إيقاف مؤقت" : "Pause")}
                         </Button>
                       ) : null}
-                      {listing.status !== "draft" ? (
-                        <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingRenew(listing)}>
+                      {["active", "paused", "expired", "matched", "in_trade"].includes(listing.status) ? (
+                        <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={listingBusy || cannotChangeListing} onClick={() => void handleSellerListingRenew(listing)}>
                           <Clock3 className="h-4 w-4" />
                           {listingActionKey === `${listing.id}:renew` ? (isAr ? "جارٍ التجديد..." : "Renewing...") : (isAr ? "تجديد" : "Renew")}
                         </Button>
                       ) : null}
-                      <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingDelete(listing)}>
+                      <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={listingBusy || cannotChangeListing} onClick={() => void handleSellerListingDelete(listing)}>
                         <Trash2 className="h-4 w-4" />
                         {listingActionKey === `${listing.id}:delete` ? (isAr ? "جارٍ الحذف..." : "Deleting...") : (isAr ? "حذف" : "Delete")}
                       </Button>
-                      <Button type="button" size="sm" variant="secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingDuplicate(listing)}>
+                      <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={listingBusy} onClick={() => void handleSellerListingDuplicate(listing)}>
                         <Copy className="h-4 w-4" />
                         {listingActionKey === `${listing.id}:duplicate` ? (isAr ? "جارٍ النسخ..." : "Duplicating...") : (isAr ? "نسخ العرض" : "Duplicate Listing")}
                       </Button>
@@ -460,10 +475,10 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                                       bankName: requiresBankSelection(nextMethods) ? prev.bankName : "",
                                     }, sellerBankAccounts);
                                   })}
-                                  className={`rounded-xl border p-2.5 text-start transition-all duration-200 ${
+                                  className={`rounded-xl p-2.5 text-start ${
                                     selected
-                                      ? "border-[#6CAEFF]/70 bg-[#6CAEFF]/15 shadow-[0_10px_24px_rgba(36,121,255,0.25)]"
-                                      : "border-white/10 bg-black/25 hover:-translate-y-0.5 hover:border-[#6CAEFF]/45 hover:shadow-[0_10px_24px_rgba(15,23,42,0.35)]"
+                                      ? "exchange-action-primary"
+                                      : "exchange-action-secondary"
                                   }`}
                                 >
                                   <p className="text-xs font-medium text-white">{currencyText(paymentMethodEmoji(method))} {currencyText(paymentMethodLabel(method, isAr))}</p>
@@ -479,8 +494,8 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                         <div className="md:col-span-4 rounded-2xl border border-white/10 bg-black/20 p-3">
                           <p className="text-xs uppercase tracking-[0.12em] text-[#9CA3AF]">{listingEditRequiresBankAccount ? (isAr ? "البنوك المدعومة" : "Supported banks") : (isAr ? "بنوك السحب بلا بطاقة" : "Cardless withdrawal banks")} *</p>
                           <p className="mt-1 text-xs text-[#D1D5DB]">{listingEditRequiresBankAccount
-                            ? (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك للتحويل البنكي أو السحب بلا بطاقة.` : `Select up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks for bank transfer or cardless ATM listings.`)
-                            : (isAr ? `اختر حتى ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
+                            ? (isAr ? `اختر حتى ${bankSelectionLimit} بنوك تقبل التحويل منها.` : `Choose up to ${bankSelectionLimit} banks you accept transfers from.`)
+                            : (isAr ? `اختر حتى ${bankSelectionLimit} بنوك يمكنك استلام السحب بلا بطاقة منها. لا تحتاج إلى إدخال تفاصيل حسابك البنكي.` : `Choose up to ${bankSelectionLimit} banks where you can collect cardless withdrawals. No personal bank account details are needed.`)}</p>
                           <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
                             {ISRAELI_BANKS.map((bank) => {
                               const selected = listingEditSelectedBanks.includes(bank.name);
@@ -488,14 +503,16 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                                 <button
                                   key={`${listing.id}-${bank.id}`}
                                   type="button"
+                                  aria-pressed={selected}
+                                  disabled={!selected && listingEditSelectedBanks.length >= bankSelectionLimit}
                                   onClick={() => setListingEditForm((prev) => {
-                                    const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS);
+                                    const nextBanks = toggleSelection(parseIsraeliBankSelection(prev.bankName), bank.name, bankSelectionLimit);
                                     return { ...prev, bankName: serializeIsraeliBankSelection(nextBanks) };
                                   })}
-                                  className={`rounded-xl border p-2 text-start transition-all duration-200 ${
+                                  className={`rounded-xl border p-2 text-start disabled:opacity-50 transition-all duration-200 ${
                                     selected
-                                      ? "border-[#6CAEFF]/70 bg-[#6CAEFF]/15 shadow-[0_10px_24px_rgba(36,121,255,0.25)]"
-                                      : "border-white/10 bg-black/25 hover:-translate-y-0.5 hover:border-[#6CAEFF]/45 hover:shadow-[0_10px_24px_rgba(15,23,42,0.35)]"
+                                      ? "exchange-action-primary"
+                                      : "exchange-action-secondary"
                                   }`}
                                 >
                                   <div className="flex items-center gap-2">
@@ -527,7 +544,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           ) : (
                             <>
                               <select
-                                className="mt-2 flex h-11 w-full rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-sm text-white"
+                                className="exchange-select mt-2 flex h-11 w-full rounded-xl border border-white/15 bg-[#101010] px-3 py-2 text-sm text-white"
                                 value={listingEditForm.bankAccountId}
                                 onChange={(event) => setListingEditForm((prev) => {
                                   const bankAccountId = event.target.value;
@@ -535,7 +552,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                                   const nextBanks = ensurePayoutBankIsSupported(
                                     parseIsraeliBankSelection(prev.bankName),
                                     selectedAccount?.bankName,
-                                    MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+                                    bankSelectionLimit,
                                   );
                                   return {
                                     ...prev,
@@ -598,7 +615,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                               <p>{currencyText(isAr ? "سعر السوق الحالي" : "Current market")}: {currencyText(marketPricePerUsdt > 0 ? `₪${marketPricePerUsdt.toFixed(5)}` : "—")} {currencyText(isAr ? "لكل 1 USDT" : "per 1 USDT")}</p>
                               <p>{isAr ? "الحد الأقصى المسموح" : "Maximum allowed"}: {moneyText(marketReferenceAvailable ? formatIls(maxAllowedListingPrice) : "—")}</p>
                               {listingEditTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب أن يكون الحد الأقصى للصفقة أكبر من الحد الأدنى وألا يتجاوز كمية USDT المتاحة." : "Maximum trade must be greater than minimum trade and less than or equal to available USDT.")}</p> : null}
-                              {listingEditRequiresBank && !listingEditSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً واحداً أو بنكين مدعومين قبل الحفظ." : "Select one or two supported banks before saving."}</p> : null}
+                              {listingEditRequiresBank && !listingEditSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الحفظ." : "Select at least one supported bank before saving."}</p> : null}
                               {listingEditRequiresBankAccount && !listingEditForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الحفظ." : "Select one payout bank account before saving."}</p> : null}
                               {listingEditBankAccountMismatch ? <p className="text-amber-200">{isAr ? "يجب أن تشمل البنوك المدعومة بنك استلام الدفعات المحدد." : "Supported banks must include the selected payout bank."}</p> : null}
                               {listingEditAmount > 0 ? <p>{currencyText(`${listingEditAmount.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`)} ≈ {moneyText(formatIls(listingEditAmount * marketPricePerUsdt))}</p> : null}
@@ -606,10 +623,10 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           </div>
                         </div> : <p className="md:col-span-4 text-sm text-[#D1D5DB]">{currencyText(isAr ? "تحقق من السعر بالدولار وحساب الاستلام قبل الحفظ." : "Review the USD price and receiving account before saving.")}</p>}
                         <div className="md:col-span-4 flex gap-2">
-                          <Button type="submit" size="sm" disabled={isListingEditSubmitDisabled || !listingEditReasonValid || listingActionKey === `${listing.id}:save`}>
+                          <Button variant="exchange" type="submit" size="sm" disabled={isListingEditSubmitDisabled || !listingEditReasonValid || listingBusy || cannotChangeListing}>
                             {listingActionKey === `${listing.id}:save` ? (isAr ? "جارٍ الحفظ..." : "Saving...") : (isAr ? "حفظ" : "Save")}
                           </Button>
-                          <Button type="button" size="sm" variant="secondary" onClick={() => { setEditingListingId(null); setListingEditOriginal(null); }}>{isAr ? "إلغاء" : "Cancel"}</Button>
+                          <Button type="button" size="sm" variant="exchange-secondary" onClick={() => { setEditingListingId(null); setListingEditOriginal(null); }}>{isAr ? "إلغاء" : "Cancel"}</Button>
                         </div>
                       </form>
                     ) : null}
@@ -622,7 +639,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                   <Button
                     type="button"
                     size="sm"
-                    variant="secondary"
+                    variant="exchange-secondary"
                     onClick={() => setSellerListingsExpanded((current) => !current)}
                   >
                     {currencyText(sellerListingsExpanded

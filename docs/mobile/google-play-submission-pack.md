@@ -44,8 +44,8 @@ claim.
 ## Play review access
 
 Create the reviewer identities only through the ordinary production registration,
-verification, seller application, owner approval, listing, and listing-approval
-flows. Never expose `/api/admin/setup-test-accounts` or `/api/testing` as a review
+verification, seller application, owner approval of the seller, and direct listing
+publication flows. Never expose `/api/admin/setup-test-accounts` or `/api/testing` as a review
 backdoor.
 
 Provide Play Console with reusable English access instructions and two fictional
@@ -56,7 +56,7 @@ or real USDT settlement during review.
 | Account | Required state | Reviewer path |
 | --- | --- | --- |
 | Buyer | Email verified, onboarding complete, no real personal/payment data | Login → Exchange → marked fictional listing/Trade Room → Notifications → Profile/Settings → Account deletion |
-| Approved seller | Email verified, approved seller, one approved fictional listing | Login → seller workspace → opposite side of the fictional Trade Room → listing and availability controls |
+| Approved seller | Email verified, approved seller, one published fictional listing | Login → seller workspace → opposite side of the fictional Trade Room → listing and availability controls |
 
 Seed one non-financial scenario with stable fixture IDs. Record those IDs in the
 private release record, not in source. Keep both accounts and the matching backend

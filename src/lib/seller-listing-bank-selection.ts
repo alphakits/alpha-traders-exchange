@@ -1,4 +1,4 @@
-import { MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "./israeli-banks";
+import { getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "./israeli-banks";
 import { requiresIsraeliBankSelection, requiresSellerPayoutBankAccount } from "./marketplace-payment-methods";
 
 type ListingBankFields = {
@@ -19,13 +19,14 @@ export function syncListingBankSelection<T extends ListingBankFields>(
         : accounts.find((entry) => entry.isDefault) ?? accounts[0])
     : undefined;
   const bankAccountId = needsPayoutAccount ? account?.id ?? form.bankAccountId : "";
+  const limit = getListingBankSelectionLimit(form.paymentMethods);
   const bankName = !requiresIsraeliBankSelection(form.paymentMethods)
     ? ""
     : account
       ? serializeIsraeliBankSelection(ensurePayoutBankIsSupported(
-          parseIsraeliBankSelection(form.bankName), account.bankName, MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+          parseIsraeliBankSelection(form.bankName), account.bankName, limit,
         ))
-      : form.bankName;
+      : serializeIsraeliBankSelection(parseIsraeliBankSelection(form.bankName).slice(0, limit));
   return form.bankAccountId === bankAccountId && form.bankName === bankName
     ? form
     : { ...form, bankAccountId, bankName };
@@ -34,7 +35,7 @@ export function syncListingBankSelection<T extends ListingBankFields>(
 export function ensurePayoutBankIsSupported(
   selectedBanks: string[],
   payoutBankName?: string | null,
-  maxSelectedBanks = 2,
+  maxSelectedBanks = getListingBankSelectionLimit(["Bank Transfer"]),
 ) {
   const uniqueBanks = selectedBanks
     .map((bank) => bank.trim())

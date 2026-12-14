@@ -32,8 +32,16 @@ const errorMessages: Record<MobileApiErrorCode, Record<MobileLocale, string>> = 
     ar: "أكد أن عمرك 18 عامًا أو أكثر على alphatraders.co.il قبل استخدام Alpha Exchange.",
   },
   PHONE_VERIFICATION_REQUIRED: {
-    en: "Verify your phone by SMS before using your buyer or seller account.",
-    ar: "أكد رقم هاتفك برسالة نصية قبل استخدام حساب المشتري أو البائع.",
+    en: "Verify your phone in Settings or sign in at https://www.alphatraders.co.il/en/verify-account",
+    ar: "أكّد رقم هاتفك من الإعدادات أو سجّل الدخول إلى https://www.alphatraders.co.il/ar/verify-account",
+  },
+  WHATSAPP_VERIFICATION_REQUIRED: {
+    en: "Use the WhatsApp number verified on your account. To verify it, open Settings or sign in at https://www.alphatraders.co.il/en/verify-account",
+    ar: "استخدم رقم واتساب الموثّق في حسابك. لتوثيقه، افتح الإعدادات أو سجّل الدخول إلى https://www.alphatraders.co.il/ar/verify-account",
+  },
+  TRADE_PARTICIPANT_UNAVAILABLE: {
+    en: "The other participant is currently unavailable for a new trade.",
+    ar: "الطرف الآخر غير متاح حاليًا لبدء صفقة جديدة.",
   },
   ...networkAccessMessages,
   CARDLESS_DETAILS_REQUIRED: {
@@ -309,6 +317,13 @@ export function mobileJson<T extends Record<string, unknown>>(
       },
     },
   );
+}
+
+export function mobileMarketplaceAccessError(error: unknown) {
+  if (!(error instanceof Error) || error.name !== "TradeBlockedError" || !("code" in error)) return null;
+  if (error.code === "WHATSAPP_VERIFICATION_REQUIRED") return { code: error.code, status: 403 } as const;
+  if (error.code === "TRADE_PARTICIPANT_UNAVAILABLE") return { code: error.code, status: 409 } as const;
+  return null;
 }
 
 export function mobileError(

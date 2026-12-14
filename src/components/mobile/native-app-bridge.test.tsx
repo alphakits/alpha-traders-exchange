@@ -124,3 +124,35 @@ describe("native registration replacement ordering", () => {
       .toEqual([expect.objectContaining({ status: "registered", locale: "ar" })]);
   });
 });
+
+
+describe("native canonical-read bridge session lifecycle", () => {
+  beforeEach(() => mocks.post.mockReset());
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  it("keeps the document nonce stable when canonical user objects refresh without an account change", () => {
+    const view = render(<NativeAppBridge locale="en" />);
+    const initial = mocks.post.mock.calls[0]?.[0];
+    expect(initial.bridgeSessionId).toEqual(expect.any(String));
+    view.rerender(<NativeAppBridge locale="en" />);
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
+  it("stops canonical tray confirmations synchronously at sign-out", async () => {
+    let release!: (response: Response) => void;
+    const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() => new Promise(resolve => { release = resolve; }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<NativeAppBridge locale="en" />);
+    const session = mocks.post.mock.calls[0]?.[0];
+    await act(async () => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({
+      type: "alpha.native.notification-state-request", version: 1, userId: "signed-in-user",
+      bridgeSessionId: session.bridgeSessionId, requestId: "random-request", notificationIds: ["notice-1"],
+    }) })));
+    expect(fetcher).toHaveBeenCalledOnce();
+    await act(async () => {
+      window.dispatchEvent(new Event("alpha-auth-signed-out"));
+      release(new Response(JSON.stringify({ userId: "signed-in-user", sessionStartedAt: "2026-11-28T10:00:00.000Z",
+        notifications: [{ id: "notice-1", userId: "signed-in-user", revision: "2026-11-28T10:01:00.000Z", isRead: true }] })));
+    });
+    expect(fetcher.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+    expect(mocks.post.mock.calls.some(([message]) => message.type === "alpha.web.notification-state")).toBe(false);
+  });
+});

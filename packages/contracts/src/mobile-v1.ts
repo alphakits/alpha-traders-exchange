@@ -32,6 +32,8 @@ export type MobileApiErrorCode =
   | "INVALID_CREDENTIALS"
   | "EMAIL_VERIFICATION_REQUIRED"
   | "PHONE_VERIFICATION_REQUIRED"
+  | "WHATSAPP_VERIFICATION_REQUIRED"
+  | "TRADE_PARTICIPANT_UNAVAILABLE"
   | "AGE_CONFIRMATION_REQUIRED"
   | "ACCOUNT_DISABLED"
   | "BUYER_ROLE_REQUIRED"
@@ -647,6 +649,7 @@ export interface MobileSellerListingDetail extends MobileSellerListing {
 }
 
 export interface MobileSellerListingCreateRequest {
+  clientOperationId?: string;
   availableAmount: string;
   price: string;
   currency: string;
@@ -663,7 +666,7 @@ export interface MobileSellerListingCreateRequest {
   acceptedCommissionPolicy: boolean;
 }
 
-export interface MobileSellerListingUpdateRequest extends Omit<MobileSellerListingCreateRequest, "acceptedCommissionPolicy"> {
+export interface MobileSellerListingUpdateRequest extends Omit<MobileSellerListingCreateRequest, "acceptedCommissionPolicy" | "clientOperationId"> {
   changeReason: "Changed available balance" | "Price updated" | "Network issue" | "Personal reason" | "Other";
   changeExplanation: string;
 }
@@ -766,6 +769,7 @@ export type MobileAdminReviewRequest =
 export type MobileCommissionNetwork = "TRC20" | "BEP20";
 
 export interface MobileSellerCommissionRecord {
+  onchainCheckoutRequired?: boolean;
     feePolicyVersion?: "buyer_seller_1pct_v1";
     sellerFeeAmount?: number;
     buyerFeeCollectedAmount?: number;
@@ -790,6 +794,7 @@ export interface MobileSellerCommissionRecord {
 }
 
 export interface MobileSellerCommissionsResponse {
+  legacyPaymentInstructionsRetired?: boolean;
   status: "clear" | "pending" | "overdue";
   pendingCount: number;
   totalAmountDue: number;
@@ -822,6 +827,7 @@ export interface MobileSellerWorkspaceSummary {
   openTradeCount: number;
   pendingCommissionCount: number;
   canCreateListing: boolean;
+  requiresWhatsAppVerification?: boolean;
 }
 
 export interface MobileSellerListingsResponse {
@@ -947,6 +953,7 @@ export type MobileTradeTimelineEvent =
   | "request_cancelled"
   | "buyer_confirmed_receipt"
   | "buyer_confirmation_overdue"
+  | "completed_trade_corrected"
   | "trade_closed_manually"
   | "trade_inactivity_warning_sent"
   | "bank_details_revealed";
@@ -958,6 +965,8 @@ export interface TradeTermsProposal {
   pricePerUsdt: string;
   usdtAmount: string;
   fiatAmount: string;
+  /** Face-to-face delivery attestation; both parties must confirm the same actual cash and USDT. */
+  partialDelivery?: { originalUsdtAmount: string; originalFiatAmount: string; currency: string; reportedAgainst?: string };
   /** Preserve the calculation that was shown when this proposal was issued. */
   calculationPolicy?: "cardless_fixed_cash_v1" | "fixed_usdt_v2" | "cardless_selected_cash_v2";
   /** Explicit seller selection for cardless_selected_cash_v2; never inferred or rounded. */
@@ -1050,6 +1059,7 @@ export interface MobileTradeDetail extends MobileTradeSummary {
     canConfirmReceived: boolean;
     canCompleteFaceToFace: boolean;
     canCompleteTrade?: boolean;
+    canReportPartialCashDelivery?: boolean;
     canOpenDispute: boolean;
     canSubmitReview: boolean;
     canReviewBuyer?: boolean;

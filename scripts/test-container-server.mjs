@@ -174,3 +174,37 @@ test('production ingress aliases do not broaden the application same-origin muta
     assert.equal(req.headers['sec-fetch-site'],site);
   }
 });
+
+const privateWorkerHost='web.railway.internal:8080';
+const privateReady='/api/internal/scheduler-readiness';
+const railEnv={NODE_ENV:'production',PORT:'8080',ALPHA_TRUSTED_INGRESS:'railway-public',ALPHA_DEPLOYMENT_ENV:'production',RAILWAY_PUBLIC_DOMAIN:'fixture.up.railway.app',NEXT_PUBLIC_SITE_URL:'https://www.example.com',RAILWAY_PROJECT_ID:'c3c9e98d-d371-40f8-91f0-63c9e7d0a262',RAILWAY_ENVIRONMENT_ID:'c8e5aa0e-4dc1-4149-9926-770e502c4f98',RAILWAY_SERVICE_ID:'e995e76b-b2fe-48ff-a7c8-a96b49cc6709'};
+const railProd=resolveContainerOrigin(railEnv);
+const privateRequest=(url=privateReady,method='GET')=>({method,url,headers:{host:privateWorkerHost,authorization:'Bearer synthetic-test-value'},rawHeaders:['Host',privateWorkerHost,'Authorization','Bearer synthetic-test-value']});
+test('private production worker can reach only the exact readiness and deployed schedule with original authentication inputs',()=>{
+  const schedule=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url))).crons;
+  assert.equal(schedule.length,11);
+  for(const path of [privateReady,...schedule.map(item=>item.path)]){
+    const req=privateRequest(path),before=structuredClone(req);
+    assert.equal(containerCanonicalRedirect(req,railProd),null);
+    assert.equal(validateContainerRequest(req,railProd),null);
+    assert.deepEqual(req,before);
+  }
+});
+test('private listener forbids other hosts, paths, methods, query strings, proxy headers and ambiguous credentials',()=>{
+  for(const path of ['/','/api/alpha-exchange/commissions/checkout','/api/cron/admin','/health/live',privateReady+'?',privateReady+'/',privateReady+'?x','/api/internal/%73cheduler-readiness','/api/internal/../internal/scheduler-readiness'])assert.equal(validateContainerRequest(privateRequest(path),railProd),421);
+  for(const method of ['POST','HEAD','OPTIONS','PATCH'])assert.equal(validateContainerRequest(privateRequest(privateReady,method),railProd),421);
+  for(const host of ['web.railway.internal','web.railway.internal:80','WEB.railway.internal:8080','web.railway.internal:8080.example','web.railway.internal:8080, www.example.com']){
+    const req=privateRequest();req.headers.host=host;req.rawHeaders[1]=host;assert.equal(validateContainerRequest(req,railProd),421);
+  }
+  for(const h of ['x-forwarded-host','x-forwarded-for','forwarded','x-forwarded-proto','x-forwarded-port','cookie','origin','sec-fetch-site']){
+    const req=privateRequest();req.headers[h]='untrusted';req.rawHeaders.push(h,'untrusted');assert.equal(validateContainerRequest(req,railProd),421);
+  }
+  for(const h of ['Host','Authorization']){const req=privateRequest();req.rawHeaders.push(h,'ambiguous');assert.equal(validateContainerRequest(req,railProd),421);}
+  const noAuth=privateRequest();delete noAuth.headers.authorization;noAuth.rawHeaders.splice(2);assert.equal(validateContainerRequest(noAuth,railProd),421);
+  for(const key of ['RAILWAY_PROJECT_ID','RAILWAY_ENVIRONMENT_ID','RAILWAY_SERVICE_ID']){
+    assert.equal(validateContainerRequest(privateRequest(),resolveContainerOrigin({...railEnv,[key]:'other'})),421);
+  }
+  assert.equal(validateContainerRequest(privateRequest(),resolveContainerOrigin({...railEnv,ALPHA_DEPLOYMENT_ENV:'preview',NEXT_PUBLIC_SITE_URL:'https://fixture.up.railway.app'})),421);
+  assert.equal(validateContainerRequest(privateRequest(),production),421);
+});
+

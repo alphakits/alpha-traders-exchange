@@ -26,6 +26,8 @@ import {
   getSafeInternalNotificationDestination,
 } from "@/lib/notification-action-destination";
 import { isNotificationActionRequired } from "@/lib/notification-action-required";
+import { NotificationReadReconciler, saveNotificationReadAction } from "@/lib/notification-read-reconciliation";
+import { reconcilePresentedBrowserNotifications } from "@/lib/browser-notification-dismissal";
 import { useAuthenticatedNotificationStream } from "@/components/notifications/use-authenticated-notification-stream";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { localizeNotificationActionLabel, localizeNotificationCopy } from "@/lib/notification-localization";
@@ -212,7 +214,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
   const [error, setError, errorFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<NotificationFilter>("all");
+  const [filter, setFilter] = useState<NotificationFilter>("unread");
   const [page, setPage] = useState(1);
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
   const [itemLoading, setItemLoading] = useState<Record<string, boolean>>({});
@@ -229,12 +231,21 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
   const readRequest = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const allowed = useRef(canLoadNotifications);
+  const trayScopeRef = useRef({ epoch: 0 });
+  if (allowed.current !== canLoadNotifications) ++trayScopeRef.current.epoch;
   allowed.current = canLoadNotifications;
+  const captureTrayScope = useCallback(() => {
+    const epoch = trayScopeRef.current.epoch;
+    return { userId, isCurrent: () => mounted.current && allowed.current && trayScopeRef.current.epoch === epoch };
+  }, [userId]);
   const actionLocks = useRef(new Set<string>());
+  const readReconcilerRef = useRef(new NotificationReadReconciler());
+  const notificationMutationVersionRef = useRef(0);
 
   useEffect(() => {
+    const trayScope = trayScopeRef.current;
     mounted.current = true;
-    return () => { mounted.current = false; readRequest.current?.abort(); readRequest.current = null; };
+    return () => { mounted.current = false; ++trayScope.epoch; readRequest.current?.abort(); readRequest.current = null; };
   }, []);
 
   useEffect(() => {
@@ -275,6 +286,8 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
     readRequest.current?.abort();
     const controller = new AbortController();
     readRequest.current = controller;
+    const mutationVersion = notificationMutationVersionRef.current;
+    const trayScope = captureTrayScope();
     if (append) {
       setIsLoadingMore(true);
     } else {
@@ -288,12 +301,13 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
         includeActivity: "0",
       });
       if (filter === "history") params.set("state", "archived");
+      if (filter === "unread") params.set("unreadOnly", "1");
       const { response, payload } = await runClientRequest(controller, 15_000, async (signal) => {
         const response = await fetch(`/api/alpha-exchange/notifications?${params.toString()}`, { cache: "no-store", signal });
         const payload = response.ok ? await response.json() as NotificationsPayload : null;
         return { response, payload };
       });
-      if (readRequest.current !== controller || !mounted.current || !allowed.current) return;
+      if (readRequest.current !== controller || mutationVersion !== notificationMutationVersionRef.current || !mounted.current || !allowed.current) return;
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
           setNotifications([]); setTotalCount(0); setUnreadCount(0);
@@ -302,7 +316,10 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
         throw new Error(isAr ? "تعذر تحميل الإشعارات." : "Failed to load notifications.");
       }
       if (!payload || !validNotificationItems(payload.notifications, userId)) throw new Error("Invalid notifications response");
-      const incoming = sortNotificationsNewestFirst(payload.notifications);
+      const reconciled = readReconcilerRef.current.reconcile(payload.notifications, payload.unreadCount, false);
+      const visible = reconciled.notifications.filter((item) => filter === "history"
+        ? item.state === "archived" : item.state !== "archived" && (filter !== "unread" || !item.isRead));
+      const incoming = sortNotificationsNewestFirst(visible);
       setNotifications((prev) => {
         if (!append) return incoming;
         const merged = [...prev];
@@ -315,8 +332,9 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
         }
         return sortNotificationsNewestFirst(merged);
       });
-      setTotalCount(Number.isSafeInteger(payload.total) && payload.total >= 0 ? payload.total : incoming.length);
-      setUnreadCount(Number.isSafeInteger(payload.unreadCount) && payload.unreadCount >= 0 ? payload.unreadCount : incoming.filter((item) => !item.isRead).length);
+      setTotalCount(filter === "unread" ? reconciled.unreadCount : Math.max(incoming.length, (Number.isSafeInteger(payload.total) && payload.total >= 0 ? payload.total : incoming.length) - (reconciled.notifications.length - visible.length)));
+      setUnreadCount(reconciled.unreadCount);
+      void reconcilePresentedBrowserNotifications(trayScope);
     } catch {
       if (readRequest.current === controller && mounted.current && allowed.current) {
         setLoadError(isAr ? "تعذر تحميل الإشعارات." : "Failed to load notifications.");
@@ -328,7 +346,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
         setLoading(false);
       }
     }
-  }, [fetchLimit, filter, isAr, refreshSession, userId, setNotifications, setTotalCount, setUnreadCount]);
+  }, [fetchLimit, filter, isAr, refreshSession, userId, captureTrayScope, setNotifications, setTotalCount, setUnreadCount]);
 
   useEffect(() => {
     if (isMobileViewport === null || !canLoadNotifications) return;
@@ -356,15 +374,24 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
     try {
       const payload = JSON.parse(messageEvent.data) as NotificationsStreamPayload;
       if (!allowed.current || !validNotificationItems(payload.notifications, userId)) return;
+      const reconciled = readReconcilerRef.current.reconcile(payload.notifications, payload.unreadCount, false);
+      const visible = reconciled.notifications.filter((item) => item.state !== "archived" && (filter !== "unread" || !item.isRead));
+      if (filter === "unread" && reconciled.unreadCount > visible.length) {
+        // The stream is a limited all-state snapshot. Fetch the unread page
+        // instead of letting newer read history hide older unread items.
+        void loadNotifications();
+        return;
+      }
       // A fresh stream snapshot must not be overwritten by an older pending read.
       readRequest.current?.abort(); readRequest.current = null;
       setLoading(false); setIsLoadingMore(false); setLoadError(null);
-      setNotifications(sortNotificationsNewestFirst(payload.notifications));
-      setUnreadCount(Number.isSafeInteger(payload.unreadCount) && payload.unreadCount >= 0 ? payload.unreadCount : payload.notifications.filter((item) => !item.isRead).length);
+      setNotifications(sortNotificationsNewestFirst(visible));
+      setUnreadCount(reconciled.unreadCount);
+      if (filter === "unread") setTotalCount(reconciled.unreadCount);
     } catch {
       // Ignore malformed stream payloads.
     }
-  }, [userId, setNotifications, setUnreadCount]);
+  }, [filter, loadNotifications, userId, setNotifications, setTotalCount, setUnreadCount]);
   useAuthenticatedNotificationStream({ enabled: canLoadNotifications && filter !== "history", onNotifications: handleNotificationStream });
 
   useEffect(() => {
@@ -544,100 +571,95 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
     navigateToPageSection(router, destination);
   }
 
+  function invalidatePendingRead() {
+    ++notificationMutationVersionRef.current;
+    readRequest.current?.abort();
+    readRequest.current = null;
+    setLoading(false);
+    setIsLoadingMore(false);
+  }
+
+  function applyAcknowledgedInbox() {
+    setInbox((current) => {
+      const reconciled = readReconcilerRef.current.reconcile(current.notifications, current.unreadCount, false);
+      const visible = reconciled.notifications.filter((item) => filter === "history"
+        ? item.state === "archived" : item.state !== "archived" && (filter !== "unread" || !item.isRead));
+      return {
+        notifications: sortNotificationsNewestFirst(visible),
+        totalCount: filter === "unread" ? reconciled.unreadCount : Math.max(0, current.totalCount - (current.notifications.length - visible.length)),
+        unreadCount: reconciled.unreadCount,
+      };
+    });
+  }
+
   async function handleMarkOneRead(notificationId: string) {
     const key = `read:${notificationId}`;
-    if (!allowed.current || actionLocks.current.has(key)) return;
+    if (!allowed.current || actionLocks.current.has(key) || actionLocks.current.has("read:all") || actionLocks.current.has(`dismiss:${notificationId}`)) return;
     const target = notifications.find((item) => item.id === notificationId);
     if (!target || target.isRead) return;
     actionLocks.current.add(key);
+    invalidatePendingRead();
+    const mutation = readReconcilerRef.current.begin([target], "read");
     setError(null);
     setItemLoading((prev) => ({ ...prev, [key]: true }));
     try {
-      const response = await runClientRequest(new AbortController(), 15_000, (signal) => fetch(`/api/alpha-exchange/notifications/${notificationId}`, {
-        method: "PATCH",
-        signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isRead: true }),
-      }));
+      const receipt = await saveNotificationReadAction(`/api/alpha-exchange/notifications/${notificationId}`, { isRead: true }, captureTrayScope());
       if (!mounted.current || !allowed.current) return;
-      if (!response.ok) {
-        setError(isAr ? "تعذر تحديث الإشعار." : "Failed to update notification.");
-        return;
-      }
-      setInbox((current) => ({
-        ...current,
-        notifications: sortNotificationsNewestFirst(current.notifications.map((item) => (
-          item.id === notificationId ? { ...item, isRead: true, state: "read" as const } : item
-        ))),
-        unreadCount: Math.max(0, current.unreadCount - (current.notifications.some((item) => item.id === notificationId && !item.isRead) ? 1 : 0)),
-      }));
+      readReconcilerRef.current.confirm(mutation, receipt);
+      invalidatePendingRead();
+      applyAcknowledgedInbox();
     } catch {
-      setError(isAr ? "تعذر تحديث الإشعار." : "Failed to update notification.");
+      readReconcilerRef.current.fail(mutation);
+      if (mounted.current && allowed.current) setError(isAr ? "تعذر تحديث الإشعار." : "Failed to update notification.");
     } finally {
       actionLocks.current.delete(key);
-      setItemLoading((prev) => ({ ...prev, [key]: false }));
+      if (mounted.current) setItemLoading((prev) => ({ ...prev, [key]: false }));
     }
   }
 
   async function handleMarkAllRead() {
-    if (!allowed.current || actionLocks.current.has("read:all")) return;
+    if (!allowed.current || actionLocks.current.size > 0) return;
     actionLocks.current.add("read:all");
-    const submittedIds = new Set(notifications.map((item) => item.id));
-    const submittedUnread = unreadCount;
+    invalidatePendingRead();
+    const targets = notifications.filter((item) => !item.isRead && item.state !== "archived");
+    const mutation = readReconcilerRef.current.begin(targets, "read", unreadCount);
     setError(null);
     setIsMarkingAllRead(true);
     try {
-      const response = await runClientRequest(new AbortController(), 15_000, (signal) => fetch("/api/alpha-exchange/notifications", {
-        method: "PATCH",
-        signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "mark_all_read" }),
-      }));
+      const receipt = await saveNotificationReadAction("/api/alpha-exchange/notifications", { action: "mark_all_read" }, captureTrayScope());
       if (!mounted.current || !allowed.current) return;
-      if (!response.ok) {
-        setError(isAr ? "تعذر تحديث الإشعارات." : "Failed to update notifications.");
-        return;
-      }
-      setInbox((current) => ({
-        ...current,
-        notifications: sortNotificationsNewestFirst(current.notifications.map((item) => submittedIds.has(item.id)
-          ? { ...item, isRead: true, state: "read" as const } : item)),
-        unreadCount: Math.max(current.notifications.filter((item) => !submittedIds.has(item.id) && !item.isRead).length, current.unreadCount - submittedUnread, 0),
-      }));
+      readReconcilerRef.current.confirm(mutation, receipt);
+      invalidatePendingRead();
+      applyAcknowledgedInbox();
     } catch {
-      setError(isAr ? "تعذر تحديث الإشعارات." : "Failed to update notifications.");
+      readReconcilerRef.current.fail(mutation);
+      if (mounted.current && allowed.current) setError(isAr ? "تعذر تحديث الإشعارات." : "Failed to update notifications.");
     } finally {
       actionLocks.current.delete("read:all");
-      setIsMarkingAllRead(false);
+      if (mounted.current) setIsMarkingAllRead(false);
     }
   }
 
   async function handleDismissNotification(notification: AlphaExchangeNotification) {
     const key = `dismiss:${notification.id}`;
-    if (!allowed.current || actionLocks.current.has(key)) return;
+    if (!allowed.current || actionLocks.current.has(key) || actionLocks.current.has("read:all") || actionLocks.current.has(`read:${notification.id}`)) return;
     actionLocks.current.add(key);
+    invalidatePendingRead();
+    const mutation = readReconcilerRef.current.begin([notification], "archived");
     setItemLoading((prev) => ({ ...prev, [key]: true }));
     setError(null);
     try {
-      const response = await runClientRequest(new AbortController(), 15_000, (signal) => fetch(`/api/alpha-exchange/notifications/${notification.id}`, {
-        method: "PATCH",
-        signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "dismiss" }),
-      }));
-      if (!response.ok) throw new Error("notification_dismiss_failed");
+      const receipt = await saveNotificationReadAction(`/api/alpha-exchange/notifications/${notification.id}`, { action: "dismiss" }, captureTrayScope());
       if (!mounted.current || !allowed.current) return;
-      setInbox((current) => ({
-        notifications: current.notifications.filter((item) => item.id !== notification.id),
-        totalCount: Math.max(0, current.totalCount - (current.notifications.some((item) => item.id === notification.id) ? 1 : 0)),
-        unreadCount: Math.max(0, current.unreadCount - (current.notifications.some((item) => item.id === notification.id && !item.isRead) ? 1 : 0)),
-      }));
+      readReconcilerRef.current.confirm(mutation, receipt);
+      invalidatePendingRead();
+      applyAcknowledgedInbox();
     } catch {
-      setError(isAr ? "تعذر حفظ الإشعار لوقت لاحق." : "Failed to save this notification for later.");
-      await loadNotifications({ offset: 0, append: false });
+      readReconcilerRef.current.fail(mutation);
+      if (mounted.current && allowed.current) setError(isAr ? "تعذر حفظ الإشعار لوقت لاحق." : "Failed to save this notification for later.");
     } finally {
       actionLocks.current.delete(key);
-      setItemLoading((prev) => ({ ...prev, [key]: false }));
+      if (mounted.current) setItemLoading((prev) => ({ ...prev, [key]: false }));
     }
   }
 
@@ -731,7 +753,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
               size="sm"
               variant="secondary"
               className="h-12 px-4 text-sm md:h-11"
-              disabled={unreadCount === 0}
+              disabled={unreadCount === 0 || Object.values(itemLoading).some(Boolean)}
               loading={isMarkingAllRead}
               loadingLabel={isAr ? "جاري التحديد..." : "Marking..."}
               onClick={() => void handleMarkAllRead()}
@@ -836,7 +858,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
                               <Button
                                 type="button"
                                 size="sm"
-                                variant={actionRequired && notification.category !== "application" ? "default" : "secondary"}
+                                variant={isTradeNotification(notification) || notification.category === "listing" || getCommissionPaymentNotificationDestination(notification) ? (actionRequired ? "exchange" : "exchange-secondary") : actionRequired && notification.category !== "application" ? "default" : "secondary"}
                                 className="col-span-2 h-auto min-h-11 px-4 py-2 text-sm sm:col-auto md:min-h-9"
                                 onMouseEnter={() => {
                                   if (!isTradeNotification(notification)) return;
@@ -862,7 +884,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
                                   size="sm"
                                   variant="ghost"
                                   className="col-span-2 h-auto min-h-11 px-4 py-2 text-sm sm:col-auto md:min-h-9"
-                                  disabled={Boolean(itemLoading[`dismiss:${notification.id}`])}
+                                  disabled={isMarkingAllRead || Boolean(itemLoading[`dismiss:${notification.id}`]) || Boolean(itemLoading[`read:${notification.id}`])}
                                   loading={Boolean(itemLoading[`dismiss:${notification.id}`])}
                                   loadingLabel={isAr ? "جاري الحفظ..." : "Saving..."}
                                   onClick={() => void handleDismissNotification(notification)}
@@ -875,6 +897,7 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
                                     size="sm"
                                     variant="ghost"
                                     className="col-span-2 h-auto min-h-11 px-4 py-2 text-sm sm:col-auto md:min-h-9"
+                                    disabled={isMarkingAllRead || Boolean(itemLoading[`dismiss:${notification.id}`])}
                                     loading={Boolean(itemLoading[`read:${notification.id}`])}
                                     loadingLabel={isAr ? "جاري الحفظ..." : "Saving..."}
                                     onClick={() => void handleMarkOneRead(notification.id)}
@@ -889,7 +912,8 @@ function NotificationsPageSession({ locale, userId }: NotificationsPageProps) {
                                 size="sm"
                                 variant="ghost"
                                 className="col-span-2 h-auto min-h-11 px-4 py-2 text-sm sm:col-auto md:min-h-9"
-                                loading={Boolean(itemLoading[`read:${notification.id}`])}
+                                disabled={isMarkingAllRead || Boolean(itemLoading[`dismiss:${notification.id}`])}
+                                    loading={Boolean(itemLoading[`read:${notification.id}`])}
                                 loadingLabel={isAr ? "جاري الحفظ..." : "Saving..."}
                                 onClick={() => void handleMarkOneRead(notification.id)}
                               >

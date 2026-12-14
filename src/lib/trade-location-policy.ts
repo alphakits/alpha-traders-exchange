@@ -10,3 +10,16 @@ export function canShareTradeLocation(trade: {
 }
 
 export const TRADE_LOCATION_UNAVAILABLE = "Location sharing is available only to the buyer and seller in an accepted, unfinished Face-to-Face trade.";
+
+// A client-side route transition retains the previous document's geolocation policy.
+// Pending Face-to-Face rooms may become accepted without another navigation.
+export function tradeRoomLocationDocument(
+  locale: string,
+  trade?: { id: string; paymentMethod?: string; status: string; closedAt?: string; completedAt?: string },
+) {
+  if (!trade || trade.closedAt || trade.completedAt) return undefined;
+  const pendingMeeting = trade.status === "pending" && isFaceToFacePaymentMethod(trade.paymentMethod);
+  return pendingMeeting || canShareTradeLocation(trade)
+    ? `/${locale}/trade-room/${encodeURIComponent(trade.id)}`
+    : undefined;
+}

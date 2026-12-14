@@ -72,9 +72,7 @@ export function hasRole(
   if (role === "pending_seller_approval") {
     return user.sellerStatus === "pending_seller_approval" || (user.roles ?? []).includes("pending_seller_approval");
   }
-  if (role === "buyer") {
-    return user.sellerStatus === "buyer" || user.role === "buyer" || (user.roles ?? []).includes("buyer");
-  }
+  // Guests and students also default to sellerStatus="buyer". Only a granted role counts.
   return user.role === role || (user.roles ?? []).includes(role);
 }
 

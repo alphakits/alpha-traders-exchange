@@ -1,6 +1,6 @@
 "use client";
 
-import { currencyText } from "@/components/ui/currency-text";
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { useCallback } from "react";
 import { usePathname, useRouter } from "@/i18n/navigation";
 import { navigateToPageSection, revealPageSection } from "@/lib/page-section-navigation";
@@ -25,8 +25,8 @@ export function CreateListingQuickLink({ className, label }: CreateListingQuickL
   }, [pathname, router]);
 
   return (
-    <button type="button" onClick={handleClick} className={`${className} cursor-pointer`}>
-      ➕ {currencyText(label)}
+    <button type="button" onClick={handleClick} className={`${className} seller-cta cursor-pointer`}>
+      <CreateListingLabel>{label}</CreateListingLabel>
     </button>
   );
 }

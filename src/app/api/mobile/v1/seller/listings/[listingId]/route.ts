@@ -16,7 +16,7 @@ import {
   resolveMobileLocale,
 } from "@/lib/mobile-api";
 import {
-  MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS,
+  getListingBankSelectionLimit,
   parseIsraeliBankSelection,
   serializeIsraeliBankSelection,
 } from "@/lib/israeli-banks";
@@ -152,7 +152,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       ) {
         return mobileError("INVALID_REQUEST", requestId, locale, 400);
       }
-      if (requiresIsraeliBankSelection(paymentMethods) && (!banks.length || banks.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS)) {
+      if (requiresIsraeliBankSelection(paymentMethods) && (!banks.length || banks.length > getListingBankSelectionLimit(paymentMethods))) {
         return mobileError("INVALID_REQUEST", requestId, locale, 400);
       }
       const marketRate = currency === "ILS" ? await fetchUsdIlsMarketRate() : undefined;

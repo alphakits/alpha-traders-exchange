@@ -65,7 +65,7 @@ describe("buyer USDT request form", () => {
   it("rounds the main USDT display while retaining the exact trade quantity and payment", () => {
     render(<Harness initialTerms={{ ...initial, amount: "660.6607" }} />);
     const estimate = screen.getByRole("region", { name: "Estimated payment" });
-    expect(within(estimate).getByText("≈661 USDT")).toBeTruthy();
+    expect(within(estimate).getByText("660.66 USDT")).toBeTruthy();
     expect(within(estimate).getByText("₪2,201.98")).toBeTruthy();
     const details = estimate.querySelector("details");
     expect(details?.querySelector("summary")?.textContent).toBe("View exact USDT amount");
@@ -157,11 +157,11 @@ describe("buyer USDT request form", () => {
     pasteAmount("1,23");
     fireEvent.submit(form());
     expect(screen.getByRole("alert")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "5,000 USDT" }));
+    fireEvent.click(screen.getByRole("button", { name: "5,000.00 USDT" }));
     expect(amountInput().value).toBe("5,000");
     expect(amountInput().checkValidity()).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "500 USDT" }));
+    fireEvent.click(screen.getByRole("button", { name: "500.00 USDT" }));
     expect(amountInput().value).toBe("500");
     expect(JSON.parse(screen.getByTestId("terms").textContent!).amount).toBe("500");
   });

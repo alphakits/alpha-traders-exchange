@@ -48,6 +48,10 @@ export async function GET(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const rate = await checkSharedRateLimit({ headers: request.headers, key: "exchange:notifications-mark-all-read", identifier: user.id, maxRequests: 12, windowMs: 60_000 });
   if (!rate.allowed) return createRateLimitResponse(rate.retryAfterSeconds);
 
@@ -57,8 +61,8 @@ export async function PATCH(request: NextRequest) {
     if (action !== "mark_all_read") {
       return NextResponse.json({ error: "Invalid notification action." }, { status: 400 });
     }
-    await markAllNotificationsRead(user.id);
-    return NextResponse.json({ success: true });
+    const acknowledgement = await markAllNotificationsRead(user.id);
+    return NextResponse.json({ success: true, userId: user.id, ...acknowledgement }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to update notifications." }, { status: 400 });
   }

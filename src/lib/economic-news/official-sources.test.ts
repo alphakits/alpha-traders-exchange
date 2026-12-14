@@ -55,6 +55,16 @@ describe("strict official publication parsing (recorded-format fixtures, no live
     expect(parseOfficialResult(event("dol-initial-claims", { scheduledAt: "2026-10-22T12:30:00Z", reference: "Week ending 17 Oct 2026" }), document(claims), now)?.event)
       .toMatchObject({ actual: "194K", previous: "199K", revised: "200K", publishedAt: "2026-10-22T12:30:00Z" });
   });
+  it("accepts Wednesday holiday claims while preserving publication and reference matching", () => {
+    const text = claims.replace("Thursday, October 22, 2026", "Wednesday, November 25, 2026").replace("October 17", "November 21");
+    const e = event("dol-initial-claims", { scheduledAt: "2026-11-25T13:30:00Z", reference: "Week ending 21 Nov 2026" });
+    const checked = Date.parse("2026-11-25T13:35:00Z");
+    expect(parseOfficialResult(e, document(text), checked)?.event).toMatchObject({ actual: "194K", previous: "199K", revised: "200K", publishedAt: e.scheduledAt });
+    expect(parseOfficialResult(e, document(text.replace("November 25, 2026", "November 26, 2026")), checked)).toBeNull();
+    expect(parseOfficialResult({ ...e, reference: "Week ending 14 Nov 2026" }, document(text), checked)).toBeNull();
+    expect(parseOfficialResult(e, document(text), Date.parse(e.scheduledAt) - 1)).toBeNull();
+    expect(parseOfficialResult({ ...e, reference: "Week ending 22 Nov 2026" }, document(text.replace("November 21", "November 22")), checked)).toBeNull();
+  });
   it("never assigns a newer current-release PDF to an earlier event", () => {
     expect(parseOfficialResult(event("dol-initial-claims"), document(claims), now)).toBeNull();
   });
@@ -119,9 +129,41 @@ describe("strict official publication parsing (recorded-format fixtures, no live
     for (const [key, actual] of [["bea-pce-mom", "0.3%"], ["bea-core-pce-mom", "0.2%"], ["bea-pce-yoy", "3.4%"], ["bea-core-pce-yoy", "3%"]])
       expect(parseOfficialResult(event(key), document(text), now)?.event.actual).toBe(actual);
   });
+  it("accepts BEA's also qualifier without confusing monthly and annual core PCE", () => {
+    const text = "EMBARGOED UNTIL RELEASE AT 8:30 a.m. EST, Wednesday, November 25, 2026 Personal Income and Outlays, October 2026 From the preceding month, the PCE price index for October increased 0.3 percent. Excluding food and energy, the PCE price index also increased 0.3 percent. From the same month one year ago, the PCE price index for October increased 3.8 percent. Excluding food and energy, the PCE price index increased 3.3 percent from one year ago.";
+    const checked = Date.parse("2026-11-25T13:35:00Z");
+    for (const [key, actual] of [["bea-pce-mom", "0.3%"], ["bea-core-pce-mom", "0.3%"], ["bea-pce-yoy", "3.8%"], ["bea-core-pce-yoy", "3.3%"]]) {
+      const e = event(key, { scheduledAt: "2026-11-25T13:30:00Z", reference: "October 2026" });
+      expect(parseOfficialResult(e, document(text), checked)?.event.actual).toBe(actual);
+      expect(parseOfficialResult(e, document(text.replace("Outlays, October 2026", "Outlays, September 2026")), checked)).toBeNull();
+    }
+  });
+  it("uses a stable GDP second-estimate source and verifies the exact stage and quarter", () => {
+    const e = event("bea-gdp-advance", { id: "official-bea-gdp-second-20261125", scheduledAt: "2026-11-25T13:30:00Z", reference: "Q3 2026", previous: "3.4%" });
+    const text = "EMBARGOED UNTIL RELEASE AT 8:30 a.m. EST, Wednesday, November 25, 2026 GDP (Second Estimate) and Corporate Profits, 3rd Quarter 2026 Real gross domestic product (GDP) increased at an annual rate of 4.3 percent in the third quarter of 2026 (July, August, and September), according to the second estimate released today by the U.S. Bureau of Economic Analysis (BEA).";
+    const checked = Date.parse("2026-11-25T13:35:00Z");
+    expect(officialSourceUrl(e)).toBe("https://www.bea.gov/news/2026/gdp-second-estimate-and-corporate-profits-3rd-quarter-2026");
+    expect(parseOfficialResult(e, document(text), checked)?.event).toMatchObject({ actual: "4.3%", publishedAt: e.scheduledAt });
+    const markup = text.replace("Real gross domestic product (GDP)", "<strong>Real gross domestic product (GDP</strong>)");
+    const extracted = officialText(markup);
+    expect(extracted).toContain("(GDP )");
+    expect(parseOfficialResult(e, document(extracted, markup), checked)?.event.actual).toBe("4.3%");
+    for (const changed of [
+      text.replace("(Second Estimate)", "(Advance Estimate)"),
+      text.replace("(Second Estimate)", "(Third Estimate)"),
+      text.replace("3rd Quarter 2026", "2nd Quarter 2026"),
+      text.replace("third quarter of 2026", "second quarter of 2026"),
+      text.replace("second estimate released today", "advance estimate released today"),
+      text.replace("November 25, 2026", "October 29, 2026"),
+      text.replace("at an annual rate", "at a quarterly rate"),
+    ]) expect(parseOfficialResult(e, document(changed), checked)).toBeNull();
+    expect(parseOfficialResult(e, document(text), Date.parse(e.scheduledAt) - 1)).toBeNull();
+  });
   it("reads only the matching advance GDP quarter at annualized percent units", () => {
     const text = "EMBARGOED UNTIL RELEASE AT 8:30 a.m. EDT Thursday, October 29, 2026 Gross Domestic Product, Third Quarter 2026 (Advance Estimate) Real gross domestic product (GDP) increased at an annual rate of 2.1 percent in the third quarter of 2026.";
     expect(parseOfficialResult(event("bea-gdp-advance"), document(text), now)?.event.actual).toBe("2.1%");
+    const markup = text.replace("Real gross domestic product (GDP)", "<strong>Real gross domestic product (GDP</strong>)");
+    expect(parseOfficialResult(event("bea-gdp-advance"), document(officialText(markup), markup), now)?.event.actual).toBe("2.1%");
     expect(parseOfficialResult(event("bea-gdp-advance"), document(text.replaceAll("third quarter", "second quarter")), now)).toBeNull();
   });
   it.each(["-", "--", "—"])("reads employment series and revisions with the official %s heading separator", separator => {

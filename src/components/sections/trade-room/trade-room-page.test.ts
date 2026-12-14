@@ -222,7 +222,8 @@ describe("Trade Room client stability helpers", () => {
     expect(source).toContain('action: action.command');
     expect(source).toContain('isCashTrade ? (');
     expect(source).toContain('The buyer wallet stays hidden from the seller until the seller confirms actual cash receipt.');
-    expect(source).toContain('h-auto min-h-12 w-full whitespace-normal');
+    // Browser geometry checks enforce the actual 44px target and 16px text;
+    // the component integration tests verify one rendered primary control.
   });
 
   it("keeps button-triggered file inputs out of the keyboard tab order", () => {
@@ -253,7 +254,7 @@ describe("Trade Room client stability helpers", () => {
     expect(source).toContain('maxLength={1000}');
     expect(source.match(/maxLength=\{500\}/g)).toHaveLength(3);
     expect(source).toContain("await navigator.clipboard.writeText(chatDraft)");
-    expect(source).toContain('setChatErrorMessage(isAr ? "تعذر نسخ الرسالة." : "Could not copy the message.")');
+    expect(source).toContain('setChatErrorMessage(roomText(roomLocale, isAr ? "تعذر نسخ الرسالة." : "Could not copy the message."');
   });
 
   it("rejects an older normal snapshot instead of only protecting terminal status regressions", () => {

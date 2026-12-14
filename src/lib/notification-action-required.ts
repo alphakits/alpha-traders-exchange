@@ -17,6 +17,10 @@ const OWNER_ACTION_CATEGORIES = new Set<AlphaExchangeNotification["category"]>([
  */
 export function isNotificationActionRequired(notification: AlphaExchangeNotification) {
   if (notification.state === "archived") return false;
+  // A read follow-up is acknowledged. The underlying record stays actionable
+  // in the owner's dashboard without nagging again in notification queues.
+  if (notification.reason?.startsWith("owner_follow_up_v1:")
+    && (notification.isRead || notification.state === "read")) return false;
 
   const snapshot = notification.tradeSnapshot;
   if (notification.category === "trade" && snapshot

@@ -148,6 +148,21 @@ describe("Wise USD listing and trade boundaries", () => {
     expect(paymentDetails.accountNumber).toBe("00123456789");
     expect(current().purchaseRequests.find(trade => trade.id === request.id)?.status).toBe("accepted");
   });
+  it("can publish a reviewed Wise listing after an unrelated completed trade correction", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const canonical = await repository.loadSnapshot();
+    canonical.auditLogs.unshift({ id: "correction-1", action: "admin_override", actorUserId: "reviewer", createdAt: new Date().toISOString(),
+      newValue: { kind: "completed_trade_correction_v1", committedRuntimeVersion: 1 } });
+    await repository.saveSnapshot(canonical, { selectedTables: ["audit_logs"] });
+    invalidateAlphaExchangeStoreCache();
+    const listingProjection = vi.spyOn(repository, "loadSnapshotForListingCreation");
+    const listing = await createMarketplaceListing({ sellerId: "seller", actorUserId: "seller", sellerDisplayName: "Seller", availableAmount: "1000",
+      price: "1", currency: "USD", network: "TRC20", paymentMethods: ["Bank Transfer"], bankTransferProvider: "wise",
+      wiseAccountId: "wise-seller", acceptedCommissionPolicy: true, responseTime: "5 min" });
+    expect(current().marketplaceListings.find(row => row.id === listing.id)?.bankTransferProvider).toBe("wise");
+    expect(current().auditLogs.some(row => row.id === "correction-1")).toBe(true);
+    expect(listingProjection).not.toHaveBeenCalled();
+  });
   it.each([{ currency: "ILS" }, { paymentMethods: ["Bank Transfer", "Face-to-Face (Meet in Person)"] }, { wiseAccountId: "wise-buyer" }])("rejects invalid Wise listing terms %j", async invalid => {
     await expect(createMarketplaceListing({ sellerId: "seller", actorUserId: "seller", sellerDisplayName: "Seller", availableAmount: "1000", price: "1", currency: "USD", network: "TRC20", paymentMethods: ["Bank Transfer"], bankTransferProvider: "wise", wiseAccountId: "wise-seller", acceptedCommissionPolicy: true, responseTime: "5 min", ...invalid })).rejects.toThrow();
   });

@@ -3,7 +3,9 @@
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { Link, usePathname } from "@/i18n/navigation";
+import { tradeRoomLocationDocument } from "@/lib/trade-location-policy";
+import { TradeRoomEntryLink } from "./trade-room-entry-link";
+import { usePathname } from "@/i18n/navigation";
 import type { AppLocale } from "@/i18n/routing";
 import { useCanonicalSession } from "@/components/auth/canonical-session-provider";
 import { currencyText } from "@/components/ui/currency-text";
@@ -210,9 +212,9 @@ export function ActiveTradeNotices({ locale, actorId, initialTrades, audience }:
                   <p className="mt-0.5 text-xs text-emerald-100/70">{currencyText(statusLabels[trade.status]?.[isAr ? 1 : 0] ?? trade.status)}</p>
                 </div>
                 {current ? <span className="inline-flex min-h-11 shrink-0 items-center text-xs font-medium text-emerald-300" aria-current="page">{isAr ? "مفتوحة الآن" : "Viewing"}</span> :
-                  <Link href={destination} locale={locale} prefetch={false} onClick={close} aria-label={`${isAr ? "استئناف الصفقة" : "Resume Trade"} ${reference}`} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-300/20 bg-emerald-300/10 px-3 text-xs font-semibold transition hover:bg-emerald-300/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300">
+                  <TradeRoomEntryLink documentHref={audience === "seller" ? tradeRoomLocationDocument(locale, trade) : undefined} href={destination} locale={locale} prefetch={false} onClick={close} aria-label={`${isAr ? "استئناف الصفقة" : "Resume Trade"} ${reference}`} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-300/20 bg-emerald-300/10 px-3 text-xs font-semibold transition hover:bg-emerald-300/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300">
                     {isAr ? "فتح" : "Open"}<ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5 rtl:-scale-x-100" />
-                  </Link>}
+                  </TradeRoomEntryLink>}
               </div>
               {"perspective" in trade ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-md bg-white/10 px-2 py-1">{trade.perspective === "seller" ? (isAr ? "أنت البائع" : "You are selling") : (isAr ? "أنت المشتري" : "You are buying")}</span>

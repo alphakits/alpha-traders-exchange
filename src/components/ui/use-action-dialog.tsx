@@ -1,4 +1,8 @@
 "use client";
+
+import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-locale";
+
+import { roomText } from "@/lib/trade-room-copy";
 import { currencyText } from "@/components/ui/currency-text";
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -8,7 +12,8 @@ type Question = { id: number; message: string; input: boolean };
 type PendingQuestion = { id: number; resolve: (answer: string | null) => void };
 
 /** Page-owned confirmations remain available when an embedded browser suppresses native prompts. */
-export function useActionDialog(isArabic: boolean, scope?: string) {
+export function useActionDialog(isArabic: boolean, scope?: string, tone: "default" | "exchange" = "default") {
+  const roomLocale = useTradeRoomLocale(isArabic ? "ar" : "en");
   const [question, setQuestion] = useState<Question | null>(null);
   const [value, setValue] = useState("");
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -60,11 +65,11 @@ export function useActionDialog(isArabic: boolean, scope?: string) {
       openedQuestionId.current = question.id;
     } catch {
       finish(null, question.id);
-      setDialogError(isArabic
+      setDialogError(roomText(roomLocale, isArabic
         ? "تعذر فتح نافذة التأكيد. أعد تحميل الصفحة وحاول مجددًا. لم يتم تنفيذ أي إجراء."
-        : "The confirmation could not open. Refresh the page and try again. No action was taken.");
+        : "The confirmation could not open. Refresh the page and try again. No action was taken.", "The confirmation could not open. Refresh the page and try again. No action was taken."));
     }
-  }, [question, finish, isArabic]);
+  }, [question, finish, isArabic, roomLocale]);
 
   const ask = useCallback((message: string, input: boolean, initial = "") => {
     // A second tap cannot replace a question or leave its caller waiting forever.
@@ -83,7 +88,7 @@ export function useActionDialog(isArabic: boolean, scope?: string) {
   const promptAction = useCallback((message: string, initial = "") => ask(message, true, initial), [ask]);
   const actionDialog = <>
     {dialogError ? <p role="alert" className="rounded-xl border border-red-500/40 bg-red-950/50 p-3 text-sm text-red-100">{dialogError}</p> : null}
-    <dialog ref={dialog} aria-labelledby={`${id}-title`} aria-modal="true" dir={isArabic ? "rtl" : "ltr"}
+    <dialog ref={dialog} aria-labelledby={`${id}-title`} aria-modal="true" dir={roomLocale === "en" ? "ltr" : "rtl"}
       data-testid="action-confirmation-dialog"
       onCancel={(event) => { event.preventDefault(); finish(null, question?.id); }}
       onClose={(event) => {
@@ -91,14 +96,14 @@ export function useActionDialog(isArabic: boolean, scope?: string) {
         // question must not cancel the next question before its modal opens.
         if (!event.currentTarget.open && openedQuestionId.current !== null) finish(null, openedQuestionId.current);
       }}
-      className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto rounded-2xl border border-amber-300/30 bg-[#101010] p-5 text-white backdrop:bg-black/80">
+      className={`fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto rounded-2xl border ${tone === "exchange" ? "border-[#79B7D8]/40" : "border-amber-300/30"} bg-[#101010] p-5 text-white backdrop:bg-black/80`}>
       {question ? <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); finish(question.input ? value : "confirmed", question.id); }}>
-        <h2 id={`${id}-title`} className="whitespace-pre-wrap text-base font-semibold">{currencyText(question.message)}</h2>
+        <h2 id={`${id}-title`} className="whitespace-pre-wrap text-base font-semibold">{currencyText(question.message, { preserveMoneyPrecision: true })}</h2>
         {question.input ? <input aria-label={question.message} autoFocus value={value} onChange={(event) => setValue(event.target.value)}
           className="h-12 w-full rounded-xl border border-white/20 bg-black px-3" /> : null}
         <div className="flex gap-3">
-          <Button type="button" variant="secondary" autoFocus={!question.input} onClick={() => finish(null, question.id)}>{isArabic ? "إلغاء" : "Cancel"}</Button>
-          <Button type="submit">{isArabic ? "تأكيد" : "Confirm"}</Button>
+          <Button type="button" variant={tone === "exchange" ? "exchange-secondary" : "secondary"} autoFocus={!question.input} onClick={() => finish(null, question.id)}>{roomText(roomLocale, isArabic ? "إلغاء" : "Cancel", "Cancel")}</Button>
+          <Button type="submit" variant={tone === "exchange" ? "exchange" : "default"}>{roomText(roomLocale, isArabic ? "تأكيد" : "Confirm", "Confirm")}</Button>
         </div>
       </form> : null}
     </dialog>

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnchorHTMLAttributes } from "react";
 import type { MarketplaceListing, PremiumSellerProfileData } from "@/types/alpha-exchange";
 import { publicAccountId } from "@/lib/public-account-identity";
+import { currencyText } from "@/components/ui/currency-text";
 
 vi.mock("@/i18n/navigation", () => ({
   Link: ({ href, locale, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; locale?: string }) => { void locale; return <a href={href} {...props} />; },
@@ -109,5 +110,46 @@ describe("phone verification badges across seller surfaces", () => {
     expect(screen.getByText(isAr ? "هاتف موثّق" : "Verified Phone")).toBeTruthy();
     profileView.rerender(<PremiumSellerProfilePage locale={isAr ? "ar" : "en"} data={{ ...data, profile: { ...data.profile, profile: { ...sellerProfile, isPhoneVerified: false } } }} />);
     expect(screen.queryByText(isAr ? "هاتف موثّق" : "Verified Phone")).toBeNull();
+  });
+});
+
+describe("marketplace listing numbers excluded from global amount formatting", () => {
+  const samples = [
+    { currency: "ILS", amount: "17119.933939", shownAmount: "17,119", price: "3.27648", shownPrice: "3.28", minimum: "100.123456", maximum: "15000.933939", shownLimits: "100.123456 – 15,000.933939 USDT", quote: 3.12345, shownQuote: "3.12345" },
+    { currency: "USD", amount: "5000.999999", shownAmount: "5,000", price: "1.01234", shownPrice: "1.01", minimum: "0.000001", maximum: "5000.999999", shownLimits: "0.000001 – 5,000.999999 USDT", quote: 3.32109, shownQuote: null },
+    { currency: "ILS", amount: "0.99", shownAmount: "0", price: "2.50", shownPrice: "2.50", minimum: "0.000001", maximum: "0.99", shownLimits: "0.000001 – 0.99 USDT", quote: 3.1, shownQuote: "3.10000" },
+  ];
+  it.each(samples)("retains the baseline number text and markup for $amount $currency inventory", sample => {
+    for (const isAr of [false, true]) for (const desktopLayout of [false, true]) {
+      const listing = { id: "preserved-number-listing", sellerId: profile.sellerId, sellerDisplayName: id, status: "active",
+        availableAmount: sample.amount, price: sample.price, currency: sample.currency, network: "TRC20", paymentMethod: "Bank Transfer",
+        minimumTrade: sample.minimum, maximumTrade: sample.maximum, sellerProfile: profile.profile,
+        sellerReputation: { level: "gold", completedTrades: 12345, totalReviews: 0, rating: 0 },
+      } as MarketplaceListing;
+      const view = render(<><ListingCard listing={listing} isAr={isAr} desktopLayout={desktopLayout} marketPricePerUsdt={sample.quote}
+        isOwnerListing={false} isOwnListing={false} isBuying={false} onOpen={vi.fn()} onManageListing={vi.fn()} />
+        <p data-testid="ordinary-amount">{currencyText("17119.933939 USDT")}</p></>);
+      const card = view.container.querySelector("#listing-preserved-number-listing")!;
+      expect(card.hasAttribute("data-preserve-number-format")).toBe(true);
+      expect(card.querySelector(".seller-asset-usdt-value")?.innerHTML).toBe('<span class="currency-money">' + sample.shownAmount + "</span>");
+      expect(card.querySelector(".seller-price-value")?.textContent?.trim()).toBe(sample.shownPrice);
+      expect(card.querySelector(".compact-listing__details")?.textContent).toContain(sample.shownLimits);
+      expect(card.querySelectorAll(".listing-stat-value")[1]?.textContent).toBe("12,345");
+      if (sample.shownQuote === null) expect(card.querySelector(".compact-listing__market-price")).toBeNull();
+      else expect(card.querySelector(".compact-listing__market-price")?.innerHTML).toBe('<span class="currency-money">' + sample.shownQuote + "</span>");
+      expect(screen.getByTestId("ordinary-amount").textContent).toBe("17,119.93 USDT");
+      view.unmount();
+    }
+  });
+  it.each(["en", "ar"] as const)("retains baseline amount and raw quote on the seller profile listing card (%s)", locale => {
+    const listing = { id: "preserved-profile-listing", sellerId: profile.sellerId, sellerDisplayName: id, status: "active",
+      availableAmount: "17119.933939", price: "3.27648", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer",
+      minimumTrade: "100.123456", maximumTrade: "15000.933939", sellerProfile: profile.profile,
+    } as MarketplaceListing;
+    const view = render(<PremiumSellerProfilePage locale={locale} data={{ profile, sellerListings: [listing], similarSellers: [] }} />);
+    const card = view.container.querySelector("#seller-active-listings [data-preserve-number-format]");
+    expect(card?.textContent).toContain("3.27648 ILS / USDT");
+    expect(card?.textContent).toContain("17,119 USDT");
+    expect(card?.textContent).not.toContain("17,119.00 USDT");
   });
 });

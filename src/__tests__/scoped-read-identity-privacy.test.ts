@@ -174,6 +174,47 @@ it("skips the complete identity directory for empty history and candidate respon
   }
 });
 
+it("preserves ordered canonical history, exact amounts, media, and actor/detail scope in PostgreSQL", async () => {
+  const imageUrl = "data:image/png;base64,iVBORw0KGgo=";
+  const before = {
+    ...request, id: "history-before", tradeId: "TR-BEFORE", buyerId: member.id,
+    usdtAmount: "9007199254740993.000001", fiatAmount: "300.123456", optionalHistory: null,
+    messages: [{ ...request.messages[0], id: "original-image", imageUrl, imageMimeType: "image/png", imageName: "original.png" }],
+  };
+  const after = { ...request, id: "history-after", tradeId: "TR-AFTER", usdtAmount: "0.000001" };
+  // Insert out of order so the response must follow canonical sort_index.
+  for (const [sortIndex, record] of [[20, after], [-10, before]] as const) {
+    await db.query("insert into alpha_exchange.purchase_requests values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [record.id, record.tradeId, record.listingId, record.buyerId, record.sellerId, record.status, now, sortIndex, record]);
+  }
+  try {
+    const owner = await sqlRepository.loadPurchaseRequestSnapshotForActor({ userId: "owner-viewer", includeAll: true });
+    expect(owner.purchaseRequests).toEqual([before, request, after]);
+    const buyer = await sqlRepository.loadPurchaseRequestSnapshotForActor({ userId: "buyer", includeAll: false });
+    expect(buyer.purchaseRequests).toEqual([request, after]);
+    const seller = await sqlRepository.loadPurchaseRequestSnapshotForActor({ userId: "seller", includeAll: false });
+    expect(seller.purchaseRequests).toEqual([before, request, after]);
+    const originalBuyer = await sqlRepository.loadPurchaseRequestSnapshotForActor({ userId: member.id, includeAll: false, requestId: before.id });
+    expect(originalBuyer.purchaseRequests).toEqual([before]);
+    for (const input of [
+      { userId: "buyer", includeAll: false, requestId: before.id },
+      { userId: "unrelated-viewer", includeAll: false },
+      { userId: "owner-viewer", includeAll: true, requestId: "missing" },
+    ]) {
+      const empty = await sqlRepository.loadPurchaseRequestSnapshotForActor(input);
+      expect(empty.purchaseRequests).toEqual([]);
+      expect(empty.marketplaceListings).toEqual([]);
+      expect(empty.tradeEvidenceFiles).toEqual([]);
+      expect(getSnapshotIdentityUsers(empty)).toEqual([]);
+    }
+    const stored = await db.query<{ payload: typeof before }>("select payload from alpha_exchange.purchase_requests where id=$1", [before.id]);
+    expect(stored.rows[0].payload).toEqual(before);
+    expect(stored.rows[0].payload.messages[0].imageUrl).toBe(imageUrl);
+  } finally {
+    await db.query("delete from alpha_exchange.purchase_requests where id in ($1,$2)", [before.id, after.id]);
+  }
+});
+
 it("isolates batched profile masking across owner views and in-place account renames", async () => {
   const snapshot = structuredClone(fixture);
   const owner = { ...snapshot.users[0], id: "owner-viewer", role: "owner" as const, fullName: "Platform Owner" };

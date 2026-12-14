@@ -1,3 +1,4 @@
+import { validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
 import type { AlphaExchangeDb, SellerLevel } from "@/types/alpha-exchange";
 import type { DemandPublicIdentity } from "@/types/usdt-demand";
 import { isPublicOwnerIdentity, publicAccountId, publicAccountName } from "@/lib/public-account-identity";
@@ -22,6 +23,7 @@ function groupBy<T>(rows: readonly T[], key: (row: T) => string) {
 /** Match the existing public profile identity, visibility and prestige rules.
  * No private account fields are copied into this deliberately small DTO. */
 export function demandIdentityProjector(db: AlphaExchangeDb, viewerId: string) {
+  const offlineTradeRecognitions = validatedOfflineTradeRecognitions(db);
   const users = new Map(db.users.map(user => [user.id, user]));
   const viewer = users.get(viewerId);
   const identities = new Map<string, DemandPublicIdentity>();
@@ -57,12 +59,13 @@ export function demandIdentityProjector(db: AlphaExchangeDb, viewerId: string) {
         requests: requestsBySeller.get(userId) ?? [],
         commissions: commissionsBySeller.get(userId) ?? [],
         enforcementRecords: db.marketplaceEnforcementRecords,
+        offlineTradeRecognitions,
       });
       const volume = Math.max(reputation.totalUsdtVolume, user.lifetimeCompletedVolumeUsdt ?? 0);
       sellerRank = knownRank(user.sellerRankOverride?.rank) ?? resolveSellerPrestigeRankWithFloor(volume, knownRank(user.sellerPrestigeRank));
     }
     const showStats = profileVisible && user && (user.showTradeStats !== false || canBypassVisibility);
-    const purchases = showStats ? summarizeBuyerPurchases(purchasesByBuyer.get(userId) ?? [], userId) : null;
+    const purchases = showStats ? summarizeBuyerPurchases(purchasesByBuyer.get(userId) ?? [], userId, [], offlineTradeRecognitions) : null;
     const progress = purchases ? getBuyerPrestigeProgress(purchases.lifetimeCompletedVolumeUsdt) : null;
     const identity: DemandPublicIdentity = {
       // Member real names and buyerDisplayName are private under the site's

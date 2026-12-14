@@ -56,7 +56,7 @@ export function CommissionAutomationPanel({
         {verificationNotes && state === "review" ? <p className="commission-notice mt-2 text-sm">{verificationNotes}</p> : null}
         {restrictionReason ? <p className="commission-notice mt-2 text-sm">{restrictionReason}</p> : null}
       </div>
-      <Link href={`/${isAr ? "ar" : "en"}/seller/commission-checkout`} className="block min-h-11 rounded-xl border border-amber-300/40 bg-amber-300/10 px-4 py-3 text-center text-sm font-semibold text-amber-200">
+      <Link href={`/${isAr ? "ar" : "en"}/seller/commission-checkout`} className="exchange-action-primary flex min-h-11 items-center justify-center rounded-xl px-4 py-3 text-center text-sm font-semibold">
         {state === "confirming" ? (isAr ? "متابعة الدفع" : "View payment") : (isAr ? "فتح دفع العمولات" : "Open commission payment")}
       </Link>
       <HelpDetails title={isAr ? "تفاصيل التحقق" : "Verification details"}>

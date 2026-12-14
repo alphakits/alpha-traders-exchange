@@ -33,8 +33,8 @@ it("shows the final micro-USDT remaining below a rank threshold", () => {
 
 it("styles an amount across JSX boundaries, keeps counts distinct, and preserves an account ID", () => {
   const { container } = render(<BrandedText>AT-123456 · {1000} trades · {1234}{" USDT"}</BrandedText>);
-  expect(container.textContent).toBe("AT-123456 · 1,000 trades · 1,234 USDT");
-  expect(screen.getByText("1,234 USDT").dataset.color).toBe(moneyColors.onDark);
+  expect(container.textContent).toBe("AT-123456 · 1,000 trades · 1,234.00 USDT");
+  expect(screen.getByText("1,234.00 USDT").dataset.color).toBe(moneyColors.onDark);
 });
 
 it("preserves the stored precision and localized digits for a receipt amount on gold", () => {

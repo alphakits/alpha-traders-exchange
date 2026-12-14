@@ -25,7 +25,7 @@ beforeEach(() => { vi.clearAllMocks(); });
 describe("owner-only personal records", () => {
   it.each(["buyer", "approved_seller", "admin", "guest"])("blocks %s before reading personal records", async role => {
     mocks.session.mockResolvedValue({ id: "other", role, roles: [role], sellerStatus: "buyer", emailVerified: true });
-    expect((await dashboard()).status).toBe(403);
+    expect((await dashboard(new Request("https://example.test/api/alpha-exchange/admin-prep"))).status).toBe(403);
     expect((await applications()).status).toBe(403);
     expect((await privateSellerProfile(new Request("https://example.test/api/profile"), { params: Promise.resolve({ userId: "seller-private" }) })).status).toBe(403);
     expect((await approvalEmail(new NextRequest("https://example.test/api/approval-email", { method: "POST" }), { params: Promise.resolve({ applicationId: "application-1" }) })).status).toBe(403);
@@ -38,7 +38,7 @@ describe("owner-only personal records", () => {
   it("uses the authenticated owner ID and prevents shared caching", async () => {
     mocks.session.mockResolvedValue({ id: "owner-real", role: "owner", roles: ["owner", "admin"], emailVerified: true });
     mocks.dashboard.mockResolvedValue({ users: [{ fullName: "Private Member", whatsappNumber: "+12025550123" }] });
-    const response = await dashboard();
+    const response = await dashboard(new Request("https://example.test/api/alpha-exchange/admin-prep"));
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("private, no-store");
     expect(response.headers.get("vary")).toBe("Cookie");
@@ -48,7 +48,7 @@ describe("owner-only personal records", () => {
 
   it("rejects disabled owners", async () => {
     mocks.session.mockResolvedValue({ id: "disabled-owner", role: "owner", roles: ["owner", "admin"], disabled: true });
-    expect((await dashboard()).status).toBe(403);
+    expect((await dashboard(new Request("https://example.test/api/alpha-exchange/admin-prep"))).status).toBe(403);
     expect(mocks.dashboard).not.toHaveBeenCalled();
   });
 

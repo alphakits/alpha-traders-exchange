@@ -17,7 +17,7 @@ export type OwnerRankBatchResult = {
   items: OwnerRankItem[];
   verified: number; savedUnverified: number; unknown: number; rejected: number;
   unchanged: number; protected: number; notAttempted: number;
-  /** True only when every attempted change has fresh readback, or no change was needed. */
+  /** True when every attempted change has a canonical mutation receipt or matching readback, or no change was needed. */
   complete: boolean;
 };
 export type OwnerRankBatchOptions = {
@@ -89,25 +89,27 @@ export async function executeOwnerRankBatch(
         if (!seller || seller.id !== item.id || (options.clearOverride ? Boolean(seller.sellerRankOverride) : seller.sellerPrestigeRank !== item.after) || protectedTarget(seller)) {
           item.outcome = "unknown"; stopped = true; continue;
         }
-        item.outcome = "saved_unverified";
+        item.outcome = "verified";
       } catch {
         item.outcome = "unknown";
         stopped = true;
       }
     }
-    // One shared read instead of one complete admin snapshot for every seller.
-    if (options.isActive?.() !== false && requested.some(item => item.outcome === "saved_unverified" || item.outcome === "unknown")) {
+    if (options.isActive?.() !== false && requested.some(item => item.outcome === "unknown")) {
       let fresh: readonly OwnerRankTarget[] | null = null;
-      try { fresh = await options.refresh(); } catch { /* A read failure does not undo an acknowledged write. */ }
+      try { fresh = await options.refresh(); } catch { /* Unknown writes remain protected; no mutation is replayed. */ }
       if (Array.isArray(fresh)) {
         for (const item of requested) {
           const matches = fresh.filter(target => target?.id === item.id);
-          if (item.outcome === "saved_unverified" && matches.length === 1
-            && (options.clearOverride ? !matches[0].sellerRankOverride : matches[0].sellerPrestigeRank === item.after) && !protectedTarget(matches[0])) item.outcome = "verified";
-          // Matching rank alone cannot prove an ambiguous set/reset or another admin's concurrent change was ours.
-          // Unknown remains unknown until the existing audit/receipt evidence resolves it.
+          if (item.outcome === "unknown" && matches.length === 1
+            && (options.clearOverride ? !matches[0].sellerRankOverride : matches[0].sellerPrestigeRank === item.after)
+            && !protectedTarget(matches[0])) item.outcome = "verified";
         }
       }
+    } else if (options.isActive?.() !== false && requested.some(item => item.outcome === "verified")) {
+      // A canonical seller response already completes the action. Refreshing the
+      // surrounding dashboard is optional and cannot lock or fail the batch.
+      try { void options.refresh().catch(() => {}); } catch { /* The mutation receipt remains authoritative. */ }
     }
     return summarize(items);
   } finally { for (const item of requested) activeTargets.delete(item.id); }

@@ -1,4 +1,5 @@
-import { getWalletAddressValidationError } from "@/lib/wallet-address";
+import { PLATFORM_RECEIVING_ADDRESSES } from "./platform-receiving-addresses";
+import { getWalletAddressValidationError } from "./wallet-address";
 
 export type CommissionNetworkId = "TRC20" | "BEP20";
 
@@ -38,6 +39,11 @@ export interface CommissionNetworkConfig {
 export const CANONICAL_TRC20_COMMISSION_WALLET = "TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8";
 
 export const CANONICAL_BEP20_COMMISSION_WALLET = "0x7088a120cde7351dbf3e7831a9da3f74058c89a0";
+// Public TRON fee recipients approved for new checkouts. Retain historic entries for issued invoices.
+export const APPROVED_TRON_CHECKOUT_RECIPIENTS: readonly string[] = Object.freeze([
+  PLATFORM_RECEIVING_ADDRESSES.TRC20,
+]);
+
 /** Binance-Peg USDT on BNB Smart Chain, 18 decimals. */
 export const BSC_USDT_CONTRACT = "0x55d398326f99059ff775485246999027b3197955";
 

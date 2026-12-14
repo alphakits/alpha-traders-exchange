@@ -16,7 +16,6 @@ import {
   createPurchaseRequest,
   getNotificationsForUser,
   invalidateAlphaExchangeStoreCache,
-  reviewMarketplaceListingByOwner,
   updateMarketplaceListingForSeller,
   updatePurchaseRequestStatus,
 } from "@/lib/alpha-exchange-store";
@@ -120,7 +119,7 @@ function seedDb(): AlphaExchangeDb & { __runtimeVersion: number } {
 }
 
 async function createLiveListing() {
-  const listing = await createMarketplaceListing({
+  return createMarketplaceListing({
     sellerId: SELLER_ID,
     sellerDisplayName: "Offer Seller",
     availableAmount: "15000",
@@ -135,8 +134,6 @@ async function createLiveListing() {
     acceptedCommissionPolicy: true,
     actorUserId: SELLER_ID,
   });
-  await reviewMarketplaceListingByOwner({ listingId: listing.id, ownerUserId: OWNER_ID, decision: "approve" });
-  return listing;
 }
 
 async function submitOffer(listingId: string, buyerId: string, offeredPrice: string) {

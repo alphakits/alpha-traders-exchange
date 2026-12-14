@@ -48,6 +48,10 @@ function loginDestination(locale: "ar" | "en", rawRedirect: string | undefined, 
   if (isTradeRoomEntryPath(candidate)) {
     return `/${locale}${candidate!.replace(/^\/(?:ar|en)(?=\/)/, "")}`;
   }
+  // A first-time guest coming from the market already selected buyer setup.
+  if (candidate && /^\/(?:ar\/|en\/)?onboarding\?mode=buyer(?:&listing=[A-Za-z0-9_-]{1,128})?$/.test(candidate)) {
+    return `/${locale}${candidate.replace(/^\/(?:ar|en)(?=\/)/, "")}`;
+  }
   if (needsOnboarding && candidate) {
     try { sessionStorage.setItem("post_onboarding_redirect", candidate.replace(/^\/(ar|en)(?=\/|$)/, "") || "/"); } catch { /* Storage can be unavailable. */ }
   }

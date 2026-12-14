@@ -1,9 +1,10 @@
 import { after } from "next/server";
 import { NextRequest, NextResponse } from "next/server";
 import { updateTradeTerms, recalculateCardlessTradeAmount, sanitizePurchaseRequestForActor, TradeBlockedError, updatePurchaseRequestStatus } from "@/lib/alpha-exchange-store";
-import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
+import { requireApiUser } from "@/lib/api-auth";
+import { requireTradeRoomVerification } from "@/lib/trade-room-verification";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { prepareTradeEventEmails, tradeEmailEventForStatus } from "@/lib/marketplace-email-events";
+import { deliverCommittedTradeProposalEmail, prepareTradeEventEmails, tradeEmailEventForStatus } from "@/lib/marketplace-email-events";
 import { tradeDestination } from "@/lib/action-destinations";
 import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
 import { logEvent } from "@/lib/structured-logging";
@@ -34,7 +35,13 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   }
   if (!user) return unauthorized;
 
-  const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, {
+      status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
+    });
+  }
+  const emailVerificationRequired = await requireTradeRoomVerification(user, (await context.params).requestId);
   if (routeDebug) {
     console.log("[patch-diag] stage=email-verification", { diagId, emailBlocked: Boolean(emailVerificationRequired) });
   }
@@ -74,13 +81,16 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     const rawBody = body as Record<string, unknown>;
     const action = String(rawBody.action ?? "").trim();
-    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms"].includes(action)) {
+    if (["counter_offer", "propose_amount", "propose_ils_amount", "accept_amount", "decline_terms", "withdraw_terms", "report_partial_delivery", "confirm_partial_delivery"].includes(action)) {
       const updated = await updateTradeTerms({ requestId: requestId, actorUserId: user.id, action: action as Parameters<typeof updateTradeTerms>[0]["action"], value: String(rawBody?.value ?? ""), proposalId: String(rawBody?.proposalId ?? ""), expectedUpdatedAt: String(rawBody?.expectedUpdatedAt ?? ""), safetyAcknowledged: rawBody?.safetyAcknowledged === true,
+        actualCash: typeof rawBody?.actualCash === "string" ? rawBody.actualCash : undefined,
         cardlessCashAmount: rawBody?.cardlessCashAmount == null ? undefined : String(rawBody.cardlessCashAmount) });
+      after(() => deliverCommittedTradeProposalEmail(updated));
       return NextResponse.json({ request: sanitizePurchaseRequestForActor(updated, user.id, user.role) }, { headers: PRIVATE_NO_STORE_HEADERS });
     }
     if (action === "recalculate_cardless_amount") {
       const updated = await recalculateCardlessTradeAmount({ requestId, actorUserId: user.id, ilsAmount: rawBody.ilsAmount == null ? undefined : String(rawBody.ilsAmount) });
+      after(() => deliverCommittedTradeProposalEmail(updated));
       return NextResponse.json({ request: sanitizePurchaseRequestForActor(updated, user.id, user.role), destination: tradeDestination(updated, user.id) }, { headers: PRIVATE_NO_STORE_HEADERS });
     }
     if (action && action !== "accept_counter_offer" && action !== "complete_cash_trade" && action !== "complete_trade" && action !== "complete_face_to_face" && action !== "submit_cardless_code") {
@@ -140,6 +150,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       acceptCounterOfferId: action === "accept_counter_offer" ? String(rawBody.proposalId ?? "") : undefined,
       completionMode: isSellerCompletion ? "seller" : isCashTradeCompletion ? "cash_trade" : undefined,
       usdtSentConfirmed: rawBody?.usdtSentConfirmed === true,
+      actualSoldAmount: rawBody?.actualSoldAmount === undefined ? undefined : typeof rawBody.actualSoldAmount === "string" ? rawBody.actualSoldAmount : "",
       safetyAcknowledged,
       cardlessWithdrawalCode: isCardlessCodeSubmission ? String(rawBody.withdrawalCode ?? "") : undefined,
       cardlessVerificationKind: isCardlessCodeSubmission ? String(rawBody.verificationKind ?? "") : undefined,
@@ -171,7 +182,9 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     // Only fire lifecycle emails when an actual state transition occurred. Idempotent
     // no-op updates (e.g. a retried/duplicated "completed" PATCH when the trade is already
     // review_open/completed/locked) return statusChanged=false and must NOT re-send emails.
-    const emailEvent = statusChanged ? tradeEmailEventForStatus(status) : null;
+    const emailEvent = statusChanged
+      ? action === "accept_counter_offer" ? "trade_terms_updated" : tradeEmailEventForStatus(status)
+      : null;
     if (emailEvent || additionallyDeclinedRequests.length > 0) {
       after(async () => {
         try {
@@ -259,7 +272,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       details: tradeError?.details,
       stage: "store-threw",
     };
-    const responseStatus = tradeError ? 409 : 400;
+    const responseStatus = tradeError?.code === "WHATSAPP_VERIFICATION_REQUIRED" ? 403 : tradeError ? 409 : 400;
     logEvent("error", {
       event: "trade_room_status_mutation",
       actorUserId: user.id,

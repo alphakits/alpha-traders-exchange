@@ -131,14 +131,46 @@ test("presence database errors are not converted into successful zero counts", a
   await assert.rejects(store.readOwnerPresenceAnalytics(), /synthetic read failure/);
 });
 
-// Protect existing schema, persistence, public presence and permission functions
-// byte-for-byte, excluding the newly added reporting-helper import.
+// Protect existing schema, persistence, public presence and permission functions.
+// Git may check these text sources out with CRLF on Windows. Canonicalize only
+// CRLF pairs before comparing the original LF digest; retain every other byte
+// except the intentionally excluded reporting-helper import.
+function protectedSourceHash(input, boundary) {
+  const canonical = input.replace(/\r\n/g, "\n");
+  assert.ok(canonical.includes(boundary), `Missing protected-source boundary: ${boundary}`);
+  const prefix = canonical.split(boundary)[0].replace(/^import .* from "@\/lib\/owner-analytics-reporting";\n/m, "");
+  return crypto.createHash("sha256").update(prefix).digest("hex");
+}
+
 for (const [name, boundary, expected] of [
   ["traffic-analytics-store", "export type OwnerTrafficAnalytics", "1eb63d3fd728949c28e9a2f525f43ee96bf4a6022da5ee2d824e34ecddb34026"],
   ["user-presence-store", "export type OwnerPresenceAnalytics", "97d2d9f3bd6996dec6ee9f48c1eabefe09c5cb6a929e1b499a3da097928f94c2"],
 ]) {
   test(`${name}: schema and non-reporting implementation remain unchanged`, () => {
-    const prefix = source(name).split(boundary)[0].replace(/^import .* from "@\/lib\/owner-analytics-reporting";\n/m, "");
-    assert.equal(crypto.createHash("sha256").update(prefix).digest("hex"), expected);
+    assert.equal(protectedSourceHash(source(name), boundary), expected);
+  });
+
+  test(`${name}: LF and CRLF checkouts match the same pinned digest`, () => {
+    const lf = source(name).replace(/\r\n/g, "\n");
+    assert.equal(protectedSourceHash(lf, boundary), expected);
+    assert.equal(protectedSourceHash(lf.replace(/\n/g, "\r\n"), boundary), expected);
+  });
+
+  test(`${name}: altered persistence or permissions still fail integrity checks`, () => {
+    const lf = source(name).replace(/\r\n/g, "\n");
+    const original = name === "traffic-analytics-store"
+      ? "return result.rowCount === 1"
+      : "s.expires_at > now()";
+    const replacement = name === "traffic-analytics-store"
+      ? "return true"
+      : "s.expires_at < now()";
+    assert.ok(lf.slice(0, lf.indexOf(boundary)).includes(original));
+    const changed = lf.replace(original, replacement);
+    assert.notEqual(protectedSourceHash(changed, boundary), expected);
+    assert.notEqual(protectedSourceHash(changed.replace(/\n/g, "\r\n"), boundary), expected);
+    // Do not silently trim whitespace or treat lone carriage returns as CRLF.
+    assert.notEqual(protectedSourceHash(lf.replace("\n", "\r"), boundary), expected);
+    assert.notEqual(protectedSourceHash(` ${lf}`, boundary), expected);
+    assert.throws(() => protectedSourceHash(lf.replace(boundary, ""), boundary), /Missing protected-source boundary/);
   });
 }

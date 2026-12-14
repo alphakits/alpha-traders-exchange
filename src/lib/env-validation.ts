@@ -1,3 +1,4 @@
+import { isRailwayEnvironment } from "./deployment-environment";
 /**
  * Environment variable validation.
  * Called once at module load time in production to fail fast on missing config.
@@ -55,7 +56,7 @@ const ENV_VARS: EnvVar[] = [
   { key: "ALPHA_EXCHANGE_TWILIO_OTP_SEND_ENABLED", required: false, description: "Enable requested verification SMS without enabling trade notification SMS" },
   { key: "ALPHA_EXCHANGE_PHONE_VERIFICATION_ENABLED", required: false, description: "OTP configuration consistency marker; set false with REQUIRED=false during a provider outage" },
   { key: "ALPHA_EXCHANGE_PHONE_VERIFICATION_REQUIRED", required: false, description: "Require OTP for marketplace access; explicit false is the owner-controlled provider-outage mode" },
-  { key: "ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", required: false, description: "Phone verification transport: twilio SMS; WhatsApp is currently unavailable" },
+  { key: "ALPHA_EXCHANGE_PHONE_VERIFICATION_PROVIDER", required: false, description: "Phone verification transport: disabled, twilio SMS, or an approved WhatsApp authentication template" },
   { key: "ALPHA_EXCHANGE_WHATSAPP_PROVIDER", required: false, description: "WhatsApp delivery provider: meta (default) or twilio" },
   { key: "TWILIO_WHATSAPP_FROM", required: false, description: "Registered Twilio WhatsApp E.164 sender, optionally prefixed with whatsapp:" },
   { key: "TWILIO_WHATSAPP_CONTENT_SIDS", required: false, description: "JSON mapping enabled WhatsApp template names to approved en and ar Twilio Content SIDs" },
@@ -168,12 +169,19 @@ export function validateEnv(): { warnings: string[]; errors: string[] } {
 
   const networkMode = process.env.ALPHA_NETWORK_ACCESS_MODE?.trim() || "off";
   const networkProvider = process.env.ALPHA_NETWORK_ACCESS_PROVIDER?.trim() || "proxycheck";
-  if (!["proxycheck", "ipregistry"].includes(networkProvider)) {
-    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck or ipregistry.");
+  if (!["proxycheck", "ipregistry", "temporary-blocklists", "refreshed-blocklists"].includes(networkProvider)) {
+    errors.push("ALPHA_NETWORK_ACCESS_PROVIDER must be proxycheck, ipregistry, temporary-blocklists, or refreshed-blocklists.");
   }
   if (!["off", "monitor", "tor-only", "vpn-tor", "enforce"].includes(networkMode)) {
     errors.push("ALPHA_NETWORK_ACCESS_MODE must be off, monitor, tor-only, vpn-tor, or enforce.");
   } else if (networkMode !== "off") {
+    if ((networkProvider === "temporary-blocklists" || networkProvider === "refreshed-blocklists") && networkMode !== "vpn-tor") {
+      errors.push("Blocklists require vpn-tor mode.");
+    }
+    const temporaryExpiry = process.env.ALPHA_TEMPORARY_SCREENING_EXPIRES_AT;
+    if (networkProvider === "temporary-blocklists" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(temporaryExpiry ?? "")) {
+      errors.push("Temporary blocklists require a UTC expiry timestamp.");
+    }
     if (networkProvider === "proxycheck" && !process.env.PROXYCHECK_API_KEY?.trim()) {
       errors.push("PROXYCHECK_API_KEY is required when network access checks are enabled.");
     }
@@ -383,7 +391,8 @@ export function runEnvValidation(): void {
   if (errors.length > 0) {
     const isLocalBuild = process.env.NEXT_PHASE === "phase-production-build"
       && !process.env.VERCEL
-      && !process.env.VERCEL_ENV;
+      && !process.env.VERCEL_ENV
+      && !isRailwayEnvironment();
     const shouldFailRuntime = isProductionSecurityRuntime() && !isLocalBuild;
 
     for (const error of errors) {

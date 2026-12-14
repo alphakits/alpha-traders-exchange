@@ -20,6 +20,18 @@ beforeEach(() => { mocks.refresh.mockReset().mockResolvedValue(undefined); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("required buyer and seller phone screen", () => {
+  it("asks an SMS-verified trader for a WhatsApp code", async () => {
+    mocks.user.isPhotoVerified = true;
+    try {
+      render(<AccountVerificationGate {...props} whatsappVerificationRequired phoneVerificationChannels={{ sms: false, whatsapp: true }} />);
+      expect(await screen.findByText(/Open WhatsApp or WhatsApp Business/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Send verification code" })).toBeTruthy();
+      expect(screen.queryByText("Your phone number is verified.")).toBeNull();
+      expect(screen.queryByRole("radio", { name: "SMS" })).toBeNull();
+    } finally {
+      mocks.user.isPhotoVerified = false;
+    }
+  });
   it.each(["en", "ar"] as const)("recovers an unauthorized adult confirmation without repeating it in %s", async locale => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }));
     mocks.refresh.mockResolvedValue("unavailable");

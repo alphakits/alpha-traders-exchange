@@ -1,4 +1,4 @@
-import type { AlphaExchangeUser, CommissionRecord, MarketplaceEnforcementRecord, MarketplaceListing, PurchaseRequest, SellerBadge, SellerLevel, SellerReputationSnapshot } from "@/types/alpha-exchange";
+import type { OwnerOfflineTradeRecognition, AlphaExchangeUser, CommissionRecord, MarketplaceEnforcementRecord, MarketplaceListing, PurchaseRequest, SellerBadge, SellerLevel, SellerReputationSnapshot } from "@/types/alpha-exchange";
 import { getSellerPrestigeProgress, getSellerPublicVolumeLabel, resolveSellerPrestigeRank } from "@/lib/seller-prestige";
 import { isOwnerApprovedSeller } from "@/lib/seller-approval";
 import { calculatePublicSellerScore, measuredResponseScore, measureSellerActivity } from "@/lib/seller-activity-metrics";
@@ -54,6 +54,7 @@ export function calculateSellerTrustSnapshot(input: {
   commissions: CommissionRecord[];
   enforcementRecords?: MarketplaceEnforcementRecord[];
   marketplacePosition?: number;
+  offlineTradeRecognitions?: readonly OwnerOfflineTradeRecognition[];
 }): SellerReputationSnapshot {
   const now = input.now ?? Date.now();
   const completedRequests = input.requests.filter((request) => ["completed", "review_open", "locked"].includes(request.status) || Boolean(request.completedAt));
@@ -61,7 +62,8 @@ export function calculateSellerTrustSnapshot(input: {
   const cancelled = input.requests.filter((request) => request.status === "cancelled");
   const pending = input.requests.filter((request) => request.status === "pending");
   const requestsCount = input.requests.length;
-  const completedTrades = completedRequests.length;
+  const offlineTrades = (input.offlineTradeRecognitions ?? []).filter(record => record.sellerId === input.seller.id);
+  const completedTrades = completedRequests.length + offlineTrades.length;
 
   const volumeByCompleted = completedRequests.reduce(
     (acc, request) => {
@@ -76,10 +78,13 @@ export function calculateSellerTrustSnapshot(input: {
     { totalUsdtVolume: 0, revenueGenerated: 0 },
   );
 
+  // Unknown fiat prices and execution times never become invented revenue or response samples.
+  for (const trade of offlineTrades) volumeByCompleted.totalUsdtVolume += toNumber(trade.usdtAmount);
+  if (offlineTrades.length) volumeByCompleted.totalUsdtVolume = Number(volumeByCompleted.totalUsdtVolume.toFixed(6));
   const facts = measureSellerActivity(input.requests, now);
   const { responseTimeMinutes, rating, responseSampleCount } = facts;
 
-  const completionRate = requestsCount ? (completedTrades / requestsCount) * 100 : 0;
+  const completionRate = requestsCount ? (completedRequests.length / requestsCount) * 100 : 0;
   const acceptanceRate = requestsCount ? (acceptedOrCompleted.length / requestsCount) * 100 : 0;
   const cancellationRate = requestsCount ? (cancelled.length / requestsCount) * 100 : 0;
   const successRate = completionRate;
@@ -139,6 +144,7 @@ export function calculateSellerTrustSnapshot(input: {
     acc[request.buyerId] = (acc[request.buyerId] ?? 0) + 1;
     return acc;
   }, {});
+  for (const trade of offlineTrades) buyersCount[trade.buyerId] = (buyersCount[trade.buyerId] ?? 0) + 1;
   const repeatBuyers = Object.values(buyersCount).filter((count) => count > 1).length;
   // Trade size is denominated in USDT, including when completed trades use
   // different fiat currencies. Do not average ILS and USD settlement totals.

@@ -30,7 +30,7 @@ export function TradeRequestGroups({ requests, userId, side, locale }: {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs text-[#9CA3AF]"><bdi dir="ltr">{formatTradeId(request.displayNumber, request.tradeId ?? request.id)}</bdi></p>
-          <p className="mt-1 text-xl font-semibold"><bdi dir="ltr">{currencyText(`${Number.isFinite(amount) ? amount.toLocaleString("en-US", { maximumFractionDigits: 6 }) : "—"} USDT`)}</bdi></p>
+          <p className="mt-1 text-xl font-semibold"><bdi dir="ltr">{currencyText(`${Number.isFinite(amount) ? amount.toLocaleString("en-US", { maximumFractionDigits: 6 }) : "—"} USDT`, { preserveMoneyPrecision: true })}</bdi></p>
           {side === "seller" && request.buyerName ? <p className="mt-1 break-words text-sm text-[#D1D5DB]"><bdi dir="auto">{currencyText(request.buyerName)}</bdi></p> : null}
         </div>
         <span className={`rounded-full border px-3 py-1 text-xs ${completed ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200" : "border-[#C9A227]/30 bg-[#C9A227]/10 text-[#F4D87A]"}`}>
@@ -39,7 +39,7 @@ export function TradeRequestGroups({ requests, userId, side, locale }: {
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
         <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()} className="text-xs text-[#9CA3AF]">{Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(isAr ? "ar-IL-u-nu-latn" : "en-IL", { dateStyle: "medium", timeStyle: "short", timeZone: ISRAEL_TIME_ZONE })}</time>
-        <Link href={buildTradeRoomDestination(request, userId)} className={buttonVariants({ variant: completed ? "secondary" : "default", size: "sm", className: "min-h-11" })}>
+        <Link href={buildTradeRoomDestination(request, userId)} className={buttonVariants({ variant: completed ? "exchange-secondary" : "exchange", size: "sm", className: "min-h-11" })}>
           {completed ? (isAr ? "عرض الصفقة" : "View trade") : request.status === "pending" && side === "seller" ? (isAr ? "مراجعة الطلب" : "Review request") : (isAr ? "فتح الصفقة" : "Open trade")}
           <ArrowRight className={`ms-2 h-4 w-4 ${isAr ? "rotate-180" : ""}`} aria-hidden="true" />
         </Link>
@@ -102,11 +102,11 @@ export function TradesWorkspace({ userId, sellerAccess, locale }: { userId: stri
   return <section className="section-container page-shell pb-8">
     <div className="mb-6 flex items-center justify-between gap-4">
       <div><h1 className="text-3xl font-semibold">{isAr ? "صفقاتي" : "My trades"}</h1><p className="mt-2 text-sm text-[#9CA3AF]">{isAr ? "افتح صفقة للمتابعة." : "Open a trade to continue."}</p></div>
-      <Button type="button" variant="secondary" size="sm" disabled={refreshing} onClick={() => setRefreshVersion(value => value + 1)} aria-label={isAr ? "تحديث الصفقات" : "Refresh trades"}><RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" /></Button>
+      <Button type="button" variant="exchange-secondary" size="sm" disabled={refreshing} onClick={() => setRefreshVersion(value => value + 1)} aria-label={isAr ? "تحديث الصفقات" : "Refresh trades"}><RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" /></Button>
     </div>
     {sellerAccess ? <div className="mb-6 flex gap-2" role="group" aria-label={isAr ? "نوع الصفقات" : "Trade side"}>
-      <Button type="button" variant={side === "seller" ? "default" : "secondary"} aria-pressed={side === "seller"} onClick={() => setSide("seller")}>{isAr ? "مبيعاتي" : "My sales"}</Button>
-      <Button type="button" variant={side === "buyer" ? "default" : "secondary"} aria-pressed={side === "buyer"} onClick={() => setSide("buyer")}>{isAr ? "مشترياتي" : "My purchases"}</Button>
+      <Button type="button" variant={side === "seller" ? "exchange" : "exchange-secondary"} aria-pressed={side === "seller"} onClick={() => setSide("seller")}>{isAr ? "مبيعاتي" : "My sales"}</Button>
+      <Button type="button" variant={side === "buyer" ? "exchange" : "exchange-secondary"} aria-pressed={side === "buyer"} onClick={() => setSide("buyer")}>{isAr ? "مشترياتي" : "My purchases"}</Button>
     </div> : null}
     {error ? <p role="status" className="mb-4 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">{ownRequests ? (isAr ? "تعذر التحديث. تظهر آخر صفقات تم تحميلها؛ اضغط تحديث للمحاولة مجدداً." : "Could not refresh. Your last loaded trades are shown; use Refresh to retry.") : (isAr ? "تعذر تحميل الصفقات. اضغط تحديث للمحاولة مجدداً." : "Could not load trades. Use Refresh to retry.")}</p> : null}
     {ownRequests ? <TradeRequestGroups requests={ownRequests} userId={userId} side={sellerAccess ? side : "buyer"} locale={locale} /> : !error ? <p role="status" className="rounded-2xl border border-white/10 p-6 text-[#9CA3AF]">{isAr ? "جارٍ تحميل طلباتك…" : "Loading your requests…"}</p> : null}

@@ -22,12 +22,13 @@ import {
   type WhatsAppChannelStatus,
 } from "@/lib/whatsapp-notifications";
 import { isTwilioSendEnabled } from "@/lib/notification-platform";
-import { isMarketplacePhoneVerificationRequired } from "@/lib/phone-verification";
+import { hasMarketplaceWhatsAppProof, isMarketplacePhoneVerificationRequired, isMarketplaceWhatsAppVerificationRequired } from "@/lib/phone-verification";
 
 type NotificationUser = {
   id: string;
   preferredLocale?: string;
   notificationPreferences?: { inApp?: boolean; email?: boolean; sms?: boolean };
+  whatsappPhoneVerification?: { phone: string; verifiedAt: string };
   verifiedPhone?: string;
   phoneVerifiedAt?: string;
 };
@@ -59,6 +60,10 @@ async function responsePayload(
   preferences = user.notificationPreferences,
   channel?: WhatsAppChannelStatus,
 ) {
+  const channels = getPhoneVerificationChannels();
+  const whatsappRequired = isMarketplaceWhatsAppVerificationRequired();
+  const verified = whatsappRequired || channels.whatsapp
+    ? hasMarketplaceWhatsAppProof(user) : Boolean(user.verifiedPhone && user.phoneVerifiedAt);
   return {
     preferences: {
       inApp: preferences?.inApp !== false,
@@ -70,14 +75,14 @@ async function responsePayload(
       consentText: getWhatsAppConsentCopy(user.preferredLocale),
     },
     phone: {
-      verified: Boolean(user.verifiedPhone && user.phoneVerifiedAt),
-      masked: user.verifiedPhone
+      verified,
+      masked: verified && user.verifiedPhone
         ? `${user.verifiedPhone.slice(0, 3)}•••${user.verifiedPhone.slice(-2)}`
         : null,
     },
     capabilities: {
-      phoneVerification: isMarketplacePhoneVerificationRequired(),
-      phoneVerificationChannels: getPhoneVerificationChannels(),
+      phoneVerification: isMarketplacePhoneVerificationRequired() || whatsappRequired || channels.whatsapp,
+      phoneVerificationChannels: channels,
       sms: isTwilioSendEnabled(),
     },
   };

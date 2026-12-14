@@ -5,19 +5,23 @@ beforeEach(() => sessionStorage.clear());
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear(); });
 
 describe("persistent trade action execution", () => {
-  it("records opaque metadata before sending and blocks another surface until readback", async () => {
-    const fetcher = vi.fn().mockImplementation(async () => {
-      expect(readPendingTradeAction(input.tradeId)?.outcome).toBe("pending");
-      expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).not.toContain(input.reason);
-      return Response.json({ success: true });
-    });
-    await expect(executeTradeOwnerAction(input, fetcher)).resolves.toEqual({ outcome: "saved" });
+  it("blocks an in-flight duplicate and clears its lock on canonical acknowledgement", async () => {
+    let finish!: (response: Response) => void;
+    const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const first = executeTradeOwnerAction(input, fetcher);
+    expect(readPendingTradeAction(input.tradeId)?.outcome).toBe("pending");
+    expect(sessionStorage.getItem("alpha-pending-trade-action:trade-1")).not.toContain(input.reason);
     await expect(executeTradeOwnerAction(input, fetcher)).resolves.toEqual({ outcome: "blocked" });
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    const saved = readPendingTradeAction(input.tradeId)!;
-    expect(saved.outcome).toBe("saved");
-    clearPendingTradeAction(input.tradeId, saved.id);
+    finish(Response.json({ success: true }));
+    await expect(first).resolves.toEqual({ outcome: "saved" });
+    expect(fetcher).toHaveBeenCalledOnce();
     expect(readPendingTradeAction(input.tradeId)).toBeNull();
+  });
+  it("retains acknowledged success if browser cleanup fails after the server saves", async () => {
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("Storage unavailable"); });
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ success: true }));
+    await expect(executeTradeOwnerAction(input, fetcher)).resolves.toEqual({ outcome: "saved" });
+    expect(fetcher).toHaveBeenCalledOnce();
   });
   it.each(["fetch", "body"])("bounds a stalled %s and preserves uncertainty without replay", async stage => {
     vi.useFakeTimers();

@@ -102,13 +102,13 @@ describe("admin commission payment status route", () => {
     {
       name: "an oversized audit reason",
       body: { paymentStatus: "paid", paymentVerificationStatus: "verified", reason: "x".repeat(501) },
-      error: "Reason must be 500 characters or fewer.",
+      error: "A reason of 1 to 500 characters is required.",
     },
   ])("rejects $name before persistence", async ({ body, error }) => {
     const response = await PATCH(request(body), context);
 
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ error });
+    await expect(response.json()).resolves.toEqual({ error, code: "owner_command_validation", commandOutcome: "rejected", mutationAttempted: false });
     expect(mocks.updateCommissionPaymentStatus).not.toHaveBeenCalled();
   });
 

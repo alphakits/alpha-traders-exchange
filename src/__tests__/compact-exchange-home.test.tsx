@@ -7,6 +7,8 @@ import { PageSectionNavigation } from "@/components/layout/page-section-navigati
 import type { ClientSessionUser } from "@/lib/client-session-user";
 
 const push = vi.fn();
+const assignDocument = vi.fn();
+const originalLocation = window.location;
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(), usePathname: () => window.location.pathname }));
 vi.mock("@/i18n/navigation", () => ({
   Link: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => <a href={href} {...props}>{children}</a>,
@@ -41,6 +43,14 @@ beforeEach(() => {
   viewportWidth = 1440;
   mediaListeners.clear();
   push.mockReset();
+  assignDocument.mockReset();
+  Object.defineProperty(window, "location", { configurable: true, value: {
+    ...originalLocation, assign: assignDocument,
+    get href() { return originalLocation.href; },
+    get pathname() { return originalLocation.pathname; },
+    get search() { return originalLocation.search; },
+    get hash() { return originalLocation.hash; },
+  } });
   Object.defineProperty(window, "matchMedia", { configurable: true, value: vi.fn((query: string) => ({
     get matches() {
       const min = query.match(/min-width:\s*(\d+)px/);
@@ -79,6 +89,7 @@ afterEach(async () => {
   fireEvent.pointerDown(document.body);
   cleanup();
   vi.unstubAllGlobals();
+  Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
 });
 
 describe("compact Exchange home", () => {
@@ -123,7 +134,7 @@ describe("compact Exchange home", () => {
         await waitFor(() => expect(document.activeElement?.id).toBe("purchase-requests-section"));
       } else {
         fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }));
-        await waitFor(() => expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade"));
+        await waitFor(() => expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`));
       }
     }
   });
@@ -248,7 +259,45 @@ describe("compact Exchange home", () => {
     const payload = { purchase: { ...trade, id: "late-created-trade" }, destination: "/trade-room/late-created-trade" };
     await act(async () => { finish(phase === "fetch" ? Response.json(payload) : JSON.stringify(payload)); });
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     expect((document.getElementById("buyer-usdt-amount") as HTMLInputElement).value).toBe("200");
+  });
+
+  it.each([[390, "en", "guest"], [1440, "ar", "student"]] as const)("routes a %dpx %s viewer to activation and reveals both actions on return", async (width, locale, role) => {
+    viewportWidth = width;
+    requests = [];
+    user = { ...buyer, role, roles: [role], emailVerified: true };
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    const listings = Array.from({ length: 10 }, (_, i) => ({
+      id: `listing-${i}`, sellerId: `seller-${i}`, sellerDisplayName: `AT-${i}`, photos: [],
+      originalAmount: "1000", availableAmount: "1000", price: "3.20", currency: "ILS", network: "TRC20",
+      paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"], minimumTrade: "100", maximumTrade: "1000",
+      sellerDescription: "", responseTime: "5 minutes", status: "active", approvalStatus: "approved",
+      createdAt: trade.createdAt, updatedAt: trade.updatedAt,
+    }));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === "/api/alpha-exchange/listings" ? Promise.resolve(Response.json({ listings })) : fallback(input, init)));
+    window.history.replaceState({}, "", `/${locale}/usdt-exchange?listing=listing-9`);
+    const page = render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    const actions = async () => {
+      await waitFor(() => expect(document.getElementById("listing-listing-9")).toBeTruthy());
+      return within(document.getElementById("listing-listing-9")!);
+    };
+    const before = await actions();
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    expect(before.queryByRole("button", { name: /Make a price offer to|تقديم عرض سعر إلى/ })).toBeNull();
+    fireEvent.click(before.getByRole("button", { name: locale === "en" ? "Set Up Buyer Access" : "إعداد حساب المشتري" }));
+    expect(assignDocument).toHaveBeenCalledWith(`/${locale}/onboarding?mode=buyer&listing=listing-9`);
+    page.unmount();
+    user = { ...buyer, emailVerified: true };
+    window.history.replaceState({}, "", `/${locale}/usdt-exchange?buyerListing=listing-9`);
+    render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    const after = await actions();
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(after.getByRole("button", { name: /Buy USDT from|شراء USDT من/ })).toBeTruthy();
+    expect(after.getByRole("button", { name: /Make a price offer to|تقديم عرض سعر إلى/ })).toBeTruthy();
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
 
   it.each([[390, "en"], [390, "ar"], [1440, "en"], [1440, "ar"]] as const)("restores a direct listing link and preserves a new offer after closing it (%dpx, %s)", async (width, locale) => {
@@ -346,7 +395,10 @@ describe("compact Exchange home", () => {
     const isAr = locale === "ar";
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode="buyer" />);
     await screen.findByText(isAr ? "مشتري ذهبي" : "Gold Buyer");
-    expect(screen.getByText(isAr ? "التقدم نحو الرتبة التالية" : "Progress to next rank")).toBeTruthy();
+    const progress = screen.getByRole("progressbar", { name: isAr ? "تقدم رتبة المشتري" : "Buyer rank progress" });
+    // 52,500 USDT is Gold, 2.5% into the 50,000–150,000 segment; the visible progress rounds to 3%.
+    expect(progress.getAttribute("aria-valuenow")).toBe("3");
+    expect(progress.closest("details")).toBeNull();
     const browse = screen.getByRole("link", { name: isAr ? "تصفح البائعين" : "Browse Sellers" });
     expect(browse.getAttribute("href")).toBe("/usdt-exchange#marketplace");
     expect(screen.queryByText("AT ID")).toBeNull();
@@ -358,7 +410,7 @@ describe("compact Exchange home", () => {
     expect(push).toHaveBeenLastCalledWith("/usdt-exchange#marketplace");
     await waitFor(() => expect(workspace.getByRole("button", { name: isAr ? /الصفقات النشطة/ : /Active Trades/ }).textContent).toContain("1"));
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /الصفقات النشطة/ : /Active Trades/ }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`);
     await screen.findByText(isAr ? "سجل صفقاتي" : "My Trade History");
     expect(screen.queryByText(isAr ? "جلسة المستخدم" : "Session")).toBeNull();
     expect(screen.queryByText(isAr ? "تفضيلات الإشعارات" : "Notification Preferences")).toBeNull();
@@ -378,8 +430,8 @@ describe("compact Exchange home", () => {
     expect(screen.queryByText("Become an Approved Seller")).toBeNull();
     await screen.findAllByRole("heading", { name: "Silver Seller" });
     const welcome = document.querySelector('[data-account-role="approved_seller"]')!;
-    expect(welcome.textContent).toContain("38,000 USDT");
-    expect(welcome.textContent).toContain("12,000 USDT");
+    expect(within(welcome as HTMLElement).getByText("38,000.00", { exact: true })).toBeTruthy();
+    expect(within(welcome as HTMLElement).getByText("12,000.00 USDT", { exact: true })).toBeTruthy();
     expect(within(welcome as HTMLElement).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("66");
     await waitFor(() => expect(document.getElementById("my-listings-section")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "View and Manage Listings" }));
@@ -397,7 +449,9 @@ describe("compact Exchange home", () => {
   it("keeps the marketplace welcome and workspace without the redundant discovery card", async () => {
     viewportWidth = 390;
     const { container } = render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
-    expect(screen.getByText("AT ID")).toBeTruthy();
+    const welcome = within(container.querySelector('[data-account-role="buyer"]') as HTMLElement);
+    expect(welcome.getByRole("link", { name: /^AT-\d{6}$/ }).getAttribute("href")).toBe("/profile");
+    expect(welcome.getByRole("button", { name: "Copy AT ID" })).toBeTruthy();
     expect(within(container.querySelector("#workspace-summary")! as HTMLElement).getAllByRole("button")).toHaveLength(6);
     await screen.findByText("Become an Approved Seller");
     expect(screen.queryByText("Find an Approved Seller")).toBeNull();
@@ -432,6 +486,7 @@ describe("compact Exchange home", () => {
     expect(section.querySelector('[aria-controls="seller-trade-details-seller-current"]')).toBeTruthy();
     expect(section.querySelector('[aria-controls="seller-trade-details-seller-pending"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^طلبات الشراء:/ : /^Purchase Requests:/ }));
     expect((filter as HTMLSelectElement).value).toBe("all");
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^عروضي:/ : /^My Listings:/ }));
@@ -457,6 +512,7 @@ describe("compact Exchange home", () => {
     expect(await screen.findByText(isAr ? "لا توجد صفقات نشطة حالياً." : "There are no active trades currently.")).toBeTruthy();
     expect(document.activeElement?.id).toBe("purchase-requests-section");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: isAr ? "عرض عروضي" : "View My Listings" }));
     expect(document.activeElement?.id).toBe("my-listings-section");
     fireEvent.click(screen.getByRole("button", { name: isAr ? "عرض جميع الطلبات" : "View All Requests" }));
@@ -504,6 +560,7 @@ describe("compact Exchange home", () => {
       expect(document.activeElement?.id).toBe("create-listing");
     }
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -518,9 +575,10 @@ describe("compact Exchange home", () => {
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode={mode} />);
     await waitFor(() => expect(document.getElementById("purchase-requests-section")).toBeTruthy());
     const welcome = container.querySelector('[data-account-role="approved_seller"]') as HTMLElement;
-    expect(welcome.querySelector(".account-welcome__workspace-layout")).toBeNull();
+    expect(welcome.querySelector(".exchange-welcome-signature__workspace")).toBeNull();
     expect(welcome.querySelector("#workspace-summary")).toBeNull();
-    expect(welcome.querySelector(".account-welcome__content > .account-welcome__identity")).toBeTruthy();
+    expect(within(welcome).getByRole("link", { name: /^AT-\d{6}$/ }).getAttribute("href")).toBe("/profile");
+    expect(within(welcome).getByRole("button", { name: isAr ? "نسخ معرّف AT" : "Copy AT ID" })).toBeTruthy();
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
     const workspace = within(container.querySelector("#workspace-summary") as HTMLElement);
     expect(workspace.getAllByRole("button")).toHaveLength(7);
@@ -538,7 +596,7 @@ describe("compact Exchange home", () => {
       expect(within(welcome).queryByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" })).toBeNull();
     } else {
       fireEvent.click(within(welcome).getByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" }));
-      expect(push).toHaveBeenLastCalledWith("/trade-room/phone-existing-trade");
+      expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/phone-existing-trade`);
     }
   });
 
@@ -553,6 +611,7 @@ describe("compact Exchange home", () => {
     fireEvent.click(welcome.getByRole("button", { name: "Active Trades" }));
     await screen.findByText("You have no active trades right now.");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each(["en", "ar"] as const)("ignores completed, locked and other users' trades on phones (%s)", async locale => {
@@ -568,6 +627,7 @@ describe("compact Exchange home", () => {
     fireEvent.click(screen.getByRole("button", { name: isAr ? "الصفقات النشطة" : "Active Trades" }));
     await screen.findByText(isAr ? "ليس لديك أي صفقات نشطة الآن." : "You have no active trades right now.");
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it.each(["buyer", "seller"] as const)("shares an in-flight read and opens the trade after an early phone click (%s)", async side => {
@@ -584,11 +644,12 @@ describe("compact Exchange home", () => {
     await screen.findByText("Loading your active trades…");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     const purchaseReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/purchase-requests"));
     expect(purchaseReads()).toHaveLength(1);
     await act(async () => finishLoading());
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
-    expect(push).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
+    expect(assignDocument).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a failed phone read separate from an empty account and retries on tap", async () => {
@@ -600,9 +661,10 @@ describe("compact Exchange home", () => {
     await screen.findByText("We couldn't load your trades. Tap Active Trades to try again.");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     requestsUnavailable = false;
     fireEvent.click(button);
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
   });
 
   it.each(["fetch", "body"])("releases a stalled Active Trades %s so a phone user can open the current trade", async (phase) => {
@@ -624,9 +686,10 @@ describe("compact Exchange home", () => {
     expect(screen.getByText("We couldn't load your trades. Tap Active Trades to try again.")).toBeTruthy();
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     stalled = false;
     fireEvent.click(button);
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenCalledWith("/en/trade-room/home-active-trade"));
   });
 
   it("does not navigate after leaving the workspace during a pending read", async () => {
@@ -639,6 +702,7 @@ describe("compact Exchange home", () => {
     unmount();
     await act(async () => finishLoading());
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("does not interpret a malformed response as an empty account", async () => {
@@ -649,12 +713,14 @@ describe("compact Exchange home", () => {
     await screen.findByText("We couldn't load your trades. Tap Active Trades to try again.");
     expect(screen.queryByText("You have no active trades right now.")).toBeNull();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("does not reload profile totals when an unchanged trade poll completes", async () => {
     viewportWidth = 390;
     render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
-    await screen.findByRole("heading", { name: "Gold Buyer" });
+    const welcome = screen.getByRole("region", { name: "Welcome back, Home Buyer" });
+    await within(welcome).findByText("Gold Buyer", { exact: true });
     await waitFor(() => expect(screen.getByRole("button", { name: /^Active Trades:/ }).textContent).toContain("1"));
     await act(async () => {});
     const callsTo = (path: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(path)).length;
@@ -679,7 +745,7 @@ describe("compact Exchange home", () => {
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
     fireEvent.click(within(welcome).getByRole("button", { name: "Active Trades" }));
     expect((screen.getByRole("combobox", { name: "Filter purchase requests" }) as HTMLSelectElement).value).toBe("active");
-    await waitFor(() => expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade"));
+    await waitFor(() => expect(assignDocument).toHaveBeenLastCalledWith("/en/trade-room/home-active-trade"));
     act(() => { viewportWidth = 390; mediaListeners.forEach(listener => listener()); });
     expect(welcome.querySelector("#workspace-summary")).toBeNull();
     expect(container.querySelectorAll("#workspace-summary")).toHaveLength(1);
@@ -690,17 +756,25 @@ describe("compact Exchange home", () => {
 });
 
 describe("desktop buyer workspace", () => {
-  it("keeps fractional USDT in recent purchases, completed history and the combined trading total", async () => {
+  it("rounds completed-purchase summaries only after combining fractional USDT", async () => {
     requests = [
-      { ...trade, id: "fractional-first", status: "completed", usdtAmount: "1234.567890", fiatAmount: "3900.00", currency: "ILS" },
+      { ...trade, id: "fractional-first", status: "completed", usdtAmount: "1234.564999", fiatAmount: "3900.00", currency: "ILS" },
       { ...trade, id: "fractional-last", status: "completed", usdtAmount: "0.000002", fiatAmount: "0.01", currency: "ILS" },
     ];
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/auth/profile")
+      ? Promise.resolve(Response.json({ profile: { id: user.id }, stats: { kind: "buyer", lifetimeCompletedVolumeUsdt: 1234.565001, activeTrades: 0, completedTrades: 2, reviewsGiven: 0 } }))
+      : fallback(input, init));
     render(<UsdtExchangePage locale="en" initialSessionUser={user} workspaceMode="buyer" />);
     const totalLabel = await screen.findByText("Trading Summary");
-    await waitFor(() => expect(totalLabel.parentElement?.textContent).toContain("1,234.567892 USDT"));
-    const exact = screen.getAllByText("1,234.567890 USDT");
-    expect(exact.some(node => node.closest('button[aria-controls="buyer-trade-details-fractional-first"]'))).toBe(true);
-    expect(exact.some(node => node.parentElement?.textContent?.includes("•"))).toBe(true);
+    // The two micro-USDT must cross the display rounding boundary. Rounding each row first would incorrectly produce 1,234.56.
+    await waitFor(() => expect(totalLabel.parentElement?.textContent).toContain("1,234.57 USDT"));
+    const displayed = screen.getAllByText("1,234.56 USDT");
+    expect(displayed.some(node => node.closest('button[aria-controls="buyer-trade-details-fractional-first"]'))).toBe(true);
+    expect(displayed.some(node => node.parentElement?.textContent?.includes("•"))).toBe(true);
+    const welcome = screen.getByRole("region", { name: "Welcome back, Home Buyer" });
+    await within(welcome).findByText("Bronze Buyer", { exact: true });
+    expect(within(welcome).getAllByRole("definition").some(node => node.textContent === "2 completed purchases")).toBe(true);
   });
 
   it("keeps USD and ILS average purchase prices separate", async () => {
@@ -730,7 +804,8 @@ describe("desktop buyer workspace", () => {
       { ...trade, id: "different-buyer", buyerId: "another-buyer" },
     ];
     const { container } = render(<UsdtExchangePage locale={locale} initialSessionUser={user} workspaceMode={mode} />);
-    await screen.findByRole("heading", { name: isAr ? "مشتري ذهبي" : "Gold Buyer" });
+    const welcomeRegion = screen.getByRole("region", { name: isAr ? "مرحباً بعودتك، Home Buyer" : "Welcome back, Home Buyer" });
+    await within(welcomeRegion).findByText(isAr ? "مشتري ذهبي" : "Gold Buyer", { exact: true });
     const filter = await screen.findByRole("combobox", { name: isAr ? "تصفية صفقات المشتري" : "Filter buyer trades" }) as HTMLSelectElement;
     await screen.findByText(isAr ? "انضم كبائع معتمد" : "Become an Approved Seller");
     expect(screen.queryByText(isAr ? "ابحث عن بائع معتمد" : "Find an Approved Seller")).toBeNull();
@@ -754,9 +829,10 @@ describe("desktop buyer workspace", () => {
     expect(history.querySelector('[aria-controls="buyer-trade-details-buyer-current"]')).toBeTruthy();
     expect(history.querySelector('[aria-controls="buyer-trade-details-buyer-pending"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
     fireEvent.click(history.querySelector('[aria-controls="buyer-trade-details-buyer-current"]')!);
     fireEvent.click(within(document.getElementById("buyer-trade-details-buyer-current")!).getByRole("button", { name: isAr ? "متابعة الصفقة النقدية" : "Continue Cash Trade" }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/buyer-current");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/buyer-current`);
     fireEvent.click(welcome.getByRole("button", { name: isAr ? "طلبات صفقاتي" : "My Trade Requests" }));
     expect(filter.value).toBe("all");
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الإشعارات:/ : /^Notifications:/ }));
@@ -791,6 +867,7 @@ describe("desktop buyer workspace", () => {
     fireEvent.change(history.getByRole("combobox"), { target: { value: "completed" } });
     expect(document.querySelector('[aria-controls="buyer-trade-details-completed-purchase"]')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
   });
 
   it("shows loading and retry states instead of incorrectly claiming there are no active trades", async () => {
@@ -827,7 +904,7 @@ describe("desktop buyer workspace", () => {
     expect(workspace.queryByRole("button", { name: isAr ? /^إعدادات الحساب:/ : /^Account Settings:/ })).toBeNull();
     await waitFor(() => expect(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }).textContent).toContain("1"));
     fireEvent.click(workspace.getByRole("button", { name: isAr ? /^الصفقات النشطة:/ : /^Active Trades:/ }));
-    expect(push).toHaveBeenLastCalledWith("/trade-room/home-active-trade");
+    expect(assignDocument).toHaveBeenLastCalledWith(`/${locale}/trade-room/home-active-trade`);
     const history = await screen.findByText(isAr ? "سجل صفقاتي" : "My Trade History");
     expect(history).toBeTruthy();
     expect(document.querySelector('#my-trade-requests-section option[value="active"]')).toBeNull();

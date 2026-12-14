@@ -2,7 +2,7 @@ import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { canPublishListings, deleteMarketplaceListingForSeller, getMarketplaceListingById, renewMarketplaceListing, updateMarketplaceListingForSeller } from "@/lib/alpha-exchange-store";
 import { requireApiUser, requireMarketplaceVerificationForTrading } from "@/lib/api-auth";
-import { MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
+import { getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { fetchUsdIlsMarketRate, getListingPriceValidationError } from "@/lib/listing-price-validation";
 import { MAX_LISTING_PAYMENT_METHODS, requiresIsraeliBankSelection, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
@@ -33,6 +33,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   const routeStartedAt = Date.now();
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
   if (emailVerificationRequired) return emailVerificationRequired;
   if (!canPublishListings(user)) {
@@ -162,11 +166,12 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       : resolveListingPaymentMethods(existingListing?.paymentMethods, effectivePaymentMethod);
     if (effectiveProvider !== "wise" && requiresIsraeliBankSelection(effectivePaymentMethods, effectivePaymentMethod)) {
       const effectiveBanks = bankSelection ?? parseIsraeliBankSelection(existingListing?.bankName);
+      const bankLimit = getListingBankSelectionLimit(effectivePaymentMethods);
       if (!effectiveBanks.length) {
-        return NextResponse.json({ error: "Please choose one or two supported banks before saving the listing." }, { status: 400 });
+        return NextResponse.json({ error: "Please choose at least one supported bank before saving the listing." }, { status: 400 });
       }
-      if (effectiveBanks.length > MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS) {
-        return NextResponse.json({ error: `Select no more than ${MAX_SUPPORTED_ISRAELI_BANK_SELECTIONS} supported banks per listing.` }, { status: 400 });
+      if (effectiveBanks.length > bankLimit) {
+        return NextResponse.json({ error: `Select no more than ${bankLimit} supported banks per listing.` }, { status: 400 });
       }
     }
     if (minimumTrade !== undefined && !minimumTrade) {
@@ -257,6 +262,10 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
   const routeStartedAt = Date.now();
   const { user, unauthorized } = await requireApiUser();
   if (!user) return unauthorized;
+  const expectedUserId = request.headers.get("x-alpha-expected-user-id");
+  if (expectedUserId && expectedUserId !== user.id) {
+    return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } });
+  }
   const emailVerificationRequired = requireMarketplaceVerificationForTrading(user);
   if (emailVerificationRequired) return emailVerificationRequired;
   if (!canPublishListings(user)) {

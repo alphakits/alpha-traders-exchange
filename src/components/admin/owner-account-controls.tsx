@@ -52,6 +52,10 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
   const [result, setResult] = useState<"saved" | "rejected" | "unknown" | null>(null);
   const [requiresRefresh, setRequiresRefresh] = useState(false);
   const commands = availableOwnerAccountCommands(target);
+  const refreshRef = useRef(onRefresh);
+  const dismissRef = useRef(onDismiss);
+  refreshRef.current = onRefresh;
+  dismissRef.current = onDismiss;
 
   useEffect(() => {
     mounted.current = true;
@@ -63,17 +67,18 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
     try {
       const saved = readOwnerPendingOperations().find(row => row.targetId === target.id);
       if (!saved) return;
+      if (saved.outcome === "saved") { finishOwnerPendingOperation(saved.id, "clear"); return; }
       if (saved.command === "dashboard_action") return;
       if (saved.command === "rank") {
         setRequiresRefresh(true);
-        setMessage(text("Resolve the pending rank action in the dashboard first.", "تحقق من إجراء الرتبة المعلق في اللوحة أولًا."));
+        setMessage(text("The previous rank change is being checked automatically.", "جارٍ التحقق من تغيير الرتبة السابق تلقائيًا."));
         return;
       }
       const savedRole = OWNER_EDITABLE_ROLES.includes(saved.value as OwnerEditableRole) ? saved.value as OwnerEditableRole : "buyer";
       operationId.current = saved.id;
       pendingVerification.current = { id: saved.targetId, command: saved.command, role: savedRole };
       setCommand(saved.command); setRole(savedRole); setRequiresRefresh(true); setResult("unknown");
-      setMessage(text("A previous action still needs verification. Refresh the account; no command will be repeated.", "إجراء سابق يحتاج إلى التحقق. حدّث الحساب؛ لن يتم تكرار أي أمر."));
+      setMessage(text("Checking the previous action automatically… You can continue using the dashboard.", "جارٍ التحقق من الإجراء السابق تلقائيًا… يمكنك متابعة استخدام لوحة التحكم."));
     } catch {
       setRequiresRefresh(true);
       setMessage(text("Action recovery is unavailable. No new command was sent.", "تعذر استعادة حالة الإجراء. لم يتم إرسال أمر جديد."));
@@ -103,7 +108,7 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
   }
   async function refresh(): Promise<boolean> {
     try {
-      const fresh = await onRefresh();
+      const fresh = await refreshRef.current();
       const expected = pendingVerification.current;
       if (!fresh || fresh.id !== (expected?.id ?? target.id)) return false;
       if (expected && !matchesOwnerAccountCommandState(fresh, expected.command, expected.role)) return false;
@@ -126,7 +131,7 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
       operationId.current = beginOwnerPendingOperation({ targetId: target.id, command, value: role }).id;
     } catch {
       setRequiresRefresh(true);
-      setMessage(text("A previous action needs verification or recovery storage is unavailable. No new command was sent.", "يحتاج إجراء سابق إلى التحقق أو تعذر حفظ حالة الاستعادة. لم يتم إرسال أمر جديد."));
+      setMessage(text("The previous action is being checked automatically. No duplicate change was sent.", "جارٍ التحقق من الإجراء السابق تلقائيًا. لم يتم إرسال تغيير مكرر."));
       return;
     }
     pendingVerification.current = { id: selected.target.id, command: selected.command, role: selected.role };
@@ -135,9 +140,9 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
     setMessage("");
     try {
       const outcome = await executeOwnerAccountCommand(selected.target, selected.command, selected.reason, selected.role);
-      try { if (operationId.current) finishOwnerPendingOperation(operationId.current, outcome.outcome === "rejected" ? "clear" : outcome.outcome); }
+      try { if (operationId.current) finishOwnerPendingOperation(operationId.current, outcome.outcome === "unknown" ? "unknown" : "clear"); }
       catch { /* Keep the durable pending marker; no retry is sent. */ }
-      if (outcome.outcome === "rejected") { operationId.current = null; pendingVerification.current = null; }
+      if (outcome.outcome !== "unknown") { operationId.current = null; pendingVerification.current = null; }
       if (!mounted.current) return;
       setResult(outcome.outcome);
       if (outcome.outcome === "rejected") {
@@ -151,44 +156,59 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
         setMessage(msg);
         return;
       }
-      pendingVerification.current = { id: selected.target.id, command: selected.command, role: selected.role };
-      setRequiresRefresh(true);
       if (outcome.outcome === "unknown") {
-        setMessage(text("The result could not be confirmed. The server may have saved it. Refresh the account before trying another action; this command was not automatically retried.", "تعذر تأكيد النتيجة وربما حُفظ التغيير. حدّث الحساب قبل أي إجراء آخر؛ لم تتم إعادة إرسال الأمر تلقائيًا."));
+        pendingVerification.current = { id: selected.target.id, command: selected.command, role: selected.role };
+        setRequiresRefresh(true);
+        setMessage(text("Checking the result automatically… You can continue using the dashboard.", "جارٍ التحقق من النتيجة تلقائيًا… يمكنك متابعة استخدام لوحة التحكم."));
         return;
       }
-      setMessage(text("The server confirmed the change. Refreshing account state…", "أكد الخادم حفظ التغيير. جارٍ تحديث حالة الحساب…"));
-      const refreshed = await refresh();
-      if (!mounted.current) return;
-      setRequiresRefresh(!refreshed);
-      setMessage(refreshed
-        ? text("Change saved and verified against the refreshed account state.", "تم حفظ التغيير والتحقق منه في حالة الحساب المحدثة.")
-        : text("The server confirmed the change, but its current account state could not be reconciled. Refresh the account view; do not repeat the saved command.", "تم حفظ التغيير لكن تعذر تحديث اللوحة. حدّث عرض الحساب ولا تكرر الأمر المحفوظ."));
+      setRequiresRefresh(false);
+      setMessage(text("✅ Change saved.", "✅ تم حفظ التغيير."));
+      setOpen(false);
+      void Promise.resolve().then(() => refreshRef.current()).catch(() => null);
+      dismissRef.current?.();
     } finally {
       submitting.current = false;
       if (mounted.current) setBusy(false);
     }
   }
 
-  async function reconcile() {
-    if (!isOwner || submitting.current) return;
-    submitting.current = true;
-    setBusy(true);
-    try {
+  useEffect(() => {
+    if (!isOwner || !requiresRefresh) return;
+    let cancelled = false;
+    let reading = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      if (cancelled || reading || submitting.current || !pendingVerification.current) return;
+      reading = true;
       const ok = await refresh();
-      if (!mounted.current) return;
-      setRequiresRefresh(!ok);
-      if (ok) setResult("saved");
-      setMessage(ok
-        ? text("The refreshed account confirms the change. Review its current status before another action.", "تؤكد حالة الحساب المحدثة التغيير. راجعها قبل أي إجراء آخر.")
-        : text("The account state is not yet confirmed. Do not repeat the command.", "لم يتم تأكيد حالة الحساب بعد. لا تكرر الأمر."));
-      // In embedded/root mode, keep the result visible until the owner closes it.
-      if (ok && !open) setOpen(true);
-    } finally {
-      submitting.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  }
+      reading = false;
+      if (cancelled) return;
+      if (ok) {
+        setRequiresRefresh(false);
+        setResult("saved");
+        setMessage(text("✅ Account updated.", "✅ تم تحديث الحساب."));
+        setOpen(false);
+        dismissRef.current?.();
+      } else {
+        attempts += 1;
+        timer = setTimeout(() => void check(), Math.min(30_000, 1500 * 2 ** Math.min(attempts, 4)));
+      }
+    };
+    timer = setTimeout(() => void check(), 0);
+    const wake = () => { if (timer) clearTimeout(timer); void check(); };
+    window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("focus", wake);
+    };
+    // The read callback is kept current in a ref; never replay an interrupted mutation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOwner, requiresRefresh, target.id]);
 
   if (!isOwner) return null;
   if (isProtectedOwnerTarget(target)) return <span className="text-xs text-[#9CA3AF]">{text("Owner account protection", "حماية حساب المالك")}</span>;
@@ -199,7 +219,7 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
     {!open && message ? <p role="status" className="max-w-sm whitespace-normal text-xs text-amber-200">{message}</p> : null}
     {!open && requiresRefresh ? <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3" role="status">
       <p className="mb-2 break-words text-sm"><bdi>{target.fullName}</bdi></p>
-      <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={reconcile}>{text("Refresh account", "تحديث الحساب")}</Button>
+      <p>{text("Checking the result automatically…", "جارٍ التحقق من النتيجة تلقائيًا…")}</p>
     </div> : null}
     <dialog ref={dialogRef} dir={isAr ? "rtl" : "ltr"} aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto rounded-2xl border border-[#C9A227]/40 bg-[#101010] p-5 text-white backdrop:bg-black/80"
@@ -222,9 +242,9 @@ export function OwnerAccountControls({ locale, target, isOwner, onRefresh, initi
           {command === "disable" ? <p className="text-sm text-amber-200">{text("Disabling blocks account access, not only selling. Review unresolved trades before continuing.", "التعطيل يمنع الدخول للحساب وليس البيع فقط. راجع الصفقات غير المحسومة قبل المتابعة.")}</p> : null}
           {command === "revoke_seller" ? <label className="flex items-start gap-3 rounded-xl border border-red-500/30 p-3 text-sm text-red-200"><input type="checkbox" required checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} className="mt-1" /><span>{text("I confirm permanent seller revocation through the compliance workflow. Open listings may close; trade and commission history must remain recorded.", "أؤكد إلغاء صلاحية البائع نهائيًا عبر مسار الامتثال. قد تُغلق العروض المفتوحة ويجب الحفاظ على سجل الصفقات والعمولات.")}</span></label> : null}
         </fieldset>
-        {message ? <p role={result === "saved" ? "status" : "alert"} aria-live="polite" className="rounded-xl border border-white/20 p-3 text-sm">{message}</p> : null}
+        {open && message ? <p role={result === "saved" ? "status" : "alert"} aria-live="polite" className="rounded-xl border border-white/20 p-3 text-sm">{message}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {requiresRefresh ? <Button type="button" variant="secondary" disabled={busy} onClick={reconcile}>{text("Refresh account", "تحديث الحساب")}</Button> : null}
+
           <Button type="submit" disabled={busy || requiresRefresh || result === "saved" || result === "unknown"}>{busy ? text("Saving…", "جارٍ الحفظ…") : text("Confirm action", "تأكيد الإجراء")}</Button>
           <Button type="button" variant="secondary" disabled={busy} onClick={close}>{text("Close", "إغلاق")}</Button>
         </div>

@@ -17,6 +17,8 @@ vi.mock("@/i18n/navigation", () => ({
   Link: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a>,
   usePathname: () => "/",
 }));
+// Rank fetching has its own tests; keep these fetch assertions on logout.
+vi.mock("@/components/ui/use-account-rank", () => ({ useAccountRank: () => ({ rank: null, pending: false }) }));
 vi.mock("@/components/notifications/notification-bell", () => ({ NotificationBell: () => <span>Notifications</span> }));
 vi.mock("@/components/layout/create-listing-quick-link", () => ({ CreateListingQuickLink: () => <span>Create listing</span> }));
 vi.mock("@/components/layout/mobile-navigation-menu", () => ({ MobileNavigationMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));

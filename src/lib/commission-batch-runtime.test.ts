@@ -36,6 +36,14 @@ beforeEach(() => { vi.stubEnv("ALPHA_EXCHANGE_COMMISSION_BATCH_V1", "0"); vi.stu
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 describe("actual repository and batch runtime", () => {
+  it("starts combined legacy receipt discovery at the newest member obligation", async () => {
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot as AlphaExchangeDb;
+    const newest = Date.parse(snapshot.commissionRecords[1].createdAt);
+    snapshot.commissionRecords[0].createdAt = new Date(newest - 24 * 3_600_000).toISOString();
+    const runtime = await getCommissionBatchRuntime();
+    await runtime.approve(input);
+    expect((await runtime.scanContext()).earliestTimestamp).toBe(newest);
+  });
   it("keeps scheduled context, owner state and reconciliation reads independent of trade history", async () => {
     const runtime = await getCommissionBatchRuntime();
     await runtime.approve(input);

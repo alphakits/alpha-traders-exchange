@@ -169,6 +169,14 @@ describe("commission reconciliation PostgreSQL preflight", () => {
     expect(repository.loadSnapshot).not.toHaveBeenCalled();
   });
 
+  it.each(["paid", "waived"] as const)("keeps expired %s fees resolved without scheduling an overdue notice", async paymentStatus => {
+    await insert("commissions", commission({ paymentStatus, dueAt: earlier }));
+    const before = await payloads();
+    await expect(getCommissionRecordsForAutomaticReconciliation()).resolves.toMatchObject([{ paymentStatus }]);
+    expect(await payloads()).toEqual(before);
+    expect(repository.loadSnapshot).not.toHaveBeenCalled();
+  });
+
   it("does not repeat an already-recorded overdue notification", async () => {
     await insert("commissions", commission({ paymentStatus: "overdue", dueAt: earlier, overdueNotifiedAt: now }));
 

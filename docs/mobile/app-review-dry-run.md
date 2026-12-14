@@ -29,7 +29,7 @@ production-user data.
 Run `npm run mobile:review-rehearsal` before any deployment or signed build. It
 executes the real Exchange domain logic against an in-memory repository with
 non-deliverable `example.test` identities and email/SMS disabled. It proves the
-fictional listing and approval, buyer price offer, staged bank-detail access,
+direct publication of a fictional listing, buyer price offer, staged bank-detail access,
 two-sided Trade Room chat and Seen state, evidence controls, complete
 settlement-state machine, listing remainder, commission record, verified
 review and seller response, block/unblock, outside-contact rejection, report,
@@ -49,8 +49,8 @@ participant-isolated. It does not establish public traffic capacity; production
 load and operational monitoring remain separate evidence.
 
 Create the two production reviewer accounts only through ordinary production
-registration, email verification, seller application/approval, listing
-creation, and owner approval. Never enable or use
+registration, email verification, seller application and approval, and direct
+listing publication by the approved seller. Never enable or use
 `/api/admin/setup-test-accounts` or any `/api/testing` route for App Review;
 those routes are production-disabled and must remain so. Use only clearly
 fictional, non-financial values, keep credentials in App Store Connect's secure

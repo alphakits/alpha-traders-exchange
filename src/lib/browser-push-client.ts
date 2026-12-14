@@ -1,7 +1,7 @@
 "use client";
 
 export type DevicePushState = "on" | "off" | "blocked" | "install" | "unsupported" | "unavailable";
-type PushScope = { signal?: AbortSignal; userId?: string; publicKey?: string };
+type PushScope = { signal?: AbortSignal; userId?: string; publicKey?: string; previousPublicKey?: string };
 export function canUseBrowserPush() {
   return typeof window !== "undefined" && window.isSecureContext
     && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator;
@@ -31,11 +31,12 @@ function matchesApplicationKey(subscription: PushSubscription, key: Uint8Array) 
   return bytes.length === key.length && bytes.every((byte, index) => byte === key[index]);
 }
 
-async function persist(subscription: PushSubscription, locale: "ar" | "en", action: "subscribe" | "refresh" | "unsubscribe", scope: PushScope) {
+async function persist(subscription: PushSubscription, locale: "ar" | "en", action: "subscribe" | "refresh" | "unsubscribe" | "prepare_rotation" | "rotate", scope: PushScope, previous?: PushSubscription) {
   scope.signal?.throwIfAborted();
   const response = await fetch("/api/alpha-exchange/browser-push", {
     method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal: scope.signal,
-    body: JSON.stringify({ action, subscription: subscription.toJSON(), locale, expectedUserId: scope.userId }),
+    body: JSON.stringify({ action, subscription: subscription.toJSON(), locale, expectedUserId: scope.userId,
+      ...(scope.previousPublicKey ? { applicationServerKey: scope.publicKey } : {}), ...(previous ? { previous: previous.toJSON() } : {}) }),
   });
   scope.signal?.throwIfAborted();
   if (response.status === 401) throw new BrowserPushSessionExpired("Your session has ended.");
@@ -45,7 +46,70 @@ async function persist(subscription: PushSubscription, locale: "ar" | "en", acti
     if (body?.code === "subscription_inactive") return false;
   }
   if (!response.ok) throw new Error("Push registration failed");
+  if (action === "prepare_rotation") return (await response.json()).eligible === true;
   return true;
+}
+
+/** Keep the original root registration and its endpoint intact during signing-key rotation. */
+async function rotatedBrowserPush(locale: "ar" | "en", scope: PushScope & { publicKey: string }, explicit: boolean): Promise<DevicePushState> {
+  const sw = navigator.serviceWorker;
+  const key = applicationKey(scope.publicKey);
+  const workerScope = "/alpha-notification-push/" + encodeURIComponent(scope.publicKey) + "/";
+  const found = await sw.getRegistration(workerScope);
+  let registration = found && new URL(found.scope).pathname === workerScope ? found : undefined;
+  if (registration && typeof registration.update === "function") void registration.update().catch(() => undefined);
+  let current = await registration?.pushManager.getSubscription();
+  scope.signal?.throwIfAborted();
+  if (current && matchesApplicationKey(current, key)) {
+    if (await persist(current, locale, explicit ? "subscribe" : "refresh", scope)) return "on";
+    if (explicit) {
+      // The user can replace a provider-retired endpoint in the new scope.
+      scope.signal?.throwIfAborted();
+      if (!await current.unsubscribe()) return "off";
+      current = null;
+    }
+  }
+  let previous: PushSubscription | null = null;
+  if (!explicit) {
+    const root = await sw.getRegistration("/");
+    previous = await root?.pushManager.getSubscription() ?? null;
+    scope.signal?.throwIfAborted();
+    if (!previous || !scope.previousPublicKey || !matchesApplicationKey(previous, applicationKey(scope.previousPublicKey))
+        || !await persist(previous, locale, "prepare_rotation", scope)) return "off";
+  }
+  scope.signal?.throwIfAborted();
+  registration ??= await sw.register("/alpha-push-sw.js", { scope: workerScope, updateViaCache: "none" });
+  if (!registration.active) {
+    const worker = registration.installing ?? registration.waiting;
+    if (!worker) return "off";
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer); worker.removeEventListener("statechange", changed);
+        scope.signal?.removeEventListener("abort", aborted);
+        if (error) reject(error); else resolve();
+      };
+      const changed = () => {
+        if (worker.state === "activated") finish();
+        if (worker.state === "redundant") finish(new Error("Push worker stopped"));
+      };
+      const aborted = () => finish(new DOMException("Aborted", "AbortError"));
+      const timer = setTimeout(() => finish(new Error("Push worker not ready")), 10000);
+      worker.addEventListener("statechange", changed); scope.signal?.addEventListener("abort", aborted, { once: true });
+      if (scope.signal?.aborted) aborted(); else changed();
+    });
+  }
+  scope.signal?.throwIfAborted();
+  if (!current) {
+    try { current = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); }
+    catch (error) {
+      scope.signal?.throwIfAborted();
+      current = await registration.pushManager.getSubscription();
+      if (!current && !explicit && error instanceof DOMException && error.name === "NotAllowedError") return "off";
+      if (!current) throw error;
+    }
+  }
+  if (!current || !matchesApplicationKey(current, key)) return "off";
+  return await persist(current, locale, explicit ? "subscribe" : "rotate", scope, previous ?? undefined) ? "on" : "off";
 }
 
 export async function checkBrowserPush(locale: "ar" | "en", enabled: boolean, scope: PushScope = {}): Promise<DevicePushState> {
@@ -54,7 +118,12 @@ export async function checkBrowserPush(locale: "ar" | "en", enabled: boolean, sc
   if (!canUseBrowserPush()) return "unsupported";
   if (Notification.permission === "denied") return "blocked";
   if (Notification.permission !== "granted") return "off";
+  if (scope.publicKey && scope.previousPublicKey) {
+    if (!enabled || !scope.userId) return "off";
+    return rotatedBrowserPush(locale, { ...scope, publicKey: scope.publicKey }, false);
+  }
   const registration = await navigator.serviceWorker.getRegistration("/");
+  if (registration && typeof registration.update === "function") void registration.update().catch(() => undefined);
   const subscription = await registration?.pushManager.getSubscription();
   if (!subscription || !enabled) return "off";
   if (scope.publicKey && !matchesApplicationKey(subscription, applicationKey(scope.publicKey))) return "off";
@@ -70,6 +139,7 @@ export async function enableBrowserPush(locale: "ar" | "en", publicKey: string, 
   const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
   scope.signal?.throwIfAborted();
   if (permission !== "granted") return permission === "denied" ? "blocked" : "off";
+  if (scope.previousPublicKey) return rotatedBrowserPush(locale, { ...scope, publicKey }, true);
   await navigator.serviceWorker.register("/alpha-push-sw.js", { scope: "/", updateViaCache: "none" });
   scope.signal?.throwIfAborted();
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -3,6 +3,7 @@ import { isCashTradePaymentMethod, isFaceToFacePaymentMethod, isSellerTradeCompl
 
 export type TradeRoomActionTarget =
   | "accept-trade"
+  | "review-proposal"
   | "confirm-cash-payment"
   | "upload-payment-receipt"
   | "confirm-money-received"
@@ -19,12 +20,14 @@ export type TradeRoomActionTarget =
 export type TradeRoomActionSnapshot = {
   requestId?: string;
   currentStage?: string;
+  hasPendingTerms?: boolean;
+  requiredAction?: string;
   sellerId?: string;
   buyerId?: string;
   paymentMethod?: string;
 };
 
-type TradeActionRequest = Pick<PurchaseRequest, "id" | "sellerId" | "buyerId"> & { status: string; paymentMethod?: string };
+type TradeActionRequest = Pick<PurchaseRequest, "id" | "sellerId" | "buyerId" | "termsProposal"> & { status: string; paymentMethod?: string };
 
 function isSellerActor(request: TradeActionRequest, actorUserId: string) {
   return request.sellerId === actorUserId;
@@ -34,7 +37,14 @@ function isBuyerActor(request: TradeActionRequest, actorUserId: string) {
   return request.buyerId === actorUserId;
 }
 
-function resolveTradeRoomActionTarget(request: TradeActionRequest, actorUserId: string): TradeRoomActionTarget {
+function resolveTradeRoomActionTarget(
+  request: TradeActionRequest,
+  actorUserId: string,
+  hasPendingTerms = request.termsProposal?.status === "pending",
+): TradeRoomActionTarget {
+  if (hasPendingTerms && (request.status === "pending" || request.status === "accepted")) {
+    return isBuyerActor(request, actorUserId) ? "review-proposal" : "open-trade";
+  }
   if (request.status === "pending" && isSellerActor(request, actorUserId)) {
     return "accept-trade";
   }
@@ -79,11 +89,17 @@ export function getTradeRoomSnapshotAction(snapshot: TradeRoomActionSnapshot | n
   const sellerId = String(snapshot?.sellerId ?? "").trim();
   const buyerId = String(snapshot?.buyerId ?? "").trim();
   if (!id || !status || !sellerId || !buyerId) return null;
-  return resolveTradeRoomActionTarget({ id, status, sellerId, buyerId, paymentMethod: snapshot?.paymentMethod }, actorUserId);
+  // Older snapshots stored the pending proposal only in their recipient-specific action label.
+  const pendingTerms = snapshot?.hasPendingTerms ?? (
+    snapshot?.requiredAction === "Accept or decline the seller proposal"
+    || snapshot?.requiredAction === "Wait for buyer response to your proposal"
+  );
+  return resolveTradeRoomActionTarget({ id, status, sellerId, buyerId, paymentMethod: snapshot?.paymentMethod }, actorUserId, pendingTerms);
 }
 
 export function tradeRoomActionLabel(action: string, locale: "ar" | "en") {
   const isAr = locale === "ar";
+  if (action === "review-proposal") return isAr ? "مراجعة الشروط المقترحة" : "Review proposed terms";
   if (action === "accept-trade") return isAr ? "مراجعة طلب الصفقة" : "Review trade request";
   if (action === "confirm-cash-payment") return isAr ? "تأكيد تسليم النقد أو الرمز" : "Confirm cash or code sent";
   if (action === "upload-payment-receipt") return isAr ? "رفع إيصال الدفع" : "Upload payment receipt";

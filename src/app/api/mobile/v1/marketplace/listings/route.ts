@@ -168,7 +168,6 @@ export async function GET(request: NextRequest) {
       pagination: mobilePaginationResult(pagination, listings.length, filteredListings.length),
     }, requestId, {
       headers: {
-        "Cache-Control": viewerUserId ? "no-store, max-age=0" : "public, max-age=5, stale-while-revalidate=20",
         Vary: "Accept-Language, X-App-Version, X-Platform, Authorization",
       },
     });

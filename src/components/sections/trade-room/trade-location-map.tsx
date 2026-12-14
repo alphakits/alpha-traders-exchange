@@ -1,4 +1,8 @@
 "use client";
+
+import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-locale";
+
+import { roomText } from "@/lib/trade-room-copy";
 /* eslint-disable @next/next/no-img-element -- OSM tiles intentionally use direct browser caching and an origin-only Referer, not the Next image proxy. */
 
 import { useRef, useState } from "react";
@@ -11,6 +15,7 @@ import { Button } from "@/components/ui/button";
 export function TradeLocationMap({ initial, isAr, onSelect, disabled = false }: {
   initial?: TradeChatLocation; isAr: boolean; onSelect: (point: TradeChatLocation) => void; disabled?: boolean;
 }) {
+  const roomLocale = useTradeRoomLocale(isAr ? "ar" : "en");
   // The composer owns the selected point; never retain an outdated GPS/manual center.
   const center = { latitude: initial?.latitude ?? 32, longitude: initial?.longitude ?? 35 };
   const [zoom, setZoom] = useState(initial ? 16 : 7);
@@ -32,9 +37,9 @@ export function TradeLocationMap({ initial, isAr, onSelect, disabled = false }: 
     }
   }
   return <div className="space-y-2">
-    <p className="text-xs leading-5 text-gray-300">{isAr ? "اضغط على المكان أو اسحب الخريطة. العلامة بالوسط هي نقطة اللقاء؛ الإرسال بحاجة لتأكيدك." : "Tap a place or drag the map. The center pin is the meeting point; sending still requires confirmation."}</p>
-    <div className="flex justify-center"><div className="relative aspect-[5/4] w-full max-w-[320px] overflow-hidden rounded-xl border border-white/20 bg-gray-800" role="group" aria-label={isAr ? "اختيار نقطة اللقاء" : "Choose a meeting point"}>
-      <div tabIndex={disabled ? -1 : 0} aria-disabled={disabled} role="application" aria-label={isAr ? "خريطة نقطة اللقاء، استخدم أسهم لوحة المفاتيح للتحريك" : "Meeting point map. Use arrow keys to move."}
+    <p className="text-xs leading-5 text-gray-300">{roomText(roomLocale, isAr ? "اضغط على المكان أو اسحب الخريطة. العلامة بالوسط هي نقطة اللقاء؛ الإرسال بحاجة لتأكيدك." : "Tap a place or drag the map. The center pin is the meeting point; sending still requires confirmation.", "Tap a place or drag the map. The center pin is the meeting point; sending still requires confirmation.")}</p>
+    <div className="flex justify-center"><div className="relative aspect-[5/4] w-full max-w-[320px] overflow-hidden rounded-xl border border-white/20 bg-gray-800" role="group" aria-label={roomText(roomLocale, isAr ? "اختيار نقطة اللقاء" : "Choose a meeting point", "Choose a meeting point")}>
+      <div tabIndex={disabled ? -1 : 0} aria-disabled={disabled} role="application" aria-label={roomText(roomLocale, isAr ? "خريطة نقطة اللقاء، استخدم أسهم لوحة المفاتيح للتحريك" : "Meeting point map. Use arrow keys to move.", "Meeting point map. Use arrow keys to move.")}
         className="absolute inset-0 touch-none outline-offset-[-3px] focus-visible:outline-2 focus-visible:outline-amber-300"
         onKeyDown={event => { if (disabled) return; const shifts: Record<string, [number, number]> = { ArrowLeft: [-50, 0], ArrowRight: [50, 0], ArrowUp: [0, -50], ArrowDown: [0, 50] }; const shift = shifts[event.key]; if (shift) { event.preventDefault(); choose(world.x + shift[0], world.y + shift[1]); } }}
         onPointerDown={event => { if (disabled || event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); drag.current = { x: event.clientX, y: event.clientY, world }; }}
@@ -51,11 +56,11 @@ export function TradeLocationMap({ initial, isAr, onSelect, disabled = false }: 
         <MapPin aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 h-9 w-9 -translate-x-1/2 -translate-y-full fill-amber-300 text-black drop-shadow" />
       </div>
       <div className="absolute end-2 top-2 flex flex-col gap-1">
-        <Button type="button" variant="secondary" size="sm" aria-label={isAr ? "تكبير الخريطة" : "Zoom in"} disabled={disabled || zoom >= 18} onClick={() => setZoom(value => Math.min(18, value + 1))}><Plus aria-hidden="true" className="h-4 w-4" /></Button>
-        <Button type="button" variant="secondary" size="sm" aria-label={isAr ? "تصغير الخريطة" : "Zoom out"} disabled={disabled || zoom <= 3} onClick={() => setZoom(value => Math.max(3, value - 1))}><Minus aria-hidden="true" className="h-4 w-4" /></Button>
+        <Button type="button" variant="exchange-secondary" size="sm" aria-label={roomText(roomLocale, isAr ? "تكبير الخريطة" : "Zoom in", "Zoom in")} disabled={disabled || zoom >= 18} onClick={() => setZoom(value => Math.min(18, value + 1))}><Plus aria-hidden="true" className="h-4 w-4" /></Button>
+        <Button type="button" variant="exchange-secondary" size="sm" aria-label={roomText(roomLocale, isAr ? "تصغير الخريطة" : "Zoom out", "Zoom out")} disabled={disabled || zoom <= 3} onClick={() => setZoom(value => Math.max(3, value - 1))}><Minus aria-hidden="true" className="h-4 w-4" /></Button>
       </div>
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" className="absolute bottom-0 end-0 bg-white/95 px-1 text-[10px] leading-5 text-black">© OpenStreetMap contributors</a>
     </div></div>
-    {failed ? <p role="status" className="text-xs text-amber-200">{isAr ? "تعذر تحميل جزء من الخريطة. جرّب موقعك الحالي أو أدخل إحداثيات نقطة اللقاء أدناه." : "Some map tiles could not load. Use your current location or enter the meeting coordinates below."}</p> : null}
+    {failed ? <p role="status" className="text-xs text-amber-200">{roomText(roomLocale, isAr ? "تعذر تحميل جزء من الخريطة. جرّب موقعك الحالي أو أدخل إحداثيات نقطة اللقاء أدناه." : "Some map tiles could not load. Use your current location or enter the meeting coordinates below.", "Some map tiles could not load. Use your current location or enter the meeting coordinates below.")}</p> : null}
   </div>;
 }

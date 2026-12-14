@@ -102,3 +102,35 @@ describe("preview email recipient consent", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("Railway preview transport isolation", () => {
+  function railway(stage = "") {
+    vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("VERCEL", "");
+    vi.stubEnv("RAILWAY_PROJECT_ID", "project"); vi.stubEnv("RAILWAY_ENVIRONMENT_ID", "environment");
+    vi.stubEnv("ALPHA_DEPLOYMENT_ENV", stage);
+  }
+  it.each(transports)("blocks unapproved Railway %s sends even with no stage configured", async (_name, send) => {
+    railway();
+    expect(await send(other)).toMatchObject({ ok: false, reason: "email_preview_recipient_blocked" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each(transports)("retains Railway %s allowlist, subject and production behavior", async (_name, send) => {
+    railway("preview");
+    expect(await send(recipient)).toMatchObject({ ok: true });
+    let body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    for (const message of Array.isArray(body) ? body : [body]) expect(message.subject).toMatch(/^\[STAGING\] /);
+    vi.mocked(fetch).mockClear();
+    railway("production");
+    expect(await send(other)).toMatchObject({ ok: true });
+    body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    for (const message of Array.isArray(body) ? body : [body]) expect(message.subject).not.toMatch(/^\[STAGING\] /);
+  });
+  it("rejects a frozen production payload in Railway preview before transport", async () => {
+    railway("preview");
+    const prepared = { recipientEmail: recipient, body: JSON.stringify({ to: [recipient], subject: "Production mail" }),
+      event: "trade_accepted", idempotencyKey: "frozen-railway" };
+    mocks.sweep.mockImplementationOnce(send => send(prepared));
+    expect(await deliverMarketplaceEmailQueue()).toMatchObject({ ok: false, reason: "email_preview_payload_blocked" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

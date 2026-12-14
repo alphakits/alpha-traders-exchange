@@ -49,6 +49,17 @@ describe("notification action-required classification", () => {
     }))).toBe(true);
   });
 
+  it("keeps read owner follow-ups out of the attention queue without changing other approvals", () => {
+    const followUp = notification({
+      reason: "owner_follow_up_v1:commission:commission-1:submission:2026-11-28T06:00:00.000Z",
+      title: "Action required: commission verification",
+      priority: "high",
+      actionHref: "/admin/alpha-exchange?section=commissions",
+    });
+    expect(isNotificationActionRequired(followUp)).toBe(true);
+    expect(isNotificationActionRequired({ ...followUp, isRead: true, state: "read" })).toBe(false);
+  });
+
   it("treats urgent compliance review alerts as actions", () => {
     expect(isNotificationActionRequired(notification({
       category: "system",

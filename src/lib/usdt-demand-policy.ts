@@ -6,7 +6,7 @@ import type { DemandTerms, UsdtDemand } from "@/types/usdt-demand";
 import type { MarketSnapshot } from "@/types/market";
 import { isFxReferenceUsable } from "@/lib/fx-reference-policy";
 import { hasAdultConfirmation } from "@/lib/age-eligibility";
-import { needsMarketplacePhoneVerification } from "@/lib/phone-verification";
+import { needsMarketplacePhoneVerification, needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { hasRole } from "@/lib/roles";
 import { hasSellerOperationalAccess } from "@/lib/seller-approval-verification";
 import { isWisePaymentsEnabled } from "@/lib/wise-payments-capability";
@@ -87,6 +87,7 @@ export function canRespond(db: AlphaExchangeDb, seller: AlphaExchangeUser | unde
   try { assertDemandActor(seller); } catch { return false; }
   const buyer = db.users.find(u => u.id === requesterId);
   try { assertDemandActor(buyer); } catch { return false; }
+  if (needsMarketplaceWhatsAppVerification(seller) || needsMarketplaceWhatsAppVerification(buyer)) return false;
   return seller.id !== requesterId && hasSellerOperationalAccess(seller) && !seller.isProfileHidden
     && seller.availabilityStatus !== "vacation"
     && !seller.blockedUserIds?.includes(requesterId) && !buyer.blockedUserIds?.includes(seller.id)

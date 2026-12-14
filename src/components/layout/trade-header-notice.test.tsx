@@ -19,6 +19,13 @@ describe("cached layout trade notice", () => {
     expect(screen.queryByTestId("trade-header-notice")).toBeNull();
   });
 
+  it("opens the locale-specific Face-to-Face document for GPS", () => {
+    navigation.path = "/dashboard";
+    const trade: TradeHeaderActivity = { id: "gps-room", buyerId: "gps-buyer", sellerId: "gps-seller", paymentMethod: "Face-to-Face", status: "accepted", updatedAt: "2026-09-22T02:00:00Z", buyerReviewed: false };
+    render(<TradeHeaderNotice locale="ar" actorId={trade.buyerId} initialTrade={trade} counterpartyName="Seller" />);
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/ar/trade-room/gps-room");
+  });
+
   it("does not duplicate the room's own guidance, including Arabic routes", () => {
     navigation.path = "/ar/trade-room/own-room";
     const trade: TradeHeaderActivity = { id: "own-room", buyerId: "own-buyer", sellerId: "own-seller", paymentMethod: "Bank Transfer", status: "accepted", updatedAt: "2026-09-22T02:00:00Z", buyerReviewed: false };

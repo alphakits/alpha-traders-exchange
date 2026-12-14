@@ -107,6 +107,16 @@ describe("purchase request route", () => {
     });
   });
 
+  it.each(["listing_price", "buyer_offer"])("requires sign-in and a trading role for %s", async priceMode => {
+    mocks.requireApiUser.mockResolvedValueOnce({ user: null, unauthorized: Response.json({}, { status: 401 }) });
+    expect((await POST(demandMatchRequest({ priceMode }))).status).toBe(401);
+    mocks.hasRole.mockReturnValue(false);
+    const denied = await POST(demandMatchRequest({ priceMode }));
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: "BUYER_ROLE_REQUIRED" });
+    expect(mocks.createPurchaseRequest).not.toHaveBeenCalled();
+  });
+
   it.each([
     { usdtDemandId: null, usdtDemandOfferId: null, usdtDemandRevision: "1" },
     { usdtDemandId: 123, usdtDemandOfferId: 456, usdtDemandRevision: "1" },

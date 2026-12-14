@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseTradeChatLocation, readTradeChatLocation, tradeLocationMapLinks } from "@alpha-traders/contracts";
-import { canShareTradeLocation } from "./trade-location-policy";
+import { canShareTradeLocation, tradeRoomLocationDocument } from "./trade-location-policy";
 import { mapCoordinates, mapWorldPoint } from "./trade-location-map";
 import { buildSecurityHeaders, buildTradeRoomLocationHeaders } from "./security-headers";
 
@@ -42,6 +42,14 @@ describe("Face-to-Face location contract", () => {
   it.each([3, 7, 12, 16, 18])("round-trips Mercator coordinates at zoom %s", zoom => {
     const world = mapWorldPoint(point.latitude, point.longitude, zoom); const result = mapCoordinates(world.x, world.y, zoom);
     expect(result.latitude).toBeCloseTo(point.latitude, 6); expect(result.longitude).toBeCloseTo(point.longitude, 6);
+  });
+  it("uses the room document on normal entry whenever this Face-to-Face trade can need GPS", () => {
+    const trade = { id: "request 1", paymentMethod: "Face-to-Face", status: "accepted" };
+    expect(tradeRoomLocationDocument("ar", trade)).toBe("/ar/trade-room/request%201");
+    expect(tradeRoomLocationDocument("en", { ...trade, status: "pending" })).toBe("/en/trade-room/request%201");
+    expect(tradeRoomLocationDocument("en", { ...trade, status: "completed" })).toBeUndefined();
+    expect(tradeRoomLocationDocument("en", { ...trade, closedAt: "closed" })).toBeUndefined();
+    expect(tradeRoomLocationDocument("en", { ...trade, paymentMethod: "Bank Transfer" })).toBeUndefined();
   });
   it("does not open microphone/camera or geolocation outside the Trade Room override", () => {
     expect(buildSecurityHeaders({ isProduction: true }).find(header => header.key === "Permissions-Policy")?.value).toBe("camera=(), microphone=(), geolocation=(), payment=()");

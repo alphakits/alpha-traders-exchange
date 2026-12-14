@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, scrypt as scryptCallback } from "node:crypto";
 import { promisify } from "node:util";
 import { E2E_BASE_URL } from "./support/base-url";
 import { createE2eSellerApprovalVerification } from "./support/seller-verification";
-import { createHardNavigationErrorAudit } from "./support/hard-navigation-errors";
+import { createHardNavigationErrorAudit, unblockedAccountDestinationFeed, type DestinationFeed } from "./support/hard-navigation-errors";
 import { clickConfirmedTradeAction } from "./support/action-dialog";
 
 const scrypt = promisify(scryptCallback);
@@ -55,6 +55,35 @@ async function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
   const derived = (await scrypt(password, salt, 64)) as Buffer;
   return `${salt}:${derived.toString("hex")}`;
+}
+
+async function establishAuditOrigin(page: Page) {
+  const response = await page.goto(new URL("/__usdt-offline-health", E2E_BASE_URL).href);
+  if (!response) throw new Error("The isolated audit origin did not return a document");
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ isolated: true, externalNetworkBlocked: true });
+  expect(new URL(page.url()).origin).toBe(new URL(E2E_BASE_URL).origin);
+}
+
+function tradeRoomDestinationFeeds(requestId: string, listingId: string, sellerId: string, buyerId: string, perspective: "seller" | "buyer"): DestinationFeed[] {
+  const tradeFeed: DestinationFeed = {
+    url: new URL(`/api/alpha-exchange/trade-room/${encodeURIComponent(requestId)}`, E2E_BASE_URL).href,
+    label: "the same canonical trade and participants",
+    validateBody: (body: unknown) => {
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+      const snapshot = body as Record<string, unknown>;
+      const value = snapshot.request;
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const trade = value as Record<string, unknown>;
+      return snapshot.error === undefined && typeof snapshot.hasOpenDispute === "boolean" && Array.isArray(snapshot.messages)
+        && trade.id === requestId && trade.listingId === listingId && trade.sellerId === sellerId && trade.buyerId === buyerId
+        && typeof trade.status === "string" && typeof trade.currency === "string" && typeof trade.paymentMethod === "string"
+        && [trade.usdtAmount, trade.fiatAmount, trade.pricePerUsdt].every(amount =>
+          typeof amount === "string" && /^\d+(?:\.\d+)?$/.test(amount) && Number.isFinite(Number(amount)) && Number(amount) > 0);
+    },
+  };
+  const counterpartyId = perspective === "seller" ? buyerId : sellerId;
+  return [tradeFeed, unblockedAccountDestinationFeed(new URL(`/api/alpha-exchange/user-blocks/${encodeURIComponent(counterpartyId)}`, E2E_BASE_URL).href)];
 }
 
 async function readDb(api: APIRequestContext) {
@@ -726,6 +755,10 @@ async function expectChatScrollIsolation(page: Page, messagePanel: Locator, loca
 
 async function expectParticipantManagementControls(page: Page, side: "buyer" | "seller", paymentLocked = false) {
   const previousPosition = await page.evaluate(() => ({ top: window.scrollY, left: window.scrollX }));
+  const details = page.getByTestId("trade-details");
+  const detailsWereOpen = await details.getAttribute("open") !== null;
+  if (!detailsWereOpen) await details.locator(":scope > summary").click();
+  await expect(details).toHaveJSProperty("open", true);
   const cancel = page.getByRole("button", { name: "Cancel Trade", exact: true });
   await expect(cancel).toBeVisible();
   await cancel.scrollIntoViewIfNeeded();
@@ -747,6 +780,8 @@ async function expectParticipantManagementControls(page: Page, side: "buyer" | "
     await expect(adjust).toHaveCount(0);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  if (!detailsWereOpen) await details.locator(":scope > summary").click();
+  await expect(details).toHaveJSProperty("open", detailsWereOpen);
   await page.evaluate(position => window.scrollTo({ ...position, behavior: "instant" }), previousPosition);
 }
 
@@ -775,11 +810,12 @@ for (const locale of ["en", "ar"] as const) {
       await expect(draft).toHaveCSS("unicode-bidi", "plaintext");
       const messagePanel = page.getByTestId("trade-chat-messages");
       const initialPanelHeight = await messagePanel.evaluate(element => element.clientHeight);
-      for (const [message, direction] of [
-        ["بدي كل المبلغ 1,500 USDT", "rtl"],
-        ["Send 1,500 USDT تمام", "ltr"],
-        ["عندي 80 ILS\nPlease confirm 80 ILS", "rtl"],
-        [Array.from({ length: 32 }, () => "Earlier conversation line.").join("\n"), "ltr"],
+      const longMessage = Array.from({ length: 32 }, () => "Earlier conversation line.").join("\n");
+      for (const [message, displayedMessage, direction] of [
+        ["بدي كل المبلغ 1,500 USDT", "بدي كل المبلغ 1,500.00 USDT", "rtl"],
+        ["Send 1,500 USDT تمام", "Send 1,500.00 USDT تمام", "ltr"],
+        ["عندي 80 ILS\nPlease confirm 80 ILS. Memo ABC042A", "عندي 80.00 ILS\nPlease confirm 80.00 ILS. Memo ABC042A", "rtl"],
+        [longMessage, longMessage, "ltr"],
       ] as const) {
         await draft.fill(message);
         await expect(draft).toHaveValue(message);
@@ -792,13 +828,13 @@ for (const locale of ["en", "ar"] as const) {
         const payload = await sent.json() as { message: { id: string; message: string } };
         expect(payload.message.message).toBe(message);
         const body = page.locator(`[data-trade-message-id="${payload.message.id}"]`);
-        await expect(body).toContainText(message);
+        await expect(body).toHaveText(displayedMessage);
         await expect(body).toHaveCSS("direction", direction);
         await expect(body).toHaveCSS("unicode-bidi", "plaintext");
         await expect(draft).toHaveValue("");
       }
       expect(await messagePanel.evaluate(element => element.clientHeight)).toBe(initialPanelHeight);
-      await expectChatScrollIsolation(page, messagePanel, locale, page.locator("#chat summary").first());
+      await expectChatScrollIsolation(page, messagePanel, locale, page.locator("#chat").getByRole("heading", { name: locale === "ar" ? "الدردشة المباشرة" : "Live Chat", exact: true }));
 
       await draft.fill("1,500.25");
       await expect(draft).toHaveValue("1,500.25");
@@ -964,7 +1000,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(accepted.ok(), await accepted.text()).toBeTruthy();
   expect(acceptedConfirmations).toHaveLength(2);
   expect(acceptedConfirmations[1]).toMatch(/safe public place/i);
-  await expect(page.getByText(/Receive the Cash, Then Confirm|استلم النقد ثم أكد/i).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#action-required").getByRole("heading", { name: /^(Count the cash, then confirm|عد النقد، وبعدها أكد)$/ })).toBeVisible({ timeout: 20_000 });
 
   const beforeCashReceipt = await page.request.get(`/api/alpha-exchange/trade-room/${requestId}`);
   expect(beforeCashReceipt.ok()).toBeTruthy();
@@ -994,7 +1030,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(cashConfirmed.ok(), await cashConfirmed.text()).toBeTruthy();
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "60");
   await expect(page.getByTestId("trade-progress-details").locator("summary")).toContainText("Cash Receipt Confirmed");
-  await expect(page.getByRole("heading", { name: "Waiting for Seller to Send USDT", exact: true })).toBeVisible();
+  await expect(page.locator("#action-required").getByRole("heading", { name: "Waiting for your USDT", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: localizedTradeActionMatcher("complete-cash-trade") })).toHaveCount(0);
 
   await login(page.request, sellerEmail, sellerPassword);
@@ -1028,6 +1064,7 @@ test("mobile guided cash flow: no photos, wallet privacy, seller-only completion
   expect(afterConfirmRoom.request?.buyerReceivingWalletAddress).toBe(BUYER_WALLET);
 
   await expect(page.getByText(/How this trade works/i).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("actual-delivery").getByRole("textbox")).toHaveValue("320");
   await clickConfirmedTradeAction(page, page.getByRole("button", { name: localizedTradeActionMatcher("complete-cash-trade") }).first());
   await expect(page.getByRole("button", { name: "Return home", exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
@@ -1197,11 +1234,10 @@ for (const locale of ["en", "ar"] as const) {
         await page.goto(`/${locale}/trade-room/${requestId}?action=${action}#evidence`);
         const currentAction = page.locator("#action-required");
         const label = actor === "buyer"
-          ? locale === "ar" ? "رفع إيصال الدفع" : "Upload Payment Receipt"
+          ? locale === "ar" ? "رفع إيصال الدفع وتأكيد الإرسال" : "Upload Payment Receipt & Mark Payment Sent"
           : locale === "ar" ? "تأكيد إرسال USDT" : "Mark USDT Sent";
         const primaryAction = currentAction.getByTestId("trade-primary-action").getByRole("button", { name: label, exact: true });
         await expect(primaryAction).toBeEnabled();
-        if (actor === "buyer") await expect(currentAction.locator('input[type="file"]')).toHaveCount(1);
         // Exercise the actual history event after the room has mounted. Older
         // notification links still use #evidence for the current participant action.
         await page.evaluate(() => window.history.pushState({}, "", "#chat"));
@@ -1244,6 +1280,12 @@ test("seller workspace accepts an ATM request with native confirmations suppress
     await expect(card).toBeVisible({ timeout: 30_000 });
     const accept = card.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeEnabled();
+    // A mobile deep link should leave the whole first action above the fixed navigation.
+    await expect.poll(() => accept.evaluate(button => {
+      const action = button.getBoundingClientRect();
+      const navigation = document.querySelector("[data-mobile-bottom-navigation]")?.getBoundingClientRect();
+      return Boolean(navigation?.height && action.bottom <= navigation.top);
+    })).toBe(true);
     await accept.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
@@ -1325,7 +1367,7 @@ test("Trade Room Poke is recipient-only, cooldown-protected, reconnect-safe, and
     expect(accepted.ok(), await accepted.text()).toBeTruthy();
     expect(acceptedConfirmations).toHaveLength(2);
     expect(acceptedConfirmations[1]).toMatch(/safe public place/i);
-    await expect(sellerPage.getByText(/Receive the Cash, Then Confirm/i).first()).toBeVisible({ timeout: 20_000 });
+    await expect(sellerPage.locator("#action-required").getByRole("heading", { name: "Count the cash, then confirm", exact: true })).toBeVisible({ timeout: 20_000 });
 
     await buyerPage.goto(`/en/trade-room/${requestId}`);
     const buyerChatForm = buyerPage.locator("#chat form");
@@ -1511,7 +1553,7 @@ test("Trade Room Poke is recipient-only, cooldown-protected, reconnect-safe, and
 });
 
 for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"]) {
-  test(`stable trade room across the complete ${paymentMethod} flow`, async ({ browser, browserName }, testInfo) => {
+  test(`stable trade room across the complete ${paymentMethod} flow`, { tag: "@offline-trade" }, async ({ browser, browserName }, testInfo) => {
     test.setTimeout(180_000);
     const api = await pwRequest.newContext({ baseURL: E2E_BASE_URL });
     const buyerContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -1522,6 +1564,7 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
     for (const page of [buyerPage, sellerPage]) {
       errorAudit.observe(page);
       await page.addInitScript(() => { window.confirm = () => false; });
+      await establishAuditOrigin(page);
     }
     try {
       await login(buyerContext.request, buyerEmail, buyerPassword);
@@ -1546,30 +1589,36 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
       sellerUser.sellerBankAccounts = [{ id: `bank-${ids.seller}`, sellerId: ids.seller, accountHolderName: "Guided Flow Seller", bankName: "Bank Hapoalim", branchNumber: "123", accountNumber: "9000000000", accountLast4: "0000", isDefault: true, createdAt: iso(), updatedAt: iso() }];
       await writeDb(api, db);
       const path = `/en/trade-room/${requestId}`;
+      const sellerFeeds = tradeRoomDestinationFeeds(requestId, ids.listing, ids.seller, ids.buyer, "seller");
+      const buyerFeeds = tradeRoomDestinationFeeds(requestId, ids.listing, ids.seller, ids.buyer, "buyer");
       if (paymentMethod === "Bank Transfer") {
-        await errorAudit.navigate(buyerPage, () => buyerPage.goto(path));
+        await errorAudit.navigate(buyerPage, () => buyerPage.goto(path), buyerFeeds);
         await expect(buyerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
-        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Reveal Bank Details", exact: true }));
+        const pendingBankDetails = buyerPage.getByTestId("trade-bank-details-disclosure");
+        await expect(pendingBankDetails).toHaveJSProperty("open", false);
+        await pendingBankDetails.locator("summary").click();
+        await expect(pendingBankDetails).toHaveJSProperty("open", true);
+        await clickConfirmedTradeAction(buyerPage, pendingBankDetails.getByRole("button", { name: "Reveal Bank Details", exact: true }));
         await expect(buyerPage.getByText("9000000000", { exact: true })).toBeVisible();
         await expect(buyerPage.getByText("Guided Flow Seller", { exact: true })).toHaveCount(0);
         await buyerPage.screenshot({ path: testInfo.outputPath("bank-details-before-acceptance-mobile.png"), fullPage: true });
       }
-      await errorAudit.navigate(sellerPage, () => sellerPage.goto(path));
+      await errorAudit.navigate(sellerPage, () => sellerPage.goto(path), sellerFeeds);
       await expect(sellerPage.getByTestId("trade-header-notice")).toHaveCount(0);
       await expect(sellerPage.getByRole("button", { name: "Accept Trade", exact: true })).toBeInViewport();
       await expectParticipantManagementControls(sellerPage, "seller");
       await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Accept Trade", exact: true }), paymentMethod === "Face-to-Face (Meet in Person)" ? [undefined, /safe public place/i] : [undefined]);
       await expect(sellerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "20");
       await expectParticipantManagementControls(sellerPage, "seller");
-      await errorAudit.navigate(buyerPage, () => buyerPage.goto(path));
+      await errorAudit.navigate(buyerPage, () => buyerPage.goto(path), buyerFeeds);
       await expect(buyerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "20");
       await expectParticipantManagementControls(buyerPage, "buyer");
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
       if (paymentMethod === "Bank Transfer") {
-        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Reveal Bank Details", exact: true }));
+        await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Show payment details", exact: true }));
         await expect(buyerPage.getByText("9000000000", { exact: true })).toBeVisible();
         await buyerPage.getByLabel("Choose payment receipt", { exact: true }).setInputFiles({ name: "receipt.png", mimeType: "image/png", buffer: png });
-        await buyerPage.getByRole("button", { name: "Upload Payment Receipt", exact: true }).click();
+        await buyerPage.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
       } else if (paymentMethod === "Cardless ATM Withdrawal") {
         await expect(buyerPage.getByText(/Your saved withdrawal details are still private/)).toBeVisible();
         await expect(buyerPage.locator("#cardless-withdrawal-code")).toHaveCount(0);
@@ -1577,7 +1626,7 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
         await expect(sellerPage.getByRole("button", { name: "I Collected the ATM Cash", exact: true })).toHaveCount(0);
         const premature = await sellerContext.request.patch(`/api/alpha-exchange/purchase-requests/${requestId}`, { data: { status: "funds_received" } });
         expect(premature.ok()).toBe(false);
-        await errorAudit.navigate(buyerPage, () => buyerPage.reload());
+        await errorAudit.navigate(buyerPage, () => buyerPage.reload(), buyerFeeds);
         await expect(buyerPage.getByText(/Your saved withdrawal details are still private/)).toBeVisible();
         await buyerPage.screenshot({ path: testInfo.outputPath("atm-private-before-confirmation-mobile.png"), fullPage: true });
         const [submitted] = await Promise.all([
@@ -1586,6 +1635,20 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
           clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Send & Confirm Withdrawal Details", exact: true })),
         ]);
         expect(submitted.ok(), await submitted.text()).toBeTruthy();
+        const withdrawal = sellerPage.getByTestId("trade-current-withdrawal");
+        await expect(withdrawal).toBeVisible();
+        await expect(sellerPage.getByTestId("trade-chat-messages")).not.toContainText("123456");
+        await expect(withdrawal).not.toContainText("123456");
+        await sellerPage.getByTestId("trade-chat-messages").getByRole("button", { name: "Submitted withdrawal details →", exact: true }).click();
+        await expect(withdrawal).toBeInViewport();
+        const revealWithdrawal = withdrawal.getByRole("button", { name: "Show protected withdrawal details", exact: true });
+        await expect(revealWithdrawal).toHaveAttribute("aria-expanded", "false");
+        await revealWithdrawal.click();
+        await expect(withdrawal.getByRole("button", { name: "Hide protected withdrawal details", exact: true })).toHaveAttribute("aria-expanded", "true");
+        const protectedPayload = withdrawal.getByTestId("protected-withdrawal-details").locator('p[dir="auto"]');
+        await expect(protectedPayload).toBeVisible();
+        expect(await protectedPayload.textContent()).toMatch(/^Cardless withdrawal code: 123456$/m);
+        await expect(sellerPage.getByTestId("trade-chat-messages")).not.toContainText("123456");
         await expect(sellerPage.getByText(/123456/).first()).toBeVisible();
         await sellerPage.screenshot({ path: testInfo.outputPath("atm-shared-after-confirmation-mobile.png"), fullPage: true });
       } else {
@@ -1629,9 +1692,9 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
       await sellerPage.setViewportSize({ width: 390, height: 844 });
       await sellerPage.screenshot({ path: testInfo.outputPath("confirmed-step.png"), fullPage: true });
       if (paymentMethod === "Bank Transfer") {
-        await sellerPage.getByRole("button", { name: "Release USDT", exact: true }).click();
+        await sellerPage.getByRole("button", { name: "Start the sending step", exact: true }).click();
         await sellerPage.getByLabel("Choose USDT release proof", { exact: true }).setInputFiles({ name: "release.png", mimeType: "image/png", buffer: png });
-        await sellerPage.getByRole("button", { name: "Upload Seller Evidence", exact: true }).click();
+        await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Upload Seller Evidence", exact: true }));
       } else if (paymentMethod === "Cardless ATM Withdrawal") {
         await expect(sellerPage.getByText(BUYER_WALLET, { exact: true })).toBeVisible();
         await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Confirm USDT Sent", exact: true }));
@@ -1642,7 +1705,7 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
       if (paymentMethod !== "Face-to-Face (Meet in Person)") {
         await expect(sellerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "80");
       }
-      await errorAudit.navigate(buyerPage, () => buyerPage.reload());
+      await errorAudit.navigate(buyerPage, () => buyerPage.reload(), buyerFeeds);
       await expect(buyerPage.getByRole("button", { name: /Confirm USDT Received|Mark Trade as Completed|Confirm Trade Completed/i })).toHaveCount(0);
       const beforeRejection = await readDb(api);
       const rejected = await buyerContext.request.patch(`/api/alpha-exchange/purchase-requests/${requestId}`, { data: { status: "completed" } });
@@ -1661,9 +1724,16 @@ for (const paymentMethod of ["Bank Transfer", "Cardless ATM Withdrawal", "Face-t
       await buyerPage.screenshot({ path: testInfo.outputPath("seller-only-buyer-mobile.png"), fullPage: true });
       await sellerPage.setViewportSize({ width: 1440, height: 900 });
       await expectParticipantManagementControls(sellerPage, "seller", true);
-      await expect(sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })).toBeVisible();
+      const amountSent = paymentMethod === "Cardless ATM Withdrawal" ? "297.029703" : "300";
+      await expect(sellerPage.getByLabel("How much USDT did you actually send?", { exact: true })).toHaveValue(amountSent);
+      await expect(sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })).toBeEnabled();
       await sellerPage.screenshot({ path: testInfo.outputPath("seller-only-seller-desktop.png"), fullPage: true });
-      await clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true }));
+      const [completion] = await Promise.all([
+        sellerPage.waitForResponse(response => new URL(response.url()).pathname === `/api/alpha-exchange/purchase-requests/${requestId}` && response.request().method() === "PATCH"),
+        clickConfirmedTradeAction(sellerPage, sellerPage.getByRole("button", { name: "Mark Trade as Completed", exact: true })),
+      ]);
+      expect(completion.ok(), await completion.text()).toBe(true);
+      expect(completion.request().postDataJSON()).toMatchObject({ action: "complete_trade", usdtSentConfirmed: true, actualSoldAmount: amountSent });
       await expect(buyerPage.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
       await buyerPage.getByPlaceholder("Share your seller feedback...").fill("Completed smoothly in the browser rehearsal.");
       await buyerPage.getByRole("button", { name: "Submit Rating", exact: true }).click();

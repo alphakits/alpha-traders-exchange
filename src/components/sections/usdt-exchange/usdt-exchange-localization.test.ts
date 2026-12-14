@@ -69,7 +69,15 @@ describe("USDT exchange localized mobile copy", () => {
   });
 
   it("keeps cash-trade dashboard guidance aligned with the no-photo Trade Room sequence", () => {
-    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", false)).toContain("send the withdrawal code to the seller");
+    const buyer = paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", false);
+    const buyerAr = paymentMethodTradeInstruction("Cardless ATM Withdrawal", "buyer", true);
+    expect(buyer).toContain("follow the current step in the Trade Room");
+    expect(buyer).toContain("do not send another code");
+    expect(buyer).not.toContain("send the withdrawal code to the seller");
+    expect(buyerAr).toContain("اتبع الخطوة الظاهرة في غرفة الصفقة");
+    expect(buyerAr).toContain("فلا تُرسل رمزًا آخر");
+    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", false)).toContain("confirm only after you collect the cash");
+    expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", true)).toContain("أكّد فقط بعد سحب النقد فعليًا");
     expect(paymentMethodTradeInstruction("Cardless ATM Withdrawal", "seller", false)).toContain("No photo is required");
     expect(paymentMethodTradeInstruction("Face-to-Face (Meet in Person)", "buyer", false)).toContain("seller separately confirms USDT sent");
 
@@ -103,6 +111,17 @@ describe("USDT exchange localized mobile copy", () => {
     expect(marketTrendAriaLabel("USDT / ILS", true)).toBe("رسم بياني مصغّر لحركة سعر USDT / ILS");
     expect(marketTrendAriaLabel("USDT / ILS", true)).not.toContain("sparkline");
     expect(marketTrendAriaLabel("USDT / ILS", false)).toBe("USDT / ILS price trend chart");
+  });
+
+  it("localizes current and legacy buyer acceptance without attributing it to the seller", () => {
+    const event: TradeTimelineEntry = {
+      id: "accept-1", type: "price_offer_accepted", actorRole: "buyer", actorUserId: "buyer-1",
+      message: "Seller accepted the price offer of ₪3.10 per USDT", createdAt: "2026-12-03T00:00:00Z",
+    };
+    for (const message of [event.message, "Buyer accepted the seller's counteroffer."]) {
+      expect(localizedTimelineMessage({ ...event, message }, true)).toBe("وافق المشتري على العرض المقابل الذي قدّمه البائع.");
+      expect(localizedTimelineMessage({ ...event, message }, false)).toBe("Buyer accepted the seller's counteroffer.");
+    }
   });
 
   it("provides Arabic copy for every inline trade timeline event", () => {

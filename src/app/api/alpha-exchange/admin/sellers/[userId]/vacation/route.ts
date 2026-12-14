@@ -17,6 +17,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     await setSellerVacationModeByAdmin({ userId, enabled, actorUserId: user.id });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to set vacation mode." }, { status: 400 });
+    const message = error instanceof Error ? error.message : "Failed to set vacation mode.";
+    return NextResponse.json({ error: message }, { status: message === "Owner account cannot be modified." ? 403 : 400 });
   }
 }

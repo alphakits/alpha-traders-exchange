@@ -49,7 +49,7 @@ afterEach(cleanup);
 describe("compact seller trade requests", () => {
   it("shows every recorded USDT decimal in the seller's request summary", () => {
     render(<SellerTradeRequestCard request={trade({ usdtAmount: "1234.567890" })} workspace={workspace()} />);
-    expect(screen.getByText("1,234.567890 USDT").classList.contains("currency-money")).toBe(true);
+    expect(screen.getByText("1,234.57 USDT").classList.contains("currency-money")).toBe(true);
   });
 
   it.each(["en", "ar"] as const)("labels Wise trade detail prices in USD (%s)", locale => {
@@ -170,7 +170,7 @@ describe("compact seller trade requests", () => {
     expect(props.handleSellerRequestAction).toHaveBeenCalledWith("trade-1", "accepted", { safetyAcknowledged: true });
     rerender(<SellerTradeRequestCard request={request} workspace={{ ...acknowledged, sellerWorkspaceSummary: { pendingCommissionCount: 1, activeListingLimit: 3, openListingCount: 1, openTradeCount: 0, canCreateListing: false, blockedReason: "commission" } }} />);
     expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "View commission" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pay commission" }));
     expect(props.reviewPayableCommissions).toHaveBeenCalled();
   });
 

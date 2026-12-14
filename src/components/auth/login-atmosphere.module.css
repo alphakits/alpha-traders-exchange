@@ -161,3 +161,10 @@
 @media (prefers-reduced-motion: reduce) {
   .glow, .energy { animation: none; }
 }
+
+/* The logo identifies the brand when text would crowd the countdown. */
+@media (min-width: 40rem) and (max-width: 52rem) and (max-height: 34rem) {
+  .authShell:has(.page[data-login-surface="web"]):has(> [data-mentorship-announcement]) > header > a > span {
+    display: none;
+  }
+}

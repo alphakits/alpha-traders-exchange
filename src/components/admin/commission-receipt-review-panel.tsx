@@ -1,5 +1,5 @@
 "use client";
-import { currencyText, moneyText } from "@/components/ui/currency-text";
+import { currencyText, moneyText as sharedMoneyText } from "@/components/ui/currency-text";
 import { COMMISSION_TOLERANCE_MICROS, COMMISSION_TOLERANCE_USDT } from "@/lib/commission-tolerance.mjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -10,6 +10,9 @@ type State = { enabled: boolean; commissions: Commission[]; batches: Batch[]; se
 type Receipt = { signature: string; network: "TRC20" | "BEP20"; amountMicros: number; timestamp: number; conflicting: boolean; reserved: boolean };
 type History = { receipts: Receipt[]; checkedAt: string; complete: boolean; truncated: boolean };
 const money = (micros: number) => Number.isSafeInteger(micros) ? (micros / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 }) : "—";
+
+// Reconciliation decisions need the full receipt precision, including sub-cent differences.
+const moneyText = (value: string) => sharedMoneyText(value, { preserveMoneyPrecision: true });
 
 export function CommissionReceiptReviewPanel({ locale }: { locale: "ar" | "en" }) {
   const ar = locale === "ar";

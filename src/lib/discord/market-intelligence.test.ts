@@ -313,7 +313,7 @@ describe("Discord market intelligence content", () => {
     expect(capturedSql).not.toContain("sellerApprovalVerification");
     expect(capturedSql).toContain("isProfileHidden");
     expect(capturedSql).toContain("approvalStatus");
-    expect(capturedSql).toContain("payment_status <> 'paid'");
+    expect(capturedSql).toContain("payment_status not in ('paid','waived')");
     expect(capturedSql).toContain("lastActiveAt");
     expect(capturedSql).toContain("showLastActive");
     expect(capturedSql).toContain("isProfileHidden");

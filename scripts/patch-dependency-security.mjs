@@ -53,5 +53,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   const args = process.argv.slice(2);
   if (args.some((argument) => argument !== "--check")) throw new Error("Unknown dependency security option.");
   const result = await applyDependencySecurityPatches({ checkOnly: args.includes("--check") });
-  console.log(`Verified depth and RSA signature guards in ${result.packages} dependency copies (${result.patchedFiles} files patched).`);
+  console.log(`Verified dependency security and URL compatibility guards in ${result.packages} dependency copies (${result.patchedFiles} files patched).`);
 }

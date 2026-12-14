@@ -59,3 +59,12 @@ for (const action of actions) {
     });
   });
 }
+
+it("returns a permission denial when vacation targets a protected owner account", async () => {
+  mocks.setSellerVacationModeByAdmin.mockRejectedValueOnce(new Error("Owner account cannot be modified."));
+  const response = await vacation(new NextRequest("http://localhost/api/test", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: true }),
+  }), { params: Promise.resolve({ userId: "protected-owner" }) });
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: "Owner account cannot be modified." });
+});

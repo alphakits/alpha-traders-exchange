@@ -1,5 +1,6 @@
 "use client";
 
+import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { ArrowRight, type LucideIcon } from "lucide-react";
 import { currencyText } from "@/components/ui/currency-text";
 import { cn } from "@/lib/utils";
@@ -29,12 +30,28 @@ export function ExchangeWorkspaceNavigation({ cards, isAr, integrated = false, c
           const Icon = card.icon;
           const statIsAction = ["create-listing", "public-profile", "buyer-profile", "account-settings", "marketplace-compliance"].includes(card.key);
           const toneClass = card.tone === "gold"
-            ? "border-[#C9A227]/35 bg-[#C9A227]/10"
+            ? "border-[#A9D8F3]/35 bg-[#A9D8F3]/8"
             : card.tone === "blue"
               ? "border-[#6CAEFF]/35 bg-[#6CAEFF]/10"
               : card.tone === "green"
                 ? "border-emerald-500/35 bg-emerald-500/10"
                 : "border-amber-500/35 bg-amber-500/10";
+          if (card.key === "create-listing") {
+            return (
+              <button
+                key={card.key}
+                type="button"
+                dir={compact ? (isAr ? "rtl" : "ltr") : undefined}
+                onClick={card.onClick}
+                aria-label={`${card.title}: ${compact ? `${card.stat}. ` : ""}${card.subtitle}`}
+                className={cn("alpha-task-tile seller-cta seller-cta-tile flex w-full flex-col p-3", compact ? "min-h-[88px]" : "min-h-[96px]")}
+              >
+                <CreateListingLabel>{card.title}</CreateListingLabel>
+                <span className="seller-cta-subtitle">{currencyText(card.subtitle)}</span>
+                <span className="seller-cta-stat">{currencyText(card.stat)}</span>
+              </button>
+            );
+          }
           return (
             <button
               key={card.key}
@@ -42,7 +59,7 @@ export function ExchangeWorkspaceNavigation({ cards, isAr, integrated = false, c
               dir={compact ? (isAr ? "rtl" : "ltr") : undefined}
               onClick={card.onClick}
               aria-label={`${card.title}: ${compact ? `${card.stat}. ` : ""}${card.subtitle}`}
-              className={cn("alpha-task-tile flex w-full flex-col rounded-2xl border p-3 text-start transition hover:-translate-y-0.5 hover:border-white/30", card.key === "commission" && "commission-surface", integrated && "min-w-0 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4D87A]", compact || integrated ? "min-h-[88px]" : "min-h-[96px]", toneClass)}
+              className={cn("alpha-task-tile flex w-full flex-col rounded-2xl border p-3 text-start transition-colors hover:border-[#A9D8F3]/50", card.key === "commission" && "commission-surface", integrated && "min-w-0 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A9D8F3]", compact || integrated ? "min-h-[88px]" : "min-h-[96px]", toneClass)}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -50,10 +67,10 @@ export function ExchangeWorkspaceNavigation({ cards, isAr, integrated = false, c
                   {["commission", "marketplace-compliance", "trades", "create-listing"].includes(card.key) ? <p className="mt-1 text-sm leading-5 text-[#C8CDD5]">{currencyText(card.subtitle)}</p> : null}
                 </div>
                 <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/20">
-                  <Icon aria-hidden="true" className="h-4 w-4 text-[#F4D87A]" />
+                  <Icon aria-hidden="true" className="h-4 w-4 text-[#A9D8F3]" />
                 </span>
               </div>
-              <p className={cn("mt-auto pt-2 font-semibold", statIsAction ? "inline-flex items-center gap-1 text-sm text-[#F4D87A]" : "text-xl tracking-tight text-white")}>
+              <p className={cn("mt-auto pt-2 font-semibold", statIsAction ? "inline-flex items-center gap-1 text-sm text-[#A9D8F3]" : "text-xl tracking-tight text-white")}>
                 {currencyText(card.stat)}
                 {statIsAction ? <ArrowRight className={cn("h-4 w-4", isAr && "rotate-180")} aria-hidden="true" /> : null}
               </p>

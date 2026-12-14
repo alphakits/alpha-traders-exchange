@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest } from "@/types/alpha-exchange";
 
 const mocks = vi.hoisted(() => ({
@@ -166,6 +167,55 @@ describe("automatic hourly Trade Room action reminders", () => {
     vi.useRealTimers();
   });
 
+  it("counts idle requests without loading the full store or publishing", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const probe = seedDb();
+    probe.users = [];
+    probe.purchaseRequests.push(
+      requestForStatus("pending", { actionReminderState: { stage: "pending", actionStartedAt: STALE,
+        seller: { userId: SELLER_ID, lastSentAt: STALE, reminderCount: 1 } } }),
+      requestForStatus("accepted", { tradeCreatedAt: NOW.toISOString() }),
+    );
+    vi.spyOn(repository, "loadTradeReminderProbe").mockResolvedValue(probe);
+    const read = vi.spyOn(repository, "loadSnapshot");
+    const save = vi.spyOn(repository, "saveSnapshot");
+    expect(await runTradeActionReminders({ now: NOW })).toEqual({
+      activeTradesChecked: 2, notificationsCreated: 0, emailsSent: 0, emailFailures: 0,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+    expect(mocks.scheduleMobilePushDelivery).not.toHaveBeenCalled();
+  });
+
+  it("rechecks a due probe against canonical state before claiming anything", async () => {
+    const repository = await getAlphaExchangeRepository();
+    const probe = seedDb();
+    probe.users = [];
+    probe.purchaseRequests.push(requestForStatus("accepted"));
+    vi.spyOn(repository, "loadTradeReminderProbe").mockResolvedValue(probe);
+    const read = vi.spyOn(repository, "loadSnapshot");
+    currentSnapshot().purchaseRequests.push(requestForStatus("completed"));
+    expect(await runTradeActionReminders({ now: NOW })).toMatchObject({ activeTradesChecked: 0, notificationsCreated: 0 });
+    expect(read).toHaveBeenCalled();
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+  });
+
+  it.each(["positive", "failed", "incomplete"])("keeps critical retries on a %s probe", async mode => {
+    const repository = await getAlphaExchangeRepository();
+    const request = requestForStatus("payment_sent", {
+      actionReminderState: { stage: "payment_sent", actionStartedAt: STALE,
+        seller: { userId: SELLER_ID, lastSentAt: STALE, reminderCount: 1 } },
+    });
+    currentSnapshot().purchaseRequests.push(request);
+    const probe = vi.spyOn(repository, "loadTradeReminderProbe");
+    if (mode === "failed") probe.mockRejectedValue(new Error("probe unavailable"));
+    else probe.mockResolvedValue(mode === "incomplete" ? null : { ...seedDb(), users: [], purchaseRequests: [structuredClone(request)] });
+    expect(await runTradeActionReminders({ now: NOW })).toMatchObject({ notificationsCreated: 1, emailsSent: 1 });
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["pending", SELLER_ID],
     ["accepted", BUYER_ID],
@@ -191,7 +241,7 @@ describe("automatic hourly Trade Room action reminders", () => {
       reason: "automatic_trade_action_reminder",
       actionHref: `/trade-room/request-${status}`,
       actionLabel: "Open Trade Room",
-      titleAr: "إجراء مطلوب في صفقتك",
+      titleAr: status === "pending" ? "تذكير بمراجعة طلب الصفقة" : "إجراء مطلوب في صفقتك",
     });
     expect(mocks.sendMarketplaceEmail).toHaveBeenCalledWith(expect.objectContaining({
       event: "trade_action_reminder",
@@ -201,8 +251,8 @@ describe("automatic hourly Trade Room action reminders", () => {
     expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
   });
 
-  it("waits a full hour, deduplicates retries, and repeats only after another full hour", async () => {
-    currentSnapshot().purchaseRequests.push(requestForStatus("accepted"));
+  it("waits a full hour, deduplicates retries, and repeats critical payment reminders only after another full hour", async () => {
+    currentSnapshot().purchaseRequests.push(requestForStatus("payment_sent"));
 
     await runTradeActionReminders({ now: NOW });
     await runTradeActionReminders({ now: NOW });
@@ -219,7 +269,41 @@ describe("automatic hourly Trade Room action reminders", () => {
     await runTradeActionReminders({ now: nextHour });
     expect(currentSnapshot().notifications).toHaveLength(2);
     expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(2);
-    expect(currentSnapshot().purchaseRequests[0]?.actionReminderState?.buyer?.reminderCount).toBe(2);
+    expect(currentSnapshot().purchaseRequests[0]?.actionReminderState?.seller?.reminderCount).toBe(2);
+  });
+
+  it.each(["pending", "accepted"] as const)("sends one reminder per unchanged pre-payment decision in %s", async status => {
+    currentSnapshot().purchaseRequests.push(requestForStatus(status));
+    await runTradeActionReminders({ now: NOW });
+    await runTradeActionReminders({ now: new Date(NOW.getTime() + 4 * TRADE_ACTION_REMINDER_INTERVAL_MS) });
+    expect(currentSnapshot().notifications).toHaveLength(1);
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["pending", "counter_offer", "counteroffer"],
+    ["pending", "amount_correction", "different amount"],
+    ["accepted", "amount_correction", "different amount"],
+  ] as const)("waits for the buyer's decision on a %s %s", async (status, kind, expected) => {
+    const proposal = { id: "proposal-1", kind, status: "pending" as const, pricePerUsdt: "3.30", usdtAmount: "100", fiatAmount: "330", createdAt: NOW.toISOString() };
+    currentSnapshot().purchaseRequests.push(requestForStatus(status, { termsProposal: proposal }));
+    const due = new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: new Date(due.getTime() - 1) })).notificationsCreated).toBe(0);
+    expect((await runTradeActionReminders({ now: due })).notificationsCreated).toBe(1);
+    expect(currentSnapshot().notifications[0]).toMatchObject({
+      userId: BUYER_ID, titleEn: "Trade terms to review", titleAr: "تذكير بمراجعة شروط الصفقة",
+      messageEn: expect.stringContaining(expected), priority: "normal",
+    });
+    expect(currentSnapshot().notifications[0].messageEn).not.toMatch(/payment proof|payment sent|take action now/i);
+    const later = new Date(due.getTime() + 2 * TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: later })).notificationsCreated).toBe(0);
+    const request = currentSnapshot().purchaseRequests[0]!;
+    request.termsProposal = { ...proposal, status: "withdrawn", resolvedAt: later.toISOString() };
+    expect((await runTradeActionReminders({ now: later })).notificationsCreated).toBe(0);
+    const resumed = new Date(later.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect((await runTradeActionReminders({ now: resumed })).notificationsCreated).toBe(1);
+    expect(currentSnapshot().notifications[0].userId).toBe(status === "accepted" ? BUYER_ID : SELLER_ID);
+    expect(currentSnapshot().purchaseRequests[0].actionReminderState?.actionStartedAt).toBe(later.toISOString());
   });
 
   it("does not let chat activity, reconnects, or refresh timestamps postpone the required action", async () => {

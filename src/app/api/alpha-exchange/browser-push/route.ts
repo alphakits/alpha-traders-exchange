@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/api-auth";
 import { getCurrentSessionToken } from "@/lib/auth";
 import { updateNotificationPreferences } from "@/lib/alpha-exchange-store";
-import { browserPushConfiguration, parseBrowserPushSubscription, removeBrowserPush, saveBrowserPush } from "@/lib/browser-push";
+import { browserPushConfiguration, parseBrowserPushSubscription, removeBrowserPush, saveBrowserPush, mayRotateBrowserPush } from "@/lib/browser-push";
 import { checkSharedRateLimit, createRateLimitResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -23,18 +23,31 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Account changed. Please retry." }, { status: 409, headers });
   }
   const subscription = parseBrowserPushSubscription(body?.subscription);
-  if (!subscription || !["subscribe", "refresh", "unsubscribe"].includes(body?.action) || !["ar", "en"].includes(body?.locale)) {
+  if (!subscription || !["subscribe", "refresh", "unsubscribe", "prepare_rotation", "rotate"].includes(body?.action) || !["ar", "en"].includes(body?.locale)) {
     return NextResponse.json({ error: "Invalid browser push registration." }, { status: 400, headers });
   }
   try {
+    const config = browserPushConfiguration();
+    if (config?.previousPublicKey && (body.applicationServerKey !== config.publicKey || body.expectedUserId !== user.id)) {
+      return NextResponse.json({ error: "Refresh notification settings." }, { status: 409, headers });
+    }
     if (body.action === "unsubscribe") {
       await removeBrowserPush(user.id, subscription.endpoint);
       return NextResponse.json({ registered: false }, { headers });
     }
-    if (!browserPushConfiguration()) return NextResponse.json({ error: "Browser push is unavailable." }, { status: 503, headers });
+    if (!config) return NextResponse.json({ error: "Browser push is unavailable." }, { status: 503, headers });
     const sessionToken = await getCurrentSessionToken();
     if (!sessionToken) return NextResponse.json({ error: "Unauthorized." }, { status: 401, headers });
-    const active = await saveBrowserPush({ userId: user.id, sessionToken, subscription, locale: body.locale });
+    const rotating = body.action === "prepare_rotation" || body.action === "rotate";
+    const previous = body.action === "prepare_rotation" ? subscription : body.action === "rotate" ? parseBrowserPushSubscription(body.previous) : null;
+    if (rotating && (!config.previousPublicKey || !previous || body.expectedUserId !== user.id)) {
+      return NextResponse.json({ error: "Invalid browser push renewal." }, { status: 400, headers });
+    }
+    if (body.action === "prepare_rotation" && previous) {
+      return NextResponse.json({ eligible: await mayRotateBrowserPush(user.id, previous) }, { headers });
+    }
+    const active = await saveBrowserPush({ userId: user.id, sessionToken, subscription, locale: body.locale,
+      ...(config.previousPublicKey ? { applicationServerKey: config.publicKey, requireExisting: body.action === "refresh" } : {}), ...(previous ? { previous } : {}) });
     if (!active) return NextResponse.json({ registered: false, code: "subscription_inactive", error: "This device subscription expired. Enable alerts again." }, { status: 409, headers });
     // Background renewal never turns a deliberately disabled preference on.
     if (body.action === "subscribe") await updateNotificationPreferences({ userId: user.id, preferences: { browserPush: true, inApp: true } });

@@ -1,3 +1,4 @@
+import type { OwnerCommissionResolution } from "@/lib/commission-owner-resolution";
 import type { SellerMetricEvidence } from "@alpha-traders/contracts";
 import type { BankTransferProvider, WiseUsdAccount, WiseUsdAccountSnapshot } from "@/types/wise";
 import type { AdminAnnouncementAttachment } from "@/lib/admin-announcement-attachment";
@@ -151,6 +152,9 @@ export interface AlphaExchangeUser {
   registeredViaInviteCodeId?: string;
   verifiedPhone?: string;
   phoneVerifiedAt?: string;
+  /** Minted only after a code accepted by the WhatsApp provider is correctly confirmed. */
+  whatsappPhoneVerification?: { phone: string; verifiedAt: string };
+  phoneOtpDispatchConfirmedAt?: string;
   /** Private server-recorded adult confirmation; never inferred from roles or provider metadata. */
   ageEligibility?: import("@/lib/age-eligibility").AdultEligibility;
   phoneOtpHash?: string;
@@ -234,6 +238,7 @@ export interface NotificationTradeSnapshot {
   currency: string;
   paymentMethod?: string;
   currentStage: string;
+  hasPendingTerms?: boolean;
   requiredAction: string;
 }
 
@@ -511,6 +516,7 @@ export interface MarketplaceListing {
   newRequestBlockReason?: "commission_due" | "trade_limit" | "inventory_reserved";
   lockedAt?: string;
   ownerReviewReason?: string;
+  publishedBySellerAt?: string;
   ownerReviewedAt?: string;
   ownerReviewedBy?: string;
   completedAt?: string;
@@ -563,6 +569,7 @@ export type TradeTimelineEventType =
   | "buyer_confirmation_overdue"
   | "trade_closed_manually"
   | "trade_inactivity_warning_sent"
+  | "completed_trade_corrected"
   | "bank_details_revealed";
 
 export interface TradeTimelineEntry {
@@ -680,6 +687,12 @@ export type WhatsAppNotificationEvent =
   | "trade_cancelled";
 
 export interface AlphaExchangeNotification {
+  /** Server-owned identity of a real event; retries never reset its read state. */
+  eventKey?: string;
+  /** Explicit user acknowledgement, separate from automatic incident resolution. */
+  acknowledgedAt?: string;
+  /** Hidden owner-alert acknowledgement retained after explicit deletion. */
+  deletedAt?: string;
   demandEmail?: { demandId: string; offerId?: string; revision: number; state: "pending" | "queued" | "suppressed" };
   id: string;
   userId: string;
@@ -899,7 +912,17 @@ export interface AdminAnnouncementRun {
 }
 
 export interface PurchaseRequest {
+  /** Revision token for transactional owner correction merges. */
+  completedTradeCorrectionId?: string;
   /** Server-owned receipt committed atomically with successful completion. */
+  /** Owner correction rules are retained for subsequent quantity changes. */
+  ownerCorrectedFees?: {
+    buyerFee: import("@/lib/completed-trade-correction-fees").CorrectionFeeRule;
+    sellerFee: import("@/lib/completed-trade-correction-fees").CorrectionFeeRule;
+    creditUsdt: string;
+    /** A zero-due correction closes the payable without turning its face value into a discount on a later revision. */
+    closedPayableIds: string[];
+  };
   completionReceipt?: import("@alpha-traders/contracts").TradeCompletionReceipt;
   buyerVolumeCredit?: BuyerVolumeCredit;
   /** Safe participant-facing provenance, without private owner audit details. */
@@ -999,9 +1022,35 @@ export interface PurchaseRequest {
   updatedAt: string;
 }
 
-export type CommissionPaymentStatus = "pending" | "paid" | "overdue";
+export type CommissionPaymentStatus = "pending" | "paid" | "overdue" | "waived";
+
+export interface OnchainCommissionRoute {
+  version: 2;
+  network: "TRC20";
+  recipient: string;
+}
+
+export interface OwnerWalletCheckoutPolicy {
+  version: 3;
+  id: "owner_wallet_usdt_v3";
+}
 
 export interface CommissionRecord {
+  /** Additional receivable for an already settled trade. Original payment evidence stays with its original fee. */
+  correctionForRequestId?: string;
+  /** Marks this trade-backed fee as priced by an audited owner correction. */
+  ownerCorrectedAmount?: true;
+  ownerResolution?: OwnerCommissionResolution;
+  /** Audited owner exception for one unissued manual fee; never payment proof. */
+  ownerCommissionException?: {
+    version: 1; id: string; authorizedByUserId: string; authorizedAt: string;
+    reasonCode: "offline_platform_outage_one_time"; tradeVolumeUsdt: number;
+    sellerCommissionRate: number; buyerCommissionRate: number; buyerId: string;
+    originalCommissionAmount: number; commissionAmount: number;
+  };
+  checkoutPolicy?: OwnerWalletCheckoutPolicy;
+  /** Server-selected receiving route recorded before a new trade fee can be shown to its seller. */
+  onchainRoute?: OnchainCommissionRoute;
   /** Paid according to the named owner's attestation; never provider proof. */
   ownerSettlementAttestation?: HistoricalOwnerAttestation;
   id: string;
@@ -1037,7 +1086,7 @@ export interface CommissionRecord {
   /** Total payable to Alpha. Legacy records contain seller-only commission here. */
   commissionAmount: number;
   paymentStatus: CommissionPaymentStatus;
-  paymentProvider?: "phantom" | "crypto_wallet" | "qa_reset";
+  paymentProvider?: "phantom" | "crypto_wallet" | "qa_reset" | "owner_manual";
   paymentNetwork?: string;
   payerWalletAddress?: string;
   recipientWalletAddress?: string;
@@ -1154,6 +1203,7 @@ export interface MarketplaceEnforcementAuditEntry {
 }
 
 export type AuditAction =
+  | "trade_delivery_attestation"
   | "seller_approved"
   | "seller_verification_recorded"
   | "seller_rejected"
@@ -1217,6 +1267,22 @@ export type AuditAction =
   | "trade_inactivity_warning_sent"
   | "trade_bank_details_revealed"
   | "trade_dispute_resolved";
+
+/** Owner-confirmed offline volume. Recording time is not an execution timestamp. */
+export interface OwnerOfflineTradeRecognition {
+  version: 1;
+  kind: "owner_offline_trade_recognition_v1";
+  source: "owner_attestation";
+  operationId: string;
+  inputFingerprint: string;
+  recordedAt: string;
+  recordedByUserId: string;
+  sellerId: string;
+  buyerId: string;
+  usdtAmount: string;
+  commissionId: string;
+  offlineCompletionConfirmed: true;
+}
 
 export interface AuditLogEntry {
   id: string;
@@ -1387,7 +1453,7 @@ export interface OwnerBusinessDashboardMetrics {
   };
   liveActivity: Array<{
     id: string;
-    type: "new_seller_joined" | "trade_completed" | "listing_approved" | "review_submitted" | "trust_score_updated" | "dispute_opened";
+    type: "new_seller_joined" | "trade_completed" | "listing_approved" | "listing_published" | "review_submitted" | "trust_score_updated" | "dispute_opened";
     message: string;
     createdAt: string;
   }>;
