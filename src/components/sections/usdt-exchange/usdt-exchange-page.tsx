@@ -1596,6 +1596,7 @@ export function UsdtExchangePage({
   const [listingActionKey, setListingActionKey] = useState<string | null>(null);
   const listingMutationInFlightRef = useRef(false);
   const sellerWorkspaceRevisionRef = useRef(0);
+  const workspaceReadOrder = useRef({ issued: 0, applied: 0 });
   const marketRevisionRef = useRef(0);
   const listingPublishAttemptRef = useRef<{ signature: string; id: string } | null>(null);
   const marketplaceChangedRef = useRef<(() => void) | null>(null);
@@ -2058,6 +2059,7 @@ export function UsdtExchangePage({
 
   const refreshSellerWorkspace = useCallback(async (options?: { commissionId?: string; suppressCommissionSettlementMessage?: boolean; recoverListingMutation?: boolean }) => {
     const revisionAtStart = sellerWorkspaceRevisionRef.current;
+    const readId = ++workspaceReadOrder.current.issued;
     const actor = listingActorRef.current;
     const userId = sessionUser?.id;
     if (!userId) return null;
@@ -2097,7 +2099,7 @@ export function UsdtExchangePage({
         if (payload.listings.some(listing => !confirmedSellerListing(listing, { sellerId: userId }))) throw new Error("Invalid seller listings response");
         return { payload, error: null };
       });
-      if (!isCurrent()) return null;
+      if (!isCurrent() || readId < workspaceReadOrder.current.applied || revisionAtStart !== sellerWorkspaceRevisionRef.current) return null;
       if (!result.payload) {
         setWorkspaceError(result.error);
         return null;
@@ -2107,6 +2109,7 @@ export function UsdtExchangePage({
       {
         // A read started before a successful mutation cannot restore old data.
         if (revisionAtStart !== sellerWorkspaceRevisionRef.current || listingMutationInFlightRef.current) return null;
+        workspaceReadOrder.current.applied = readId;
         setMyListings(myListingsJson.listings.filter((listing) => listing.status !== "closed" && listing.status !== "cancelled"));
         if (options?.recoverListingMutation) {
           listingMutationNeedsRefreshRef.current = false;
@@ -2175,7 +2178,9 @@ export function UsdtExchangePage({
       setWorkspaceError(null);
       return refreshedCommissionStatus;
     } catch {
-      if (isCurrent()) setWorkspaceError(safeErrorMessage("workspace", isAr));
+      if (isCurrent() && readId >= workspaceReadOrder.current.applied && revisionAtStart === sellerWorkspaceRevisionRef.current) {
+        setWorkspaceError(safeErrorMessage("workspace", isAr));
+      }
       return null;
     } finally { sellerWorkspaceReadsRef.current.delete(controller); }
   }, [isAr, refreshDiscordSharingStatus, refreshMyPurchaseRequests, sessionUser?.id, setCommissionPayMessage, setSellerWorkspaceMessage, tracedReadFetch]);
@@ -2243,7 +2248,20 @@ export function UsdtExchangePage({
     void refreshSellerWorkspace();
   }, [refreshSellerWorkspace]);
 
-  const hasUnpaidCommissions = (sellerCommissionStatus?.pendingCount ?? 0) > 0;
+  const hasUnpaidCommissions = (sellerCommissionStatus?.pendingCount ?? 0) > 0
+    || (sellerWorkspaceSummary?.pendingCommissionCount ?? 0) > 0;
+  useEffect(() => {
+    // Both permissions and the commission list must agree. Keep unrelated
+    // feedback intact, including a suspension or an active listing limit.
+    if (sellerCommissionStatus?.status !== "clear" || sellerCommissionStatus.pendingCount !== 0
+      || sellerWorkspaceSummary?.pendingCommissionCount !== 0) return;
+    if (sellerWorkspaceMessage && isListingCommissionRequiredMessage(sellerWorkspaceMessage)) {
+      setSellerWorkspaceMessage(current => current === sellerWorkspaceMessage ? null : current);
+    }
+    if (listingCreateResult?.tone === "error" && isListingCommissionRequiredMessage(listingCreateResult.message)) {
+      setListingCreateResult(current => current === listingCreateResult ? null : current);
+    }
+  }, [sellerCommissionStatus, sellerWorkspaceSummary, sellerWorkspaceMessage, listingCreateResult, setSellerWorkspaceMessage]);
   const selectedCommissionIdForRefresh = sellerCommissionStatus?.commissionId?.trim() || undefined;
 
   // A seller can keep this dashboard open while an administrator issues a
@@ -2483,14 +2501,21 @@ export function UsdtExchangePage({
       // commission deep link must instead revalidate its exact record on the
       // server and must never silently pay a different one.
       let commissionStatus: SellerCommissionStatus | null = null;
+      const readId = ++workspaceReadOrder.current.issued;
       try {
         const response = await fetch(`/api/alpha-exchange/my-listings?commissionId=${encodeURIComponent(requestedCommissionId)}`, { cache: "no-store", signal: AbortSignal.timeout(15_000) });
         if (response.ok) {
           const payload = await response.json();
           commissionStatus = payload.commissionStatus ?? null;
           if (commissionPayIntentHandledRef.current !== intentKey) return;
-          setSellerCommissionStatus(commissionStatus);
-          setCommissionWalletConfiguration(payload.commissionWalletConfiguration ?? null);
+          if (readId < workspaceReadOrder.current.applied) {
+            // A newer refresh overtook this link. Revalidate the exact ID,
+            // never substitute the oldest remaining fee.
+            commissionStatus = await refreshSellerWorkspace({ commissionId: requestedCommissionId });
+          } else {
+            setSellerCommissionStatus(commissionStatus);
+            setCommissionWalletConfiguration(payload.commissionWalletConfiguration ?? null);
+          }
         }
       } catch { /* Show the retryable loading error below. */ }
       if (commissionPayIntentHandledRef.current !== intentKey) return;
@@ -2844,6 +2869,7 @@ export function UsdtExchangePage({
       // Include final settlement even when no next commission link is present.
       const commissionSignature = payload.notifications
         .filter((notification) => notification.reason === "commission_payment_verified"
+          || notification.reason === "commission_payment_due"
           || Boolean(getCommissionPaymentNotificationDestination(notification)))
         .map((notification) => `${notification.id}:${notification.updatedAt ?? notification.createdAt}`)
         .sort()
@@ -2855,6 +2881,10 @@ export function UsdtExchangePage({
         && commissionSignature
         && commissionSignature !== previousCommissionSignature
       ) {
+        // A notification only prompts a fresh authenticated read. Never grant
+        // trading access or assume payment from the event itself.
+        workspaceReadOrder.current.applied = ++workspaceReadOrder.current.issued;
+        window.dispatchEvent(new Event("alpha-commission-changed"));
         void refreshSellerWorkspace(
           commissionPayOpen && selectedCommissionIdForRefresh
             ? { commissionId: selectedCommissionIdForRefresh }
@@ -5943,6 +5973,7 @@ export function UsdtExchangePage({
             evidenceUploading,
             groupedActivityHistory,
             onCommissionSettled: async () => {
+              workspaceReadOrder.current.applied = ++workspaceReadOrder.current.issued;
               // The checkout receipt owns automatic-payment feedback and focus.
               // Preserve unrelated action errors and explicit historical TxID feedback.
               const clearCommissionFeedback = () => setSellerWorkspaceMessage((current) => [

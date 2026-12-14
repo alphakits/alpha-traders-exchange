@@ -785,6 +785,42 @@ describe("seller commission Pay commission", () => {
     });
   });
 
+  it("keeps selling unlocked if an older overdue workspace read finishes after automatic settlement", async () => {
+    commissionDueStatus = "overdue";
+    render(<UsdtExchangePage locale="en" initialSessionUser={seller} />);
+    const card = await waitFor(() => {
+      const current = document.getElementById("commission-status");
+      expect(current?.textContent).toContain("Commission Overdue");
+      expect(notificationStreamListener).not.toBeNull();
+      return current!;
+    });
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let delayed = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (!delayed && String(input).includes("/my-listings")) {
+        delayed = true;
+        await hold;
+      }
+      return response;
+    });
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(delayed).toBe(true));
+    commissionRecordsOverride = [];
+    act(() => {
+      notificationStreamListener?.(new MessageEvent("notifications", {
+        data: JSON.stringify({ notifications: [{ id: "final", userId: seller.id, reason: "commission_payment_verified",
+          createdAt: "2026-12-01T10:00:00Z", category: "trade", title: "Payment verified", isRead: false }] }),
+      }));
+    });
+    await waitFor(() => expect(card.textContent).toContain("No commission due"));
+    await act(async () => { release(); await hold; });
+    expect(card.textContent).toContain("No commission due");
+    expect(document.getElementById("create-listing")?.textContent).not.toContain("Listing unlocks after payment");
+  });
+
   it.each(["focus", "interval", "notification"])("settles an automatic payment without a submitted TxID on %s refresh", async (refreshMethod) => {
     if (refreshMethod === "interval") vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     render(<UsdtExchangePage locale="en" initialSessionUser={seller} />);
