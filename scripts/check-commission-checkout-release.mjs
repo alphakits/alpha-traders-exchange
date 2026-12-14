@@ -4,6 +4,7 @@ Object.assign(env,{NODE_ENV:'test',ALPHA_EXCHANGE_COMMISSION_CHECKOUT_V1:'0',ALP
 // Keep the CPU-heavy embedded PostgreSQL suite from starving DOM assertions
 // on small hosting build machines. All cases and their timeouts remain enforced.
 for(const args of [
+ ['./node_modules/vitest/vitest.mjs','run','--no-file-parallelism','src/lib/commission-checkout-no-expiry.test.ts','src/lib/commission-checkout-simultaneous.test.ts','src/lib/commission-notification-visibility.test.ts'],
  ['./node_modules/vitest/vitest.mjs','run','--no-file-parallelism','src/lib/commission-reference-rail.test.ts','src/lib/commission-receiving-rail-sql.test.ts','src/lib/commission-deposit-history.test.ts','src/app/api/cron/commission-payment-verification/route.test.ts'],
  ['--test','--test-concurrency=1','packages/evm-commission/evm-claims.test.mjs','packages/evm-commission/evm-commission.test.mjs'],
  ['scripts/test-owner-wallet-evm-ledger.mjs'],
