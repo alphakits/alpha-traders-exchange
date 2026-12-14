@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import { estimateQuote, formatUsdt, parseQuoteNumber } from "./quote-math";
 
 type Props = { locale: "he" | "ar" | "en"; side: "buy" | "sell" };
 
@@ -8,7 +9,25 @@ const copy = {
   en: {
     buy: "Compare the cost of buying USDT",
     sell: "Compare what you keep when selling USDT",
-    sample: "These are examples. Replace the numbers with two quotes for the same amount. Calculations stay in your browser.",
+    sample: "These prices are examples only. Enter a rate that includes percentage fees and add only separate fixed costs. Calculations stay in your browser.",
+    input: "Compare by",
+    budget: "Budget in ILS",
+    target: "Net target in ILS",
+    receive: "Estimated USDT received",
+    send: "Estimated USDT to sell",
+    affordable: "gives you",
+    required: "requires",
+    extra: "more",
+    fewer: "less",
+    notEnough: "At least one quote leaves too little to buy any USDT. Check the budget and fixed costs.",
+    same: "Both quotes give the same USDT estimate.",
+    invalidIls: "Use a positive shekel amount and rates. Enter up to two decimals for shekels and costs, six for rates. Costs can be zero. Omit thousands separators.",
+    mathBuy: "Subtract fixed costs from the budget and divide by the rate. Round down to six decimal places.",
+    mathSell: "Add fixed costs to the net target and divide by the rate. Round up to six decimal places.",
+    questionBuy: "How much USDT can I buy with ₪1,000?",
+    questionSell: "How much USDT would I sell to receive ₪1,000 after costs?",
+    answerBuy: "Using an example rate of ₪3.60 per USDT and ₪12 in separate costs, ₪988 is left to convert. Divide by 3.60 to get an estimate of",
+    answerSell: "With ₪12 in separate costs, the sale needs to bring in ₪1,012. Divide by a sample rate of ₪3.62 per USDT to get an estimate of",
     preview: "This example uses fixed numbers. To enter your own quotes and update the totals, the calculator needs JavaScript.",
     reset: "Reset example",
     quantity: "Amount in USDT",
@@ -30,7 +49,25 @@ const copy = {
   he: {
     buy: "השוואת עלויות לקניית USDT",
     sell: "כמה יישאר אחרי מכירת USDT?",
-    sample: "המספרים להמחשה בלבד. אפשר להזין שתי הצעות לאותה כמות ולהשוות ביניהן. החישוב מתבצע בדפדפן בלבד.",
+    sample: "השערים להמחשה בלבד ואינם מחירי שוק בזמן אמת. הזינו שער שכולל עמלות באחוזים והוסיפו רק עלויות קבועות נפרדות. החישוב מתבצע בדפדפן בלבד.",
+    input: "לפי מה משווים?",
+    budget: "תקציב בשקלים",
+    target: "יעד נטו בשקלים",
+    receive: "כמות משוערת לקבלה",
+    send: "כמות משוערת למכירה",
+    affordable: "מאפשרת לקבל",
+    required: "דורשת למכור",
+    extra: "יותר",
+    fewer: "פחות",
+    notEnough: "לפחות באחת ההצעות אין די כסף לקניית USDT. בדקו את התקציב ואת העלויות הקבועות.",
+    same: "כמות ה־USDT המשוערת זהה בשתי ההצעות.",
+    invalidIls: "הזינו סכום ושער חיוביים. עד שתי ספרות אחרי הנקודה לסכומים בשקלים ולעלויות, ועד שש לשער. העלויות יכולות להיות אפס. אין להוסיף מפרידי אלפים.",
+    mathBuy: "מפחיתים מהתקציב עלויות קבועות, מחלקים בשער ומעגלים כלפי מטה לשש ספרות אחרי הנקודה.",
+    mathSell: "מוסיפים ליעד הנטו עלויות קבועות, מחלקים בשער ומעגלים כלפי מעלה לשש ספרות אחרי הנקודה.",
+    questionBuy: "כמה USDT אפשר לקנות ב־1,000 ש״ח?",
+    questionSell: "כמה USDT צריך למכור כדי לקבל 1,000 ש״ח נטו?",
+    answerBuy: "לדוגמה, בשער של 3.60 שקלים ליחידת USDT ובעלות נפרדת של 12 שקלים, נשארים 988 שקלים להמרה. מחלקים ב־3.60 ומקבלים כמות משוערת של",
+    answerSell: "אם העלות הנפרדת היא 12 שקלים, צריך לקבל 1,012 שקלים לפני ניכוי העלות. מחלקים בשער לדוגמה של 3.62 שקלים ליחידת USDT ומקבלים כמות משוערת של",
     preview: "הדוגמה מוצגת עם מספרים קבועים. כדי להזין הצעות משלכם ולעדכן את הסכומים יש להפעיל JavaScript בדפדפן.",
     reset: "חזרה לדוגמה",
     quantity: "כמות ב־USDT",
@@ -52,7 +89,25 @@ const copy = {
   ar: {
     buy: "قارن تكلفة شراء USDT",
     sell: "كم يتبقى لك بعد بيع USDT؟",
-    sample: "الأرقام أمثلة فقط. أدخل عرضين للكمية نفسها للمقارنة بينهما. تُجرى الحسابات في متصفحك فقط.",
+    sample: "الأسعار افتراضية وليست أسعارًا مباشرة. أدخل سعرًا يشمل العمولات النسبية وأضف التكاليف الثابتة المنفصلة فقط. تُجرى الحسابات في متصفحك فقط.",
+    input: "أساس المقارنة",
+    budget: "الميزانية بالشيكل",
+    target: "الصافي المطلوب بالشيكل",
+    receive: "الكمية المتوقّع استلامها",
+    send: "الكمية المقدّرة للبيع",
+    affordable: "يمنحك زيادة قدرها",
+    required: "يتطلّب بيع كمية أقل بفارق",
+    extra: "",
+    fewer: "",
+    notEnough: "في أحد العرضين على الأقل لا تكفي الميزانية لشراء USDT. راجع الميزانية والتكاليف الثابتة.",
+    same: "الكمية المقدّرة من USDT متساوية في العرضين.",
+    invalidIls: "أدخل مبلغًا وسعرًا أكبر من صفر. استخدم حتى منزلتين عشريتين للمبالغ والتكاليف وست منازل للسعر. يمكن أن تكون التكاليف صفرًا. لا تستخدم فواصل الآلاف.",
+    mathBuy: "نطرح التكاليف الثابتة من الميزانية ونقسم الباقي على السعر، ثم نقرّب إلى الأسفل حتى ست منازل عشرية.",
+    mathSell: "نضيف التكاليف الثابتة إلى المبلغ الصافي المطلوب ونقسم على السعر، ثم نقرّب إلى الأعلى حتى ست منازل عشرية.",
+    questionBuy: "كم USDT يمكنني شراؤه بألف شيكل؟",
+    questionSell: "كم USDT أحتاج إلى بيعه لأحصل على ألف شيكل بعد التكاليف؟",
+    answerBuy: "مثال افتراضي لميزانية 1,000 شيكل. بعد طرح 12 شيكلًا من التكاليف المنفصلة يتبقّى 988 شيكلًا. نقسم على سعر 3.60 شيكل للوحدة فنحصل على كمية تقديرية قدرها",
+    answerSell: "للحصول على 1,000 شيكل بعد طرح 12 شيكلًا من التكاليف نحتاج إلى 1,012 شيكلًا قبل الخصم. نقسم على سعر افتراضي قدره 3.62 شيكل للوحدة فنحصل على كمية تقديرية قدرها",
     preview: "يعرض هذا المثال أرقامًا ثابتة. لإدخال عروضك وتحديث النتائج يجب تشغيل JavaScript في المتصفح.",
     reset: "استعادة المثال",
     quantity: "الكمية بعملة USDT",
@@ -73,18 +128,6 @@ const copy = {
   },
 };
 
-// Keep rates and quantities in millionths and costs in agorot. Reject ambiguous
-// grouping separators so a pasted “1,000” can never silently become 1 USDT.
-function parseValue(value: string, cost: boolean) {
-  const normalized = value.trim().replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15)).replace("٫", ".");
-  if (!/^\d{1,12}(?:\.\d{0,6})?$/.test(normalized)) return null;
-  const [whole, fraction = ""] = normalized.split(".");
-  const places = cost ? 2 : 6;
-  if (fraction.length > places) return null;
-  const units = BigInt(whole + fraction.padEnd(places, "0"));
-  return cost || units > 0 ? units : null;
-}
-
 function shekels(agorot: bigint) {
   const value = agorot < 0 ? -agorot : agorot;
   const whole = (value / BigInt(100)).toLocaleString("en-US");
@@ -94,28 +137,42 @@ function shekels(agorot: bigint) {
 export function QuoteComparison({ locale, side }: Props) {
   const t = copy[locale];
   const buying = side === "buy";
-  const example = { quantity: "500", rateA: buying ? "3.60" : "3.62", costA: "12", rateB: buying ? "3.62" : "3.60", costB: "0" };
+  const example = { quantity: "500", shekels: "1000", rateA: buying ? "3.60" : "3.62", costA: "12", rateB: buying ? "3.62" : "3.60", costB: "0" };
+  const [unit, setUnit] = useState<"usdt" | "ils">("usdt");
+  const fromShekels = unit === "ils";
+  const ilsLabel = buying ? t.budget : t.target;
   const [values, setValues] = useState(example);
   // Keep the example readable, but never let edited quotes appear alongside
   // stale totals if hydration is delayed or scripts are blocked.
   const [ready, setReady] = useState(false);
   useEffect(() => { setReady(true); }, []);
   const id = useId();
-  const quantity = parseValue(values.quantity, false);
+  const amount = parseQuoteNumber(fromShekels ? values.shekels : values.quantity, unit);
   const quotes = (["A", "B"] as const).map(letter => {
-    const rate = parseValue(values[`rate${letter}`], false);
-    const cost = parseValue(values[`cost${letter}`], true);
-    // Two factors at 6 decimal places give 12. Round once to 2 places.
-    const total = quantity === null || rate === null || cost === null ? null
-      : (quantity * rate + BigInt(5_000_000_000)) / BigInt(10_000_000_000) + (buying ? cost : -cost);
+    const rate = parseQuoteNumber(values[`rate${letter}`], "rate");
+    const cost = parseQuoteNumber(values[`cost${letter}`], "cost");
+    const total = amount === null || rate === null || cost === null ? null
+      : estimateQuote(side, unit, amount, rate, cost);
     return { letter, rate, cost, total };
   });
   const [a, b] = quotes.map(q => q.total);
-  const comparison = a === null || b === null ? t.invalid
-    : !buying && (a <= 0 || b <= 0) ? t.loss
-    : a === b ? t.tie
-    : <>{t.quotes[(a < b) === buying ? 0 : 1]} {buying ? t.less : t.more} {shekels(a < b ? b - a : a - b)}
-        {locale === "en" && (buying ? " less" : " more")}.</>;
+  const worked = estimateQuote(side, "ils", BigInt(100_000), BigInt(buying ? 3_600_000 : 3_620_000), BigInt(1200));
+
+  function compare() {
+    if (a === null || b === null) return fromShekels ? t.invalidIls : t.invalid;
+    const delta = a < b ? b - a : a - b;
+    if (fromShekels) {
+      if (buying && (a === BigInt(0) || b === BigInt(0))) return t.notEnough;
+      if (a === b) return t.same;
+      const suffix = buying ? t.extra : t.fewer;
+      return <>{t.quotes[(a > b) === buying ? 0 : 1]} {buying ? t.affordable : t.required}{" "}
+        <bdi dir="ltr">{formatUsdt(delta)}</bdi>{suffix && ` ${suffix}`}.</>;
+    }
+    if (!buying && (a <= 0 || b <= 0)) return t.loss;
+    if (a === b) return t.tie;
+    return <>{t.quotes[(a < b) === buying ? 0 : 1]} {buying ? t.less : t.more} {shekels(delta)}
+      {locale === "en" && (buying ? " less" : " more")}.</>;
+  }
 
   function field(key: keyof typeof values, label: string, invalid: boolean) {
     return <label className="block min-w-0 text-sm text-[#D7DCE3]">
@@ -127,12 +184,21 @@ export function QuoteComparison({ locale, side }: Props) {
     </label>;
   }
 
-  return <section lang={locale} dir={locale === "en" ? "ltr" : "rtl"} aria-labelledby={id}
-    className="space-y-4 rounded-3xl border border-[#C9A227]/30 bg-[#101010] p-4 text-white sm:p-6">
+  return <section id="usdt-calculator" lang={locale} dir={locale === "en" ? "ltr" : "rtl"} aria-labelledby={id}
+    className="scroll-mt-24 space-y-4 rounded-3xl border border-[#C9A227]/30 bg-[#101010] p-4 text-white sm:p-6">
     <h2 id={id} className="text-xl font-semibold">{t[side]}</h2>
     <p className="text-sm leading-6 text-[#D7DCE3]">{ready ? t.sample : t.preview}</p>
+    <div role="group" aria-label={t.input} className="grid grid-cols-2 gap-1 rounded-2xl border border-white/15 bg-black/50 p-1">
+      {(["usdt", "ils"] as const).map(key => (
+        <button type="button" key={key} disabled={!ready} aria-pressed={unit === key}
+          onClick={() => setUnit(key)}
+          className="min-h-11 rounded-xl px-2 py-2 text-sm font-medium leading-5 text-gray-200 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-[#FFE091] aria-pressed:bg-[#E9CC79] aria-pressed:text-black">
+          {key === "usdt" ? t.quantity : ilsLabel}
+        </button>
+      ))}
+    </div>
     <div className="flex flex-wrap items-end justify-between gap-2">
-      {field("quantity", t.quantity, quantity === null)}
+      {fromShekels ? field("shekels", ilsLabel, amount === null) : field("quantity", t.quantity, amount === null)}
       <button type="button" disabled={!ready} className="min-h-11 px-1 text-sm font-medium text-[#E5CA77] underline underline-offset-4 disabled:invisible"
         onClick={() => setValues(example)}>{t.reset}</button>
     </div>
@@ -145,17 +211,23 @@ export function QuoteComparison({ locale, side }: Props) {
           {field(`cost${letter}`, t.cost, cost === null)}
         </div>
         <div className="mt-4 flex flex-wrap items-baseline justify-between gap-x-3 border-t border-white/10 pt-3">
-          <span className="text-sm text-[#D7DCE3]">{buying ? t.pay : t.keep}</span>
-          <strong className="min-w-0 text-xl text-[#71E8B6] tabular-nums [overflow-wrap:anywhere]">{total === null ? "—" : shekels(total)}</strong>
+          <span className="text-sm text-[#D7DCE3]">{fromShekels ? (buying ? t.receive : t.send) : (buying ? t.pay : t.keep)}</span>
+          <strong className="min-w-0 text-xl text-[#71E8B6] tabular-nums [overflow-wrap:anywhere]">{total === null ? "—" : fromShekels ? <bdi dir="ltr">{formatUsdt(total)}</bdi> : shekels(total)}</strong>
         </div>
       </fieldset>)}
     </div>
     <p id={`${id}-result`} role="status" aria-atomic="true"
-      className="rounded-xl bg-[#C9A227]/10 px-4 py-3 font-medium text-[#F4DF9B] [overflow-wrap:anywhere]">{comparison}</p>
+      className="rounded-xl bg-[#C9A227]/10 px-4 py-3 font-medium text-[#F4DF9B] [overflow-wrap:anywhere]">{compare()}</p>
     <p className="text-sm leading-6 text-[#B4BDC9]">
-      {buying ? t.plus : t.minus} {t.fees}{locale === "ar" ? "" : " "}
+      {fromShekels ? (buying ? t.mathBuy : t.mathSell) : (buying ? t.plus : t.minus)} {t.fees}{locale === "ar" ? "" : " "}
       <a href={locale === "ar" ? "/ar/terms#fees" : "/en/terms#fees"}
         className="text-[#E5CA77] underline underline-offset-4">{t.terms}</a>.
     </p>
+    <div className="space-y-2 border-t border-white/15 pt-4">
+      <h3 className="text-lg font-semibold">{buying ? t.questionBuy : t.questionSell}</h3>
+      <p className="text-sm leading-6 text-gray-200">{buying ? t.answerBuy : t.answerSell}{" "}
+        <bdi dir="ltr" className="font-semibold text-[#F4DF9B]">{formatUsdt(worked)}</bdi>.
+      </p>
+    </div>
   </section>;
 }

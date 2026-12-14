@@ -89,7 +89,7 @@ describe("public trust and AI discovery", () => {
 
     expect(organization).toMatchObject({
       name: "Alpha Traders Academy & Exchange",
-      alternateName: ["Alpha Traders", "Alpha Traders Academy & Exchange", "Alpha Exchange"],
+      alternateName: ["Alpha Traders", "Alpha Exchange"],
       url: "https://www.alphatraders.co.il",
       email: "support@alphatraders.co.il",
     });
@@ -97,6 +97,7 @@ describe("public trust and AI discovery", () => {
       name: "Alpha Traders Academy & Exchange",
       url: "https://www.alphatraders.co.il",
       inLanguage: ["en", "ar", "he"],
+      alternateName: ["Alpha Traders"],
     });
     expect(serialized).not.toMatch(/registrationNumber|taxID|vatID|licenseNumber|governmentApproved/i);
   });

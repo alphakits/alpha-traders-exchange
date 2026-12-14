@@ -18,8 +18,8 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
     locale: isAr ? "ar" : "en",
     title: isAr ? "شراء USDT بالشيكل في إسرائيل" : "Buy USDT in Israel with Shekels",
     description: isAr
-      ? "قارن تكلفة شراء USDT بالشيكل في إسرائيل بحاسبة مجانية. تعرّف على طرق الدفع ورسوم المشتري ومخاطر التعامل المباشر قبل فتح طلب."
-      : "Compare two USDT quotes in Israeli shekels with a free calculator. Check fees, payment methods and P2P risks before opening a request on Alpha Exchange.",
+      ? "ما كمية USDT التي يمكنك شراؤها بميزانيتك بالشيكل؟ قارن بين عرضين في حاسبة مجانية وتعرّف على الرسوم وطرق الدفع ومخاطر الشراء المباشر في إسرائيل."
+      : "How much USDT can you buy with 1,000 shekels? Compare two quotes with a free USDT to ILS calculator and check fees and P2P payment risks in Israel.",
     path: "/buy-usdt-israel",
   });
 }
@@ -82,7 +82,9 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
       <div className="space-y-4">
         <p className="section-label">{currencyText("Alpha Exchange · USDT / ILS · Israel")}</p>
         <h1 className="page-title">{currencyText(isAr ? "شراء USDT بالشيكل في إسرائيل" : "Buy USDT in Israel with Shekels")}</h1>
-        <p className="page-subtitle">{currencyText(isAr ? "هل العرض الأقل سعرًا هو الأرخص فعلًا؟ قارن إجمالي ما تدفعه مقابل الكمية نفسها من USDT، بما في ذلك التكاليف الإضافية." : "Which offer costs less after fees? Compare the total you would pay for the same amount of USDT, then check the seller and payment terms.")}</p>
+        <p className="page-subtitle">{currencyText(isAr
+          ? "ابدأ بميزانيتك بالشيكل لمعرفة كمية USDT التي قد تحصل عليها، أو حدّد الكمية وقارن التكلفة الإجمالية لعرضين. يمكنك استخدام الحاسبة دون تسجيل."
+          : "Start with a shekel budget to estimate how much USDT you could receive, or enter a USDT amount to compare two total prices. Try the calculator without signing in.")}</p>
         <div className="flex flex-wrap gap-x-6 gap-y-3 text-[#E6C672] underline underline-offset-4">
           <Link href="/sell-usdt-israel">{isAr ? "هل تريد بيع USDT؟" : "Selling USDT instead?"}</Link>
           <Link href="/crypto-for-beginners">{isAr ? "أساسيات العملات الرقمية" : "Crypto for beginners"}</Link>

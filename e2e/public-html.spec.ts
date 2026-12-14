@@ -13,6 +13,10 @@ for (const locale of ["en", "ar", "he"]) {
       expect(new URL(page.url()).pathname).toBe(path);
       await expect(page.locator("main h1")).toBeVisible();
       await expect(page.locator("main h2").first()).toBeVisible();
+      if (locale !== "he") {
+        const other = locale === "ar" ? "en" : "ar";
+        await expect(page.locator(`a[href="/${other}/${slug}"][hreflang="${other}"]`).first()).toBeVisible();
+      }
       if (slug === "learn-trading-free") {
         const main = page.locator("main");
         const outline = main.locator("#curriculum");
@@ -34,6 +38,9 @@ for (const locale of ["en", "ar", "he"]) {
         await expect(calculator.locator('input[inputmode="decimal"]:disabled')).toHaveCount(5);
         await expect(calculator.getByText(/JavaScript/)).toBeVisible();
         await expect(calculator.getByRole("status")).toContainText("₪2.00");
+        await expect(calculator.locator("button[aria-pressed]:disabled")).toHaveCount(2);
+        await expect(calculator.locator("h3")).toContainText("USDT");
+        await expect(calculator).toContainText(slug === "buy-usdt-israel" ? "274.444444 USDT" : "279.558012 USDT");
       }
     });
   }
@@ -43,6 +50,8 @@ for (const locale of ["en", "ar"]) {
   test(`/${locale} offers free guides on the first mobile screen without JavaScript`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto("/" + locale);
+    const other = locale === "en" ? "ar" : "en";
+    await expect(page.locator(`a[href="/${other}"][hreflang="${other}"]`).first()).toBeVisible();
     const hero = page.locator("main .alpha-home-hero");
     await expect(hero.locator("h1")).toBeVisible();
     await expect(hero.locator(`a[href="/${locale}/learn-trading-free"]`)).toContainText("Alpha Traders Academy");

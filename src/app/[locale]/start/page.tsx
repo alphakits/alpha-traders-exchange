@@ -83,8 +83,11 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
         <div className="rounded-3xl border border-[#6CAEFF]/30 bg-[#0B0B0B]/90 p-6">
           <p className="text-sm font-semibold text-[#93C5FD]">{currencyText("Alpha Exchange · USDT / ILS")}</p>
           <h2 className="mt-2 text-2xl font-semibold">{currencyText(isAr ? "استكشف سوق USDT / ILS" : "Explore the USDT / ILS Marketplace")}</h2>
-          <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr ? "تعرف على مسار P2P والبائعين المعتمدين وطرق الدفع وإشارات الثقة قبل تسجيل الدخول." : "Understand the P2P workflow, approved sellers, payment methods and trust signals before signing in."}</p>
-          <Link href="/buy-usdt-israel" className={buttonVariants({ variant: "secondary", className: "mt-5" })}>{currencyText(isAr ? "دليل USDT / ILS" : "USDT / ILS Guide")}</Link>
+          <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr ? "قارن عرضين بحسب ميزانيتك أو المبلغ الصافي المطلوب بالشيكل. الحاسبتان متاحتان دون تسجيل. يتطلب التداول حسابًا مؤهلًا." : "Compare two quotes using a shekel budget or a target payout. Both calculators are open to visitors. Trading requires an eligible account."}</p>
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Link href="/buy-usdt-israel" className={buttonVariants({ variant: "secondary" })}>{isAr ? "حاسبة شراء USDT" : "USDT buying calculator"}</Link>
+            <Link href="/sell-usdt-israel" className={buttonVariants({ variant: "secondary" })}>{isAr ? "حاسبة بيع USDT" : "USDT selling calculator"}</Link>
+          </div>
         </div>
       </div>
       <section className="space-y-3 rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-5 sm:p-6">

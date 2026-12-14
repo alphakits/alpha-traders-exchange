@@ -21,6 +21,20 @@ describe("explicit language switch", () => {
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+  it.each([["en", "/", "/ar"], ["ar", "/buy-usdt-israel", "/en/buy-usdt-israel"], ["en", "/trading-journal", "/ar/trading-journal"]])(
+    "exposes a clean link for %s%s and keeps campaign details on ordinary clicks", (locale, path, target) => {
+      mocks.locale = locale;
+      mocks.pathname = path;
+      window.history.replaceState({}, "", `/${locale}${path}?utm_source=friend#example`);
+      render(<LocaleSwitcher />);
+      const anchor = screen.getByRole("link");
+      expect(anchor.getAttribute("href")).toBe(target);
+      expect(anchor.getAttribute("hreflang")).toBe(locale === "ar" ? "en" : "ar");
+      fireEvent.click(anchor);
+      expect(mocks.replace).toHaveBeenCalledWith(`${path}?utm_source=friend#example`, { locale: locale === "ar" ? "en" : "ar" });
+    }
+  );
+
   it("remembers Arabic and keeps the destination, query and anchor while switching login language", () => {
     window.history.replaceState({}, "", "/en/login?redirectTo=%2Fen%2Ftrade-room%2Ftrade-123%3Ftab%3Dmessages&sessionExpired=1#form");
     render(<LocaleSwitcher />);

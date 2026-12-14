@@ -11,7 +11,7 @@ const slug = "sell-usdt-israel";
 const copy = {
   en: {
     title: "Sell USDT for shekels in Israel",
-    description: "Learn who can list USDT on Alpha Exchange, how to compare proceeds in ILS, and what to check before you send USDT to a buyer.",
+    description: "Estimate how much USDT to sell for a target payout in shekels. Compare two quotes after costs and check seller approval and payment rules in Israel.",
     intro: "On Alpha Exchange, approved sellers post USDT offers and buyers pay them directly in shekels. You need a buyer account before you can apply to sell. Approval and a sale are separate steps.",
     steps: [
       ["Set up a buyer account", "Sign in, confirm you’re 18 or older and complete the email, phone and buyer checks shown in your account."],
@@ -26,7 +26,7 @@ const copy = {
   },
   ar: {
     title: "بيع USDT بالشيكل في إسرائيل",
-    description: "تعرّف على شروط نشر عروض USDT في Alpha Exchange، وقارن صافي المبلغ بالشيكل، واعرف ما يجب التحقق منه قبل إرسال العملات إلى المشتري.",
+    description: "قدّر كمية USDT المطلوب بيعها للحصول على مبلغ محدد بالشيكل في إسرائيل. قارن صافي عرضين بعد التكاليف وتعرّف على شروط اعتماد البائع وتأكيد الدفع.",
     intro: "ينشر البائعون المعتمدون عروض USDT على Alpha Exchange ويدفع لهم المشترون بالشيكل مباشرة. تحتاج أولًا إلى حساب مشترٍ لتقديم طلب اعتماد بائع. وقد تحصل على الموافقة من دون أن تجد مشتريًا لعرضك.",
     steps: [
       ["أنشئ حساب مشترٍ", "سجّل الدخول وأكّد أن عمرك 18 عامًا أو أكثر، ثم أكمل التحقق من البريد الإلكتروني والهاتف وخطوات إعداد حساب المشتري."],
@@ -54,6 +54,9 @@ export default async function SellUsdtIsraelPage({ params }: PageProps) {
 
   return (
     <PublicGuide locale={locale} slug={slug} title={title} intro={intro} faqs={faqs}>
+      <a href="#usdt-calculator" className="inline-flex min-h-11 items-center font-semibold text-[#F3D889] underline underline-offset-4">
+        {isAr ? "احسب المبلغ الصافي أو كمية USDT المطلوبة" : "Calculate net proceeds or how much USDT to sell"}
+      </a>
       <ol className="grid gap-3 md:grid-cols-3">
         {steps.map(([heading, detail], index) => (
           <li key={heading} className="rounded-2xl border border-white/10 bg-[#0B0B0B]/90 p-5">
