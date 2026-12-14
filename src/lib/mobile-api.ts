@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { mobileBuyerRequestMessages } from "@alpha-traders/contracts";
 import { readLimitedRequestText } from "@/lib/request-body";
 import type {
   MobileApiErrorCode,
@@ -140,14 +141,8 @@ const errorMessages: Record<MobileApiErrorCode, Record<MobileLocale, string>> = 
     ar: "يجب الموافقة على إرشادات السلامة قبل المتابعة.",
     en: "You must acknowledge the safety guidance before continuing.",
   },
-  ACTIVE_TRADE_EXISTS: {
-    ar: "لديك صفقة نشطة بالفعل. أكملها أو ألغها أولًا.",
-    en: "You already have an active trade. Complete or cancel it first.",
-  },
-  PURCHASE_REQUEST_ALREADY_SUBMITTED: {
-    ar: "لقد أرسلت طلبًا لهذا الإعلان بالفعل.",
-    en: "You already submitted a request for this listing.",
-  },
+  ACTIVE_TRADE_EXISTS: mobileBuyerRequestMessages.limit,
+  PURCHASE_REQUEST_ALREADY_SUBMITTED: mobileBuyerRequestMessages.same_seller,
   PENDING_BUYER_FEEDBACK: {
     ar: "أكمل تقييم صفقتك السابقة قبل بدء صفقة جديدة.",
     en: "Complete feedback for your previous trade before starting a new one.",
@@ -331,12 +326,14 @@ export function mobileError(
   requestId: string,
   locale: MobileLocale,
   status: number,
-  options: { retryAfterSeconds?: number; message?: string } = {},
+  options: { retryAfterSeconds?: number; message?: string; purchaseRequestId?: string } = {},
 ) {
   const payload: MobileApiErrorResponse = {
     error: {
       code,
       message: options.message ?? errorMessages[code][locale],
+      ...(code === "PURCHASE_REQUEST_ALREADY_SUBMITTED" && options.purchaseRequestId
+        ? { purchaseRequestId: options.purchaseRequestId } : {}),
     },
     requestId,
   };

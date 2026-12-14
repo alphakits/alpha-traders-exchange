@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { effectiveListingMinimum, MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
 import { sellerTradeCapacity } from "@/lib/requestable-listing";
 import { tradeAmountLimitIssue, tradeListingMaximum } from "@/lib/listing-trade-limits";
 import { ChevronDown } from "lucide-react";
@@ -62,10 +63,12 @@ export function SellerTradeRequestCard({ request, workspace }: {
   const capacity = isPending && currentListing
     ? sellerTradeCapacity(workspace.sellerRequests, request.sellerId, request.listingId, currentListing.availableAmount, request.id)
     : null;
+  const listedMinimum = currentListing?.minimumTrade || String(MINIMUM_LISTING_USDT);
+  const minimum = effectiveListingMinimum(listedMinimum) ?? listedMinimum;
   const maximum = tradeListingMaximum(capacity ? { availableAmount: capacity.remaining, maximumTrade: currentListing?.maximumTrade } : currentListing);
   const limitIssue = !isPending || pendingProposal ? null : capacity?.atLimit
     ? (isAr ? "لديك 3 صفقات نشطة. انتظر إتمام إحداها قبل القبول." : "You have 3 active trades. Wait for one to finish before accepting.")
-    : tradeAmountLimitIssue(request.usdtAmount, currentListing?.minimumTrade, maximum, locale);
+    : tradeAmountLimitIssue(request.usdtAmount, minimum, maximum, locale);
 
   return (
     <article id={`trade-${request.id}`} className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
@@ -129,8 +132,8 @@ export function SellerTradeRequestCard({ request, workspace }: {
               <Link href="/safety-trust" locale={locale} className="inline-flex min-h-11 items-center text-[#93C5FD] underline underline-offset-2">{isAr ? "مركز الأمان والثقة" : "Safety & Trust Center"}</Link>
             </div>
           ) : null}
-          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} liveListingPrice={currentListing?.price} minimumTrade={currentListing?.minimumTrade} maximumCounterUsdt={maximum} onBusyChange={setTermsBusy} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
-          {limitIssue ? <p role="status" className="text-sm text-amber-200">{currencyText(limitIssue)}</p> : null}
+          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} liveListingPrice={currentListing?.price} minimumTrade={minimum} maximumCounterUsdt={maximum} onBusyChange={setTermsBusy} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
+          {limitIssue ? <p role="status" className="text-sm text-amber-200">{currencyText(limitIssue, { preserveMoneyPrecision: true })}</p> : null}
           {isPending && commissionBlocked ? (
             <div className="rounded-xl border border-yellow-300/30 bg-yellow-300/10 p-3 text-xs text-yellow-200">
               <p>{isAr ? "سدّد العمولة المستحقة لقبول هذا الطلب." : "Settle your outstanding commission to accept this request."}</p>

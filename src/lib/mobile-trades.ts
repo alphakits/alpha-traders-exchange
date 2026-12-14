@@ -1,3 +1,5 @@
+import { MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
+import { listingAmountIssue } from "@/lib/trade-amount";
 import { readTradeChatLocation } from "@alpha-traders/contracts";
 import { canBuyerCancelTrade, canSellerCancelTrade, canSellerDeclineTrade } from "@/lib/trade-room-actions";
 import { areTradeAmountsLocked } from "@/lib/trade-amount-lock";
@@ -93,6 +95,7 @@ type MobileTradeActionContext = {
   canOpenDispute: boolean;
   hasOpenDispute: boolean;
   sellerCommissionDueCount?: number;
+  listing?: TradeRoomData["listing"];
 };
 
 export function toMobileTradeActions(
@@ -104,8 +107,11 @@ export function toMobileTradeActions(
   const isSeller = request.sellerId === userId;
   const isCashTrade = isCashTradePaymentMethod(request.paymentMethod);
   const canProgress = request.termsProposal?.status !== "pending";
+  const listing = context.listing;
+  const hasCapacity = (listing?.sellerActiveTradeCount ?? 0) - (request.usdtDemandId ? 1 : 0) < MAX_SELLER_ACTIVE_TRADES;
   const actions: MobileTradeDetail["actions"] = {
-    canAccept: isSeller && canProgress && request.status === "pending"
+    canAccept: isSeller && canProgress && request.status === "pending" && hasCapacity
+      && (listing === undefined || Boolean(listing && !listingAmountIssue(listing, request.usdtAmount)))
       && !(context.sellerCommissionDueCount && context.sellerCommissionDueCount > 0),
     canDecline: canSellerDeclineTrade(request, userId),
     canCancel: canBuyerCancelTrade(request, userId) || (request.status !== "pending" && canSellerCancelTrade(request, userId)),
@@ -224,6 +230,7 @@ export function toMobileTradeDetail(
       canOpenDispute: room.canOpenDispute,
       hasOpenDispute: room.hasOpenDispute,
       sellerCommissionDueCount: room.sellerCommissionDueCount,
+      listing: room.listing,
     }),
   };
 }

@@ -91,18 +91,18 @@ describe("Wise encrypted PostgreSQL payload persistence", () => {
     await repository.saveSnapshot(snapshot, { selectedTables: tables });
     invalidateAlphaExchangeStoreCache();
     const { request } = await createPurchaseRequest({ buyerId: "buyer", actorUserId: "buyer", listingId: "listing-seller",
-      usdtAmount: "100", buyerName: "Private buyer", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
+      usdtAmount: "200", buyerName: "Private buyer", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
       receivingNetwork: "TRC20", paymentMethod: "Bank Transfer", bankTransferProvider: "wise", currency: "USD",
       buyerWiseAccountId: "wise-buyer", feePolicyVersion: "buyer_seller_1pct_v1" });
     expect(request.currency).toBe("USD");
-    expect(request.fiatAmount).toBe("101.00");
+    expect(request.fiatAmount).toBe("202.00");
     await updatePurchaseRequestStatus({ requestId: request.id, actorUserId: "seller", actorRole: "approved_seller", nextStatus: "accepted" });
     vi.stubEnv("ALPHA_WISE_PAYMENTS_ENABLED", "0");
     const instructions = await getTradeRoomBankDetails({ purchaseRequestId: request.id, actorUserId: "buyer", actorRole: "buyer" });
     expect(instructions.accountNumber).toBe("00087654321");
     expect(JSON.stringify(await rawPayloads())).not.toMatch(/00012345678|00087654321/);
     await expect(createPurchaseRequest({ buyerId: "buyer-two", actorUserId: "buyer-two", listingId: "listing-seller",
-      usdtAmount: "100", buyerName: "Private buyer-two", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
+      usdtAmount: "200", buyerName: "Private buyer-two", buyerReceivingWalletAddress: DEMAND_TEST_WALLET,
       receivingNetwork: "TRC20", paymentMethod: "Bank Transfer", bankTransferProvider: "wise", currency: "USD",
       buyerWiseAccountId: "wise-buyer", feePolicyVersion: "buyer_seller_1pct_v1" })).rejects.toThrow(/unavailable/);
   });

@@ -269,6 +269,32 @@ describe("mobile trades collection route", () => {
     expect(payload.error.message).toContain(locale === "ar" ? "بالضبط" : "exactly");
   });
 
+  it.each(["en", "ar"])("sends a trade link only for a duplicate seller and localizes the three-request limit in %s", async locale => {
+    for (const code of ["PURCHASE_REQUEST_ALREADY_SUBMITTED", "ACTIVE_TRADE_EXISTS"]) {
+      mocks.createPurchaseRequest.mockRejectedValueOnce(Object.assign(new Error("private details"), {
+        name: "TradeBlockedError", code, purchaseRequestId: "request-1",
+      }));
+      const request = mobileRequest("POST", {
+        feePolicyVersion: "buyer_seller_1pct_v1", listingId: "listing-2", usdtAmount: "500",
+        receivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", paymentMethod: "Bank Transfer",
+        priceMode: "buyer_offer", offeredPrice: "3.10",
+      });
+      request.headers.set("accept-language", locale);
+      const response = await POST(request);
+      expect(response.status).toBe(409);
+      const { error } = await response.json();
+      expect(error.code).toBe(code);
+      expect(error.message).not.toContain("private details");
+      if (code === "PURCHASE_REQUEST_ALREADY_SUBMITTED") {
+        expect(error.purchaseRequestId).toBe("request-1");
+        expect(error.message).toContain(locale === "ar" ? "هذا البائع" : "this seller");
+      } else {
+        expect(error).not.toHaveProperty("purchaseRequestId");
+        expect(error.message).toContain(locale === "ar" ? "3 طلبات" : "3 open requests");
+      }
+    }
+  });
+
   it("maps wallet validation failures to a stable localized mobile error", async () => {
     mocks.createPurchaseRequest.mockRejectedValue(new Error("TRC20 requires a valid 34-character Tron address beginning with T."));
 

@@ -76,6 +76,7 @@ export interface MobileApiErrorResponse {
   error: {
     code: MobileApiErrorCode;
     message: string;
+    purchaseRequestId?: string;
   };
   requestId: string;
 }
@@ -541,6 +542,21 @@ export interface MobileMarketplaceFilters {
   sort?: MobileMarketplaceSort;
 }
 
+export type MobileBuyerRequestConflict =
+  | { reason: "same_seller"; requestId: string }
+  | { reason: "limit" };
+
+export const mobileBuyerRequestMessages = {
+  same_seller: {
+    en: "You already have an open request with this seller. You can have one request per seller.",
+    ar: "لديك طلب مفتوح مع هذا البائع. يُسمح بطلب واحد فقط لكل بائع.",
+  },
+  limit: {
+    en: "You can have up to 3 open requests with different sellers. Finish or cancel one before sending another.",
+    ar: "يمكنك فتح 3 طلبات كحد أقصى مع بائعين مختلفين. أكمل أحدها أو ألغِه قبل إرسال طلب جديد.",
+  },
+} as const;
+
 export interface MobileMarketplaceListing {
   bankName?: string;
   id: string;
@@ -580,6 +596,7 @@ export interface MobileMarketplaceListing {
   updatedAt: string;
   actions: {
     canViewSellerProfile: boolean;
+    buyerRequestConflict?: MobileBuyerRequestConflict;
     canBuyNow: boolean;
     canMakeOffer: boolean;
   };
@@ -897,6 +914,7 @@ export interface MobileSellerProfile extends SellerMetricEvidence {
   isFeaturedSeller: boolean;
   canBuyNow: boolean;
   canMakeOffer: boolean;
+  buyerRequestConflict?: MobileBuyerRequestConflict;
   level: "bronze" | "silver" | "gold" | "diamond" | "elite";
   trustScore: number;
   completedTrades: number;

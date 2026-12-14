@@ -305,7 +305,7 @@ describe("compact Exchange home", () => {
     requests = [];
     user = { ...buyer, emailVerified: true };
     const listing = { id: "direct-link-listing", sellerId: "direct-link-seller", sellerDisplayName: "AT-Direct", photos: [],
-      originalAmount: "1000", availableAmount: "127.053412", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"],
+      originalAmount: "1000", availableAmount: "227.053412", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"],
       minimumTrade: "100", maximumTrade: "1000", sellerDescription: "", responseTime: "5 minutes", status: "active", approvalStatus: "approved",
       createdAt: "2026-09-22T10:00:00.000Z", updatedAt: "2026-09-22T10:00:00.000Z" };
     const fallback = vi.mocked(fetch).getMockImplementation()!;
@@ -321,7 +321,9 @@ describe("compact Exchange home", () => {
     expect(new URLSearchParams(window.location.search).has("listing")).toBe(false);
     const card = document.getElementById("listing-direct-link-listing")!;
     expect(Boolean(card.querySelector("details"))).toBe(width < 1024);
-    expect(card.querySelector(".compact-listing__details")?.textContent).toContain("100 – 127.053412 USDT");
+    const limits = card.querySelector(".listing-trade-limits");
+    expect(limits?.textContent).toContain("200 – 227.053412 USDT");
+    expect(limits?.closest("details")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: locale === "ar" ? /تقديم عرض سعر إلى/ : /Make a price offer to/ }));
     await waitFor(() => expect(document.getElementById("buyer-offered-price")).toBeTruthy());
     expect((document.getElementById("buyer-offered-price") as HTMLInputElement).value).toBe("3.19");

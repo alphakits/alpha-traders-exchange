@@ -145,7 +145,7 @@ async function createApprovedListing() {
     network: "TRC20",
     paymentMethods: ["Bank Transfer"],
     bankName: "Bank Leumi",
-    minimumTrade: "50",
+    minimumTrade: "200",
     maximumTrade: "500",
     responseTime: "5 min",
     acceptedCommissionPolicy: true,

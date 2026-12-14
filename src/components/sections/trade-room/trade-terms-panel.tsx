@@ -52,9 +52,9 @@ function TradeTermsComparison({ request, terms, isAr }: {
   </div>;
 }
 
-export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disabled, liveListingPrice, minimumTrade, maximumCounterUsdt, onUpdated, onRefreshed, onBusyChange, onPreviewChange }: {
+export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disabled, liveListingPrice, minimumTrade, maximumCounterUsdt, sellerCapacityIssue, onUpdated, onRefreshed, onBusyChange, onPreviewChange }: {
   request: PurchaseRequest; actorId: string; isAr: boolean; disabled?: boolean; liveListingPrice?: string;
-  minimumTrade?: string; maximumCounterUsdt?: string;
+  minimumTrade?: string; maximumCounterUsdt?: string; sellerCapacityIssue?: string | null;
   onUpdated: (request: PurchaseRequest) => void; onRefreshed?: (request: PurchaseRequest) => void; onBusyChange?: (busy: boolean) => boolean | void;
   onPreviewChange?: (preview: TradeTermsDraftPreview | null) => void;
 }) {
@@ -94,7 +94,10 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
   const quote = counterIssue ? null : calculateTradeTermsQuote(request, calculationAction, value,
     counter && cardless && cardlessCashAmount ? { cardlessCashAmount } : undefined);
   const limitIssue = (amount: string) => tradeAmountLimitIssue(amount, minimumTrade, maximumCounterUsdt, roomLocale);
-  const proposalIssue = pending && !proposal.partialDelivery ? limitIssue(proposal.usdtAmount) : null;
+  // Accepting a counter starts the trade. A correction only updates the agreed amount.
+  const proposalIssue = pending && !proposal.partialDelivery
+    ? (proposal.kind === "counter_offer" ? sellerCapacityIssue : null) ?? limitIssue(proposal.usdtAmount)
+    : null;
   const quoteIssue = quote ? limitIssue(quote.usdtAmount) ?? tradeTermsQuoteValidationIssue(request, quote, roomLocale) : null;
   const correctedAmount = quote?.usdtAmount;
   const correctedTotal = quote?.fiatAmount;
@@ -178,8 +181,8 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
           ? text("The trade was updated. Your draft is saved—review it, then send again.", "تحدّثت الصفقة. مسودتك محفوظة؛ راجعها ثم أرسل من جديد.", "העסקה עודכנה. הטיוטה נשמרה; בדקו אותה ושלחו שוב.")
         : ["seller-not-ready", "commission-due", "SELLER_COMMISSION_DUE"].includes(failureCode)
           ? text("The seller must settle the pending commission before this trade can start. The offer is saved.", "على البائع تسديد العمولة المستحقة لبدء الصفقة. العرض محفوظ.", "על המוכר להסדיר את העמלה הפתוחה לפני התחלת העסקה. ההצעה נשמרה.")
-        : failureCode === "buyer-active-trade-exists"
-          ? text("Complete or cancel your other active trade before accepting this offer.", "أكمل أو ألغِ صفقتك النشطة الأخرى قبل قبول هذا العرض.", "יש להשלים או לבטל את העסקה הפעילה האחרת לפני אישור ההצעה.")
+        : ["buyer-active-trade-exists", "ACTIVE_TRADE_EXISTS", "PURCHASE_REQUEST_ALREADY_SUBMITTED"].includes(failureCode)
+          ? text("Review your open purchases. You can have up to 3 open requests, one per seller, including price offers.", "راجع مشترياتك المفتوحة. يمكنك فتح 3 طلبات كحد أقصى، طلب واحد لكل بائع، بما فيها عروض الأسعار.", "בדקו את הרכישות הפתוחות שלכם. אפשר לפתוח עד 3 בקשות, אחת לכל מוכר, כולל הצעות מחיר.")
         : failureCode === "trade-disputed" || /Resolve the dispute/i.test(message)
           ? text("This trade is paused while the dispute is reviewed.", "الصفقة متوقفة لحين مراجعة النزاع.", "העסקה מושהית עד לבדיקת המחלוקת.")
         : /available balance|trade limits|no longer available|listing-amount-unavailable/.test(message + failureCode)

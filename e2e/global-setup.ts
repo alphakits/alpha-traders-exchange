@@ -191,7 +191,7 @@ function upsertSellerListing(db: RuntimeDb, sellerId: string) {
     paymentMethods: ["Bank Transfer"],
     bankAccountId: `bank-${sellerId}`,
     bankName: "Bank Hapoalim",
-    minimumTrade: "100",
+    minimumTrade: "200",
     maximumTrade: "1500",
     expiresAt: expiresIn(72),
     sellerDescription: "Global E2E fixture listing",

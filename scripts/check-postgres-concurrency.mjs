@@ -100,7 +100,7 @@ for (let sellerIndex = 0; sellerIndex < 15; sellerIndex++) {
   const listingId = `audit-listing-${sellerIndex}`;
   const bank = { id: `bank-${sellerIndex}`, accountHolderName: `Synthetic ${sellerId}`, bankName: "Synthetic Test Bank", branchNumber: "123", accountNumber: "12345678", accountLast4: "5678" };
   fixture.marketplaceListings.push({ id: listingId, sellerId, sellerDisplayName: sellerId, photos: [], originalAmount: "2000", availableAmount: "2000",
-    price: atm ? "3.10" : "3.20", currency: "ILS", network: "TRC20", paymentMethod: method, paymentMethods: [method], minimumTrade: "50", maximumTrade: "1000",
+    price: atm ? "3.10" : "3.20", currency: "ILS", network: "TRC20", paymentMethod: method, paymentMethods: [method], minimumTrade: "200", maximumTrade: "1000",
     sellerDescription: "Controlled CI data", responseTime: "", status: "active", approvalStatus: "approved", sellerBankAccountId: bank.id,
     bankAccountSnapshot: bank, createdAt: now, updatedAt: now, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
   for (let buyerIndex = 0; buyerIndex < 4; buyerIndex++) {
@@ -567,7 +567,7 @@ try {
       : buyerCommand(request, "funds_received"));
   (await batch(paymentCommands)).forEach(requireOk);
   (await batch(active.filter(request => request.paymentMethod !== "Face-to-Face (Meet in Person)").map(request => sellerCommand(request, "funds_received")))).forEach(requireOk);
-  const locked = await batch(active.map(request => ({ operation: "terms", input: { requestId: request.id, actorUserId: request.sellerId, action: "propose_amount", value: "100", expectedUpdatedAt: request.updatedAt } })));
+  const locked = await batch(active.map(request => ({ operation: "terms", input: { requestId: request.id, actorUserId: request.sellerId, action: request.paymentMethod === "Cardless ATM Withdrawal" ? "propose_ils_amount" : "propose_amount", value: request.paymentMethod === "Cardless ATM Withdrawal" ? "1000" : "200", expectedUpdatedAt: request.updatedAt } })));
   assert(locked.every(result => !result.ok));
   passed("All payment methods reach cash/funds receipt; late adjustments rejected", { trades: 45 });
   (await batch(active.filter(request => request.paymentMethod === "Bank Transfer").map(request => sellerCommand(request, "usdt_release_pending")))).forEach(requireOk);

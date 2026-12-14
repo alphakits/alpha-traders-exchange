@@ -3,12 +3,14 @@ import { RequestClientError, requestErrorMessage } from "./usdt-request-errors";
 
 describe("Buy Requests client error wording", () => {
   it.each([
+    ["MINIMUM_REQUEST_AMOUNT", "200 USDT", "at least 200 USDT"],
     ["DAILY_LIMIT", "طلبين", "two requests"],
     ["REQUEST_CHANGED", "تغيّر", "changed or closed"],
     ["QUOTE_UNAVAILABLE", "مرجع سعر حديث", "fresh price reference"],
     ["TRADE_EXISTS", "مقفل", "locked"],
     ["PRICE_OUTSIDE_BAND", "النطاق المسموح", "allowed range"],
-    ["ACTIVE_TRADE_EXISTS", "صفقتك النشطة", "active trade"],
+    ["PURCHASE_REQUEST_ALREADY_SUBMITTED", "مع هذا البائع", "with this seller"],
+    ["ACTIVE_TRADE_EXISTS", "بائعين مختلفين", "up to 3 open requests or trades with different sellers"],
     ["PHONE_VERIFICATION_REQUIRED", "رقم هاتفك", "phone number"],
     ["EMAIL_VERIFICATION_REQUIRED", "بريدك الإلكتروني", "email address"],
     ["AGE_CONFIRMATION_REQUIRED", "18 عامًا", "18 or older"],

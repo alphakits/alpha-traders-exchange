@@ -1,6 +1,7 @@
 "use client";
 
 import { tradeAmountLimitIssue, tradeListingMaximum } from "@/lib/listing-trade-limits";
+import { isDemandReservedTrade, MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
 import { canonicalizeTradeAmount } from "@alpha-traders/contracts";
 import { ActualDeliveryFields } from "./actual-delivery-fields";
 import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
@@ -1096,6 +1097,20 @@ function applyRequestToRoom(room: TradeRoomData, nextRequest: PurchaseRequest): 
   };
 }
 
+export function tradeRoomSellerCapacityIssue(
+  request: PurchaseRequest | null,
+  sellerActiveTradeCount: number | undefined,
+  locale: TradeRoomLocale,
+) {
+  if (request?.status !== "pending" || sellerActiveTradeCount === undefined) return null;
+  // A matched Buy Request already owns a slot, just as it does at server acceptance.
+  const otherTrades = sellerActiveTradeCount - (isDemandReservedTrade(request) ? 1 : 0);
+  if (otherTrades < MAX_SELLER_ACTIVE_TRADES) return null;
+  if (locale === "he") return "המוכר הגיע למספר העסקאות הפעילות המרבי. המתינו לסיום עסקה לפני האישור.";
+  if (locale === "ar") return "بلغ البائع الحد الأقصى للصفقات النشطة. انتظر انتهاء إحدى الصفقات قبل القبول.";
+  return "The seller has reached the active trade limit. Wait for a trade to finish before accepting.";
+}
+
 export function tradeRoomSnapshotSignature(room: TradeRoomData) {
   const messages = room.messages ?? [];
   const messageSignature = messages
@@ -1120,6 +1135,7 @@ export function tradeRoomSnapshotSignature(room: TradeRoomData) {
     room.listing?.minimumTrade ?? "",
     room.listing?.maximumTrade ?? "",
     room.listing?.availableAmount ?? "",
+    room.listing?.sellerActiveTradeCount ?? "",
     room.listing?.price ?? "",
     room.request.completedAt ?? "",
     room.request.buyerEvidence?.id ?? "",
@@ -2352,6 +2368,7 @@ function TradeRoomPageSession({
   const deadlineWarning = Boolean(room?.releaseDeadlineActive && timeRemainingSeconds !== null && timeRemainingSeconds <= 10 * 60 && timeRemainingSeconds > 5 * 60);
 
   const maximumTrade = tradeListingMaximum(room?.listing);
+  const sellerCapacityIssue = tradeRoomSellerCapacityIssue(request, room?.listing?.sellerActiveTradeCount, roomLocale);
   const primaryActionDisabledReason = useMemo(() => {
     if (!primaryAction || !request) return null;
     if (guidance?.blocksProgress) return guidanceNotice;
@@ -2359,7 +2376,7 @@ function TradeRoomPageSession({
       return roomText(roomLocale, isAr ? "سدّد جميع العمولات المستحقة أولاً لقبول هذا الطلب. يبقى الطلب محفوظاً ويمكنك قبوله بعد تأكيد السداد." : "Pay all outstanding commission before accepting this request. Your request stays available after payment is verified.", "Pay all outstanding commission before accepting this request. Your request stays available after payment is verified.");
     }
     if (primaryAction.mode === "status" && primaryAction.nextStatus === "accepted") {
-      return tradeAmountLimitIssue(request.usdtAmount, room?.listing?.minimumTrade, maximumTrade, roomLocale);
+      return sellerCapacityIssue ?? tradeAmountLimitIssue(request.usdtAmount, room?.listing?.minimumTrade, maximumTrade, roomLocale);
     }
     if (primaryAction.mode === "status" && primaryAction.requiresEvidenceSide === "buyer" && !request.buyerEvidence) {
       return roomText(roomLocale, isAr ? "ارفع إيصال الدفع أولًا." : "Upload the payment receipt before submitting payment.", "Upload the payment receipt before submitting payment.");
@@ -2368,7 +2385,7 @@ function TradeRoomPageSession({
       return roomText(roomLocale, isAr ? "يرجى رفع إثبات البائع قبل إصدار USDT." : "Please upload seller evidence before releasing USDT.", "Please upload seller evidence before releasing USDT.");
     }
     return null;
-  }, [guidance?.blocksProgress, guidanceNotice, isAr, isSeller, primaryAction, request, room?.sellerCommissionDueCount, room?.listing?.minimumTrade, maximumTrade, roomLocale]);
+  }, [guidance?.blocksProgress, guidanceNotice, isAr, isSeller, primaryAction, request, room?.sellerCommissionDueCount, room?.listing?.minimumTrade, maximumTrade, sellerCapacityIssue, roomLocale]);
   const primaryActionLoading = useMemo(() => {
     if (!primaryAction) return false;
     if (primaryRevealsBankDetails) return bankDetailsBusy;
@@ -3477,7 +3494,7 @@ function TradeRoomPageSession({
   const summaryTerms = proposedSummaryTerms ?? request;
   const tradeTerms = (
     <TradeTermsPanel key={request.id} request={request} liveListingPrice={room.listing?.price} actorId={actor.id} isAr={isAr} disabled={tradeMutationBusy || room.hasOpenDispute || guidance?.blocksTerms}
-                  minimumTrade={room.listing?.minimumTrade} maximumCounterUsdt={maximumTrade}
+                  minimumTrade={room.listing?.minimumTrade} maximumCounterUsdt={maximumTrade} sellerCapacityIssue={sellerCapacityIssue}
                   onPreviewChange={setTermsDraftPreview}
                   onBusyChange={(busy) => {
                     const mutationKey = `${request.id}:trade-terms`;

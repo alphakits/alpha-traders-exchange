@@ -8,7 +8,8 @@ import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-selec
 import { ActionFeedback } from "@/components/ui/action-feedback";
 import { listingMaximumForAvailableAmount, listingMaximumTracksAvailableAmount, sellerAtmRangeNotice } from "@/lib/listing-trade-limits";
 import { isListingCommissionRequiredMessage } from "@/lib/listing-commission-policy";
-import { sellerListingHasTradeLock } from "@/lib/seller-listing-client";
+import { effectiveListingMinimum } from "@alpha-traders/contracts";
+import { DEFAULT_LISTING_MINIMUM, sellerListingRangeIssue, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
 import { groupOwnTrades } from "@/lib/trades-workspace";
 
 import type { Dispatch, FormEvent, SetStateAction } from "react";
@@ -185,8 +186,9 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
   } = props;
 
   const bankSelectionLimit = getListingBankSelectionLimit(listingEditSelectedMethods);
-  const atmNotice = !listingEditTradeRangeInvalid && listingEditSelectedMethods?.length
-    ? sellerAtmRangeNotice(listingEditForm, listingEditSelectedMethods, isAr) : null;
+  const rangeIssue = editingListingId ? sellerListingRangeIssue(listingEditForm, isAr) : null;
+  const atmNotice = !rangeIssue && !listingEditTradeRangeInvalid && listingEditSelectedMethods?.length
+    ? sellerAtmRangeNotice({ ...listingEditForm, minimumTrade: listingEditForm.minimumTrade || DEFAULT_LISTING_MINIMUM }, listingEditSelectedMethods, isAr) : null;
   const noPaymentAmount = Boolean(atmNotice && listingEditSelectedMethods.length === 1);
   return (() => {
           const sellerListingsWorkspace = (
@@ -368,7 +370,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                             bankName: listing.bankName ?? "",
                             bankTransferProvider: listing.bankTransferProvider ?? "israeli_bank",
                             wiseAccountId: listing.wiseAccountId ?? "",
-                            minimumTrade: listing.minimumTrade ?? "0",
+                            minimumTrade: effectiveListingMinimum(listing.minimumTrade) ?? DEFAULT_LISTING_MINIMUM,
                             maximumTrade: listingMaximumForAvailableAmount(listing),
                             maximumTradeFollowsAmount: listingMaximumTracksAvailableAmount({
                               availableAmount: listing.availableAmount, maximumTrade: listingMaximumForAvailableAmount(listing),
@@ -412,9 +414,9 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                       </Button>
                     </div>
                     {editingListingId === listing.id ? (
-                      <form className="mt-3 grid gap-2 md:grid-cols-4" onSubmit={event => noPaymentAmount ? event.preventDefault() : handleSellerListingEditSubmit(event)}>
+                      <form className="mt-3 grid gap-2 md:grid-cols-4" onSubmit={event => rangeIssue || noPaymentAmount ? event.preventDefault() : handleSellerListingEditSubmit(event)}>
                         {props.wiseEnabled || listingEditForm.bankTransferProvider === "wise" ? <div className="space-y-2 md:col-span-4"><label htmlFor="edit-bank-provider" className="block text-sm">{isAr ? "مسار الدفع والعملة" : "Payment route and currency"}</label><select id="edit-bank-provider" value={listingEditForm.bankTransferProvider ?? "israeli_bank"} onChange={event => setListingEditForm(previous => ({ ...previous, bankTransferProvider: event.target.value as "israeli_bank" | "wise", currency: event.target.value === "wise" ? "USD" : "ILS", price: "", paymentMethods: ["Bank Transfer"], wiseAccountId: "", bankAccountId: "", bankName: "" }))} className="min-h-11 w-full rounded-lg border border-white/20 bg-[#111] px-3"><option className="currency-money" value="israeli_bank">{isAr ? "الطرق المحلية · ILS" : "Local payment methods · ILS"}</option><option className="currency-money" value="wise" disabled={!props.wiseEnabled}>{isAr ? "تحويل بنكي ← Wise · USD (مسودة)" : "Bank transfer → Wise · USD (draft)"}</option></select></div> : null}
-                        <GroupedDecimalInput className="currency-money" value={listingEditForm.availableAmount} onValueChange={(availableAmount) => {
+                        <GroupedDecimalInput className="currency-money" aria-invalid={rangeIssue?.field === "availableAmount" || undefined} aria-describedby={rangeIssue?.field === "availableAmount" ? "edit-minimum-help" : undefined} value={listingEditForm.availableAmount} onValueChange={(availableAmount) => {
                           setListingEditForm((prev) => {
                             // Remember explicit intent through intermediate keystrokes such as 7 → 70 → 700 → 7000.
                             const followsAmount = prev.maximumTradeFollowsAmount ?? listingMaximumTracksAvailableAmount(prev);
@@ -453,11 +455,16 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           <option value="BEP20">BEP20</option>
                           <option value="SOL">SOL</option>
                         </select>
-                        <GroupedDecimalInput className="currency-money" value={listingEditForm.minimumTrade} onValueChange={(minimumTrade) => setListingEditForm((prev) => ({ ...prev, minimumTrade }))} placeholder={isAr ? "الحد الأدنى للصفقة" : "Minimum Trade"} />
-                        <GroupedDecimalInput className="currency-money" value={listingEditForm.maximumTrade} onValueChange={(maximumTrade) => {
+                        <GroupedDecimalInput className="currency-money" aria-invalid={rangeIssue?.field === "minimumTrade" || undefined} aria-describedby="edit-minimum-help" value={listingEditForm.minimumTrade} onValueChange={(minimumTrade) => setListingEditForm((prev) => ({ ...prev, minimumTrade }))} placeholder={isAr ? "الحد الأدنى للصفقة" : "Minimum Trade"} />
+                        <GroupedDecimalInput className="currency-money" aria-invalid={rangeIssue?.field === "maximumTrade" || undefined} aria-describedby={rangeIssue?.field === "maximumTrade" ? "edit-minimum-help" : undefined} value={listingEditForm.maximumTrade} onValueChange={(maximumTrade) => {
                           setListingEditForm((prev) => ({ ...prev, maximumTrade,
                             maximumTradeFollowsAmount: listingMaximumTracksAvailableAmount({ availableAmount: prev.availableAmount, maximumTrade }) }));
                         }} placeholder={isAr ? "الحد الأقصى للصفقة" : "Maximum Trade"} />
+                        <p id="edit-minimum-help" role={rangeIssue ? "alert" : undefined} className={cn("text-sm md:col-span-4", rangeIssue ? "text-amber-200" : "text-[#9CA3AF]")}>
+                          {currencyText(rangeIssue?.message ?? (isAr
+                            ? `الحد الأدنى ${DEFAULT_LISTING_MINIMUM} USDT. اترك الحقل فارغًا لاعتماده أو أدخل مبلغًا أعلى.`
+                            : `Leave blank for the ${DEFAULT_LISTING_MINIMUM} USDT minimum or enter a higher amount.`), { preserveMoneyPrecision: true })}
+                        </p>
                         <div className="md:col-span-2 rounded-2xl border border-white/10 bg-black/20 p-3">
                           <p className="text-xs uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "طريقة الدفع" : "Payment Method"} *</p>
                           {atmNotice ? <p role="status" className="mt-2 text-sm text-amber-200">{currencyText(atmNotice)}</p> : null}
@@ -618,7 +625,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                               </p>
                               <p>{currencyText(isAr ? "سعر السوق الحالي" : "Current market")}: {currencyText(marketPricePerUsdt > 0 ? `₪${marketPricePerUsdt.toFixed(5)}` : "—")} {currencyText(isAr ? "لكل 1 USDT" : "per 1 USDT")}</p>
                               <p>{isAr ? "الحد الأقصى المسموح" : "Maximum allowed"}: {moneyText(marketReferenceAvailable ? formatIls(maxAllowedListingPrice) : "—")}</p>
-                              {listingEditTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب ألّا يقلّ الحد الأقصى عن الحد الأدنى وألّا يتجاوز كمية USDT المتاحة." : "The maximum must be at least the minimum and cannot exceed available USDT.")}</p> : null}
+                              {listingEditTradeRangeInvalid && !rangeIssue ? <p className="text-amber-200">{currencyText(isAr ? "يجب ألّا يقلّ الحد الأقصى عن الحد الأدنى وألّا يتجاوز كمية USDT المتاحة." : "The maximum must be at least the minimum and cannot exceed available USDT.")}</p> : null}
                               {listingEditRequiresBank && !listingEditSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الحفظ." : "Select at least one supported bank before saving."}</p> : null}
                               {listingEditRequiresBankAccount && !listingEditForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الحفظ." : "Select one payout bank account before saving."}</p> : null}
                               {listingEditBankAccountMismatch ? <p className="text-amber-200">{isAr ? "يجب أن تشمل البنوك المدعومة بنك استلام الدفعات المحدد." : "Supported banks must include the selected payout bank."}</p> : null}
@@ -627,7 +634,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           </div>
                         </div> : <p className="md:col-span-4 text-sm text-[#D1D5DB]">{currencyText(isAr ? "تحقق من السعر بالدولار وحساب الاستلام قبل الحفظ." : "Review the USD price and receiving account before saving.")}</p>}
                         <div className="md:col-span-4 flex gap-2">
-                          <Button variant="exchange" type="submit" size="sm" disabled={noPaymentAmount || isListingEditSubmitDisabled || !listingEditReasonValid || listingBusy || cannotChangeListing}>
+                          <Button variant="exchange" type="submit" size="sm" disabled={Boolean(rangeIssue) || noPaymentAmount || isListingEditSubmitDisabled || !listingEditReasonValid || listingBusy || cannotChangeListing}>
                             {listingActionKey === `${listing.id}:save` ? (isAr ? "جارٍ الحفظ..." : "Saving...") : (isAr ? "حفظ" : "Save")}
                           </Button>
                           <Button type="button" size="sm" variant="exchange-secondary" onClick={() => { setEditingListingId(null); setListingEditOriginal(null); }}>{isAr ? "إلغاء" : "Cancel"}</Button>

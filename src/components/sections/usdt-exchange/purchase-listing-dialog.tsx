@@ -1,14 +1,16 @@
 "use client";
 
+import { BuyerRequestNotice } from "./buyer-request-access";
+import type { BuyerRequestBlock } from "@/lib/purchase-response";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { brandText, currencyText, moneyText } from "@/components/ui/currency-text";
 import { ActionFeedback } from "@/components/ui/action-feedback";
 import { TradePaymentSummary } from "@/components/sections/usdt-exchange/trade-payment-summary";
-import { getCardlessWithdrawalBankOptions, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, getCardlessCashAmountOptions, calculateCardlessUsdtAmount, normalizeCardlessDigits, type CardlessVerificationKind } from "@alpha-traders/contracts";
+import { MINIMUM_LISTING_USDT, getCardlessWithdrawalBankOptions, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, getCardlessCashAmountOptions, calculateCardlessUsdtAmount, normalizeCardlessDigits, type CardlessVerificationKind } from "@alpha-traders/contracts";
 import { CardlessWithdrawalFields } from "@/components/sections/trade-room/cardless-withdrawal-fields";
 import type { SupportedNetwork } from "@/types/alpha-exchange";
-import type { FormEventHandler } from "react";
+import { useEffect, useRef, type FormEventHandler } from "react";
 import { AlertTriangle, BadgePercent, HandCoins, Loader2, ShieldCheck, Star, X, Zap } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import { Button } from "@/components/ui/button";
@@ -53,6 +55,7 @@ type PurchaseListingDialogProps = {
   estimatedBuyerFee: number;
   estimatedTotal: number;
   purchaseSubmitted: boolean;
+  buyerBlock?: BuyerRequestBlock;
   buyerInfo: BuyerInfo;
   onBuyerDetailsChange?: (details: Partial<BuyerInfo>) => void;
   selectedPaymentMethods: string[];
@@ -109,14 +112,15 @@ export function PurchaseListingDialog({
   estimatedBuyerFee,
   estimatedTotal,
   purchaseSubmitted,
+  buyerBlock,
   buyerInfo,
   onBuyerDetailsChange,
   selectedPaymentMethods,
   selectedPaymentMethod,
   buyerTradeAmount,
-  selectedMinTrade,
+  selectedMinTrade: suppliedMinimum,
   selectedMaxTrade,
-  buyerTradeAmountInvalid,
+  buyerTradeAmountInvalid: suppliedAmountInvalid,
   buyerWalletValidationError,
   buyerWalletInvalid,
   priceMode,
@@ -146,6 +150,18 @@ export function PurchaseListingDialog({
   sellerLevelToneKey,
 }: PurchaseListingDialogProps) {
   const isAr = locale === "ar";
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+        opener.focus({ preventScroll: true });
+      } else {
+        document.getElementById("buyer-marketplace-listings")?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const isWise = listing.bankTransferProvider === "wise";
   const formatIls = (value: number) => listing.currency === "USD" ? `${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD` : formatLegacyIls(value);
   const paymentMethodOptions = getMarketplacePaymentMethodOptions(selectedPaymentMethods);
@@ -156,7 +172,22 @@ export function PurchaseListingDialog({
   const selectedPaymentMethodIsAvailable = normalizedSelectedPaymentMethod !== null
     && availablePaymentMethods.has(normalizedSelectedPaymentMethod);
   const receivingNetwork = buyerInfo.receivingNetwork ?? listing.network;
+  const selectedMinTrade = Math.max(MINIMUM_LISTING_USDT, suppliedMinimum);
+  const buyerTradeAmountInvalid = suppliedAmountInvalid || !Number.isFinite(buyerTradeAmount)
+    || buyerTradeAmount < selectedMinTrade || buyerTradeAmount > selectedMaxTrade;
   const isCardless = isCardlessAtmPaymentMethod(selectedPaymentMethod);
+  const noTradeRange = selectedMaxTrade < selectedMinTrade;
+  const belowMinimum = buyerTradeAmount < selectedMinTrade;
+  const aboveMaximum = buyerTradeAmount > selectedMaxTrade;
+  const limitToUse = belowMinimum ? selectedMinTrade : selectedMaxTrade;
+  const limitText = limitToUse.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  const amountGuidance = noTradeRange
+    ? (isAr ? "الكمية المتاحة أقل من الحد الأدنى. اختر عرضًا آخر." : "Available USDT is below the minimum. Choose another listing.")
+    : (!isCardless || buyerInfo.usdtAmount) && (belowMinimum || aboveMaximum)
+      ? belowMinimum
+        ? (isAr ? `الحد الأدنى للصفقة ${limitText} USDT.` : `The minimum trade is ${limitText} USDT.`)
+        : (isAr ? `الحد الأقصى المتاح ${limitText} USDT.` : `The available maximum is ${limitText} USDT.`)
+      : null;
   const cardlessPrice = (priceMode === "buyer_offer" ? offeredTradePrice : selectedPrice).toFixed(2);
   const cashBeforeFeeUsdt = calculateCardlessUsdtAmount(buyerInfo.cardlessIlsAmount, cardlessPrice);
   const cardlessCashOptions = isCardless
@@ -202,7 +233,7 @@ export function PurchaseListingDialog({
 
   return (
     <div className="alpha-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-label={priceMode === "buyer_offer" ? (isAr ? "تقديم عرض سعر" : "Make a Price Offer") : (isAr ? "شراء USDT" : "Buy USDT")} className="alpha-modal-panel flex max-h-[92vh] w-full max-w-[700px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0B0B0B]/95 shadow-[0_24px_80px_rgba(0,0,0,0.5)]">
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={priceMode === "buyer_offer" ? (isAr ? "تقديم عرض سعر" : "Make a Price Offer") : (isAr ? "شراء USDT" : "Buy USDT")} className="alpha-modal-panel flex max-h-[92vh] w-full max-w-[700px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0B0B0B]/95 shadow-[0_24px_80px_rgba(0,0,0,0.5)]">
         <div className={`flex shrink-0 items-start justify-between gap-3 px-5 pt-5 sm:px-6 ${isAr ? "flex-row-reverse" : ""}`}>
           <div>
             <h3 className="text-2xl font-semibold">{currencyText(priceMode === "buyer_offer" ? (isAr ? "قدّم عرض سعر" : "Make a Price Offer") : (isAr ? "شراء USDT" : "Buy USDT"))}</h3>
@@ -216,7 +247,14 @@ export function PurchaseListingDialog({
           </button>
         </div>
 
-        {!purchaseSubmitted ? (
+        {buyerBlock && !purchaseSubmitted ? (
+          <div className="space-y-3 overflow-y-auto px-5 pb-5 pt-4 sm:px-6" role="status">
+            <BuyerRequestNotice block={buyerBlock} isAr={isAr} />
+            <Button type="button" className="min-h-11 w-full" variant="exchange-secondary" disabled={isSubmittingPurchase} onClick={onClose}>
+              {isAr ? "العودة إلى العروض" : "Back to listings"}
+            </Button>
+          </div>
+        ) : !purchaseSubmitted ? (
           <>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-4 pt-4 sm:px-6">
               <div className="rounded-2xl border border-white/10 bg-black/25 p-3">
@@ -267,7 +305,7 @@ export function PurchaseListingDialog({
                 <p className="commission-notice mt-2 text-xs text-[#D1D5DB]">{currencyText(isAr ? "يشمل عمولتك 1%. تستلم كامل كمية USDT." : "Includes your 1% fee. You receive the full USDT amount.")}</p>
               </div>
 
-              <form id="buy-usdt-form" className="grid gap-3" onSubmit={onSubmit}>
+              <form id="buy-usdt-form" className="grid gap-3" onSubmit={event => purchaseDisabled ? event.preventDefault() : onSubmit(event)}>
                 <div className="rounded-2xl border border-white/10 bg-black/20 p-4 text-sm text-[#D1D5DB]">
                   <p className="text-xs uppercase tracking-[0.14em] text-[#9CA3AF]">{isAr ? "اختر طريقة الدفع" : "Choose payment method"}</p>
                   <div className="mt-3 grid gap-2 md:grid-cols-3">
@@ -294,12 +332,12 @@ export function PurchaseListingDialog({
                     const cash = normalizeCardlessDigits(event.target.value).replace(/[,٬\s]/g, "");
                     if (!/^\d*$/.test(cash)) return;
                     onBuyerDetailsChange?.({ cardlessIlsAmount: cash, usdtAmount: calculateCardlessUsdtAmount(cash, cardlessPrice, true) ?? "" });
-                  }} className="currency-money" aria-invalid={cardlessCashUnavailable || undefined} aria-describedby="cardless-amount-help" />
+                  }} className="currency-money" aria-invalid={cardlessCashUnavailable || undefined} aria-describedby="cardless-amount-help buyer-amount-help" />
                   <label htmlFor="cardless-ils-amount" className="text-sm font-medium">{currencyText(isAr ? "مبلغ رمز السحب بالشيكل" : "Withdrawal code amount in ILS")}</label>
                   <select id="cardless-ils-amount" required disabled={isSubmittingPurchase} dir="ltr" style={{ colorScheme: "dark" }} className="currency-money min-h-11 w-full rounded-lg border border-white/20 bg-[#111] px-3 text-white" value={buyerInfo.cardlessIlsAmount ?? ""} onChange={(event) => {
                     const option = cardlessCashOptions.find((item) => item.ilsAmount === event.target.value);
                     onBuyerDetailsChange?.({ cardlessIlsAmount: event.target.value, usdtAmount: option?.usdtAmount ?? "" });
-                  }} aria-invalid={cardlessCashUnavailable || undefined} aria-describedby="cardless-amount-help">
+                  }} aria-invalid={cardlessCashUnavailable || undefined} aria-describedby="cardless-amount-help buyer-amount-help">
                     <option className="currency-money" value="">{isAr ? "اختر مبلغ السحب من البنك" : "Select the bank withdrawal amount"}</option>
                     {cardlessCashUnavailable ? <option className="currency-money" value={buyerInfo.cardlessIlsAmount} disabled>{formatIls(Number(buyerInfo.cardlessIlsAmount))} — {isAr ? "غير متاح لهذا العرض" : "Unavailable for this listing"}</option> : null}
                     {cardlessCashOptions.map((option) => <option key={option.ilsAmount} value={option.ilsAmount}>{formatMoneyNumber(`₪${option.ilsAmount} · ${option.usdtAmount} USDT`)}</option>)}
@@ -315,7 +353,30 @@ export function PurchaseListingDialog({
                       <p className="commission-notice">{currencyText(isAr ? `قبل العمولة: ₪${buyerInfo.cardlessIlsAmount} ÷ ₪${cardlessPrice} = ${cashBeforeFeeUsdt} USDT` : `Before fee: ₪${buyerInfo.cardlessIlsAmount} ÷ ₪${cardlessPrice} = ${cashBeforeFeeUsdt} USDT`)}</p>
                       <p className="commission-notice">{currencyText(isAr ? `تستلم ${buyerInfo.usdtAmount} USDT. مبلغ السحب يشمل عمولة المشتري 1%.` : `You receive ${buyerInfo.usdtAmount} USDT. Your withdrawal amount includes the buyer’s 1% fee.`)}</p>
                     </div> : null}
-                    <p id="buyer-amount-help" className={`text-xs ${buyerTradeAmountInvalid ? "text-red-300" : "text-[#9CA3AF]"}`}>{buyerTradeAmountInvalid ? "⚠ " : ""}{isAr ? "حدود الصفقة" : "Trade limits"}: {currencyText(`${selectedMinTrade.toLocaleString("en-US", { maximumFractionDigits: 6 })} - ${selectedMaxTrade.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`, { preserveMoneyPrecision: true })}</p>
+                    <div id="buyer-amount-help" className="space-y-1 text-sm">
+                      {!noTradeRange ? <p className="text-[#D1D5DB]">
+                        {isAr ? "حدود الصفقة (الأدنى – الأقصى)" : "Trade limits (min – max)"}{" "}
+                        <bdi dir="ltr">{currencyText(`${selectedMinTrade.toLocaleString("en-US", { maximumFractionDigits: 6 })} - ${selectedMaxTrade.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDT`, { preserveMoneyPrecision: true })}</bdi>
+                      </p> : null}
+                      <p role="status" aria-live="polite" className="text-red-300">
+                        {amountGuidance ? currencyText(amountGuidance, { preserveMoneyPrecision: true }) : null}
+                      </p>
+                    </div>
+                    {amountGuidance || cardlessCashUnavailable || (isCardless && !cardlessCashOptions.length) ? (
+                      <div className="flex flex-wrap gap-2">
+                        {!isCardless && !noTradeRange && amountGuidance ? (
+                          <Button type="button" variant="exchange-secondary" className="min-h-11" disabled={isSubmittingPurchase} onClick={() => {
+                            onBuyerAmountChange(String(limitToUse));
+                            document.getElementById("buyer-usdt-amount")?.focus();
+                          }}>
+                            {currencyText(isAr ? `استخدم ${limitText} USDT` : `Use ${limitText} USDT`, { preserveMoneyPrecision: true })}
+                          </Button>
+                        ) : null}
+                        <button type="button" className="min-h-11 text-sm text-[#A9D8F3] underline underline-offset-2" onClick={onClose} disabled={isSubmittingPurchase}>
+                          {isAr ? "العودة إلى العروض" : "Back to listings"}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                   {priceMode === "buyer_offer" ? (
                     <div className="space-y-2 md:col-span-3">

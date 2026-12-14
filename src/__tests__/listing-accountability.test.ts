@@ -145,7 +145,7 @@ async function createApprovedListing(amount: string, price: string, sellerId: st
     network: "TRC20",
     paymentMethods: ["Bank Transfer"],
     bankName: "Bank Hapoalim",
-    minimumTrade: "100",
+    minimumTrade: "200",
     maximumTrade: amount,
     responseTime: "5 min",
     acceptedCommissionPolicy: true,
@@ -521,7 +521,7 @@ describe("listing accountability: reason + audit + reliability", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -531,11 +531,11 @@ describe("listing accountability: reason + audit + reliability", () => {
   });
 
   it("blocks a replacement immediately after the seller's only sale and permits it after settlement", async () => {
-    const listing = await createApprovedListing("100", "3.30");
+    const listing = await createApprovedListing("200", "3.30");
     await updateMarketplaceListingForSeller({ listingId: listing.id, sellerId: SELLER_ID, actorUserId: SELLER_ID,
       paymentMethods: ["Face-to-Face (Meet in Person)"] });
     const { request } = await createPurchaseRequest({
-      listingId: listing.id, buyerId: BUYER_ID, actorUserId: BUYER_ID, usdtAmount: "100",
+      listingId: listing.id, buyerId: BUYER_ID, actorUserId: BUYER_ID, usdtAmount: "200",
       buyerName: "Buyer", buyerWhatsapp: "+972500000000", buyerNotes: "",
       paymentMethod: "Face-to-Face (Meet in Person)", safetyAcknowledged: true, buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
     });
@@ -550,9 +550,9 @@ describe("listing accountability: reason + audit + reliability", () => {
     expect(db.commissionRecords[0]).toMatchObject({ sellerId: SELLER_ID, paymentStatus: "pending" });
     expect(Date.now() - new Date(completion.request.completedAt!).getTime()).toBeLessThan(86400000);
     expect(await getSellerListingWorkspaceSummary(SELLER_ID)).toMatchObject({ openListingCount: 0, openTradeCount: 0, canCreateListing: false });
-    await expect(createApprovedListing("100", "3.30")).rejects.toThrow(/Pay all outstanding commission first/);
+    await expect(createApprovedListing("200", "3.30")).rejects.toThrow(/Pay all outstanding commission first/);
     await updateCommissionPaymentStatus({ commissionId: db.commissionRecords[0].id, actorUserId: OWNER_ID, paymentStatus: "paid", paymentVerificationStatus: "verified", reason: "Verified fixture payment" });
-    await expect(createApprovedListing("100", "3.30")).resolves.toBeDefined();
+    await expect(createApprovedListing("200", "3.30")).resolves.toBeDefined();
   });
 
   it.each([
@@ -749,7 +749,7 @@ describe("listing accountability: reason + audit + reliability", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       notes: "Email seller@example.test",
@@ -765,7 +765,7 @@ describe("listing accountability: reason + audit + reliability", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
+      minimumTrade: "200",
       maximumTrade: "1000",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -970,7 +970,7 @@ describe("listing accountability: reason + audit + reliability", () => {
     await expect(createPurchaseRequest({
       buyerId: BUYER_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Buyer",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Bank Transfer",

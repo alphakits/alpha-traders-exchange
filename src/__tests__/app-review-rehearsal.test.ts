@@ -157,7 +157,7 @@ async function createApprovedReviewListing(paymentMethods = ["Bank Transfer"]) {
     paymentMethods,
     bankAccountId: bankAccount.id,
     bankName: "Bank Hapoalim",
-    minimumTrade: "50",
+    minimumTrade: "200",
     maximumTrade: "1000",
     notes: FIXTURE_NOTICE,
     sellerDescription: "Fictional approved seller used only for the App Review rehearsal.",
@@ -172,7 +172,7 @@ function purchaseInput(listingId: string) {
   return {
     buyerId: BUYER_ID,
     listingId,
-    usdtAmount: "100",
+    usdtAmount: "200",
     buyerName: "App Review Buyer",
     buyerReceivingWalletAddress: REVIEW_WALLET,
     paymentMethod: "Bank Transfer",
@@ -206,7 +206,7 @@ describe("full Exchange App Review rehearsal", () => {
       priceMode: "buyer_offer",
       listingPriceAtRequest: "3.30",
       pricePerUsdt: "3.05",
-      fiatAmount: "305.00",
+      fiatAmount: "610.00",
     });
     await expect(getTradeRoomBankDetails({
       purchaseRequestId: created.request.id,
@@ -220,7 +220,7 @@ describe("full Exchange App Review rehearsal", () => {
       actorRole: "approved_seller",
       nextStatus: "accepted",
     });
-    expect(accepted.request).toMatchObject({ status: "accepted", pricePerUsdt: "3.05", fiatAmount: "305.00" });
+    expect(accepted.request).toMatchObject({ status: "accepted", pricePerUsdt: "3.05", fiatAmount: "610.00" });
 
     const bankDetails = await getTradeRoomBankDetails({
       purchaseRequestId: created.request.id,
@@ -329,9 +329,9 @@ describe("full Exchange App Review rehearsal", () => {
     const saved = snapshot();
     const savedListing = saved.marketplaceListings.find((entry) => entry.id === listing.id);
     const savedRequest = saved.purchaseRequests.find((entry) => entry.id === created.request.id);
-    expect(savedListing).toMatchObject({ availableAmount: "900", status: "active", activeTradeRequestId: undefined });
+    expect(savedListing).toMatchObject({ availableAmount: "800", status: "active", activeTradeRequestId: undefined });
     expect((await getCommissionRecordsForAdmin()).find((entry) => entry.purchaseRequestId === created.request.id))
-      .toMatchObject({ paymentStatus: "pending", sellerFeeAmount: 1, buyerFeeCollectedAmount: 0, commissionAmount: 1 });
+      .toMatchObject({ paymentStatus: "pending", sellerFeeAmount: 2, buyerFeeCollectedAmount: 0, commissionAmount: 2 });
     expect(savedRequest?.timeline.map((entry) => entry.type)).toEqual(expect.arrayContaining([
       "price_offer_submitted",
       "price_offer_accepted",
@@ -361,8 +361,8 @@ describe("full Exchange App Review rehearsal", () => {
     ]);
     const created = await createPurchaseRequest({
       ...purchaseInput(listing.id),
-      paymentMethod: "Cardless ATM Withdrawal", usdtAmount: "90.909091",
-      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "id_number", cardlessVerificationValue: "012345678", cardlessIlsAmount: "300",
+      paymentMethod: "Cardless ATM Withdrawal", usdtAmount: "272.727273",
+      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "id_number", cardlessVerificationValue: "012345678", cardlessIlsAmount: "900",
     });
     expect(created.request).toMatchObject({
       status: "pending",
@@ -405,7 +405,7 @@ describe("full Exchange App Review rehearsal", () => {
       markMessagesRead: false,
     });
     expect(sellerRoomWithProtectedCode.messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ message: "ILS amount: 300.00\nCardless withdrawal code: 482913\nID number: 012345678" }),
+      expect.objectContaining({ message: "ILS amount: 900.00\nCardless withdrawal code: 482913\nID number: 012345678" }),
     ]));
     await updatePurchaseRequestStatus({
       requestId: created.request.id,
@@ -460,7 +460,7 @@ describe("full Exchange App Review rehearsal", () => {
 
     const commission = (await getCommissionRecordsForAdmin())
       .find((entry) => entry.purchaseRequestId === created.request.id);
-    expect(commission).toMatchObject({ paymentStatus: "pending", commissionAmount: 0.909091, commissionCalculationVersion: "usdt_6dp_v2" });
+    expect(commission).toMatchObject({ paymentStatus: "pending", commissionAmount: 2.727273, commissionCalculationVersion: "usdt_6dp_v2" });
     await updateCommissionPaymentStatus({
       commissionId: commission!.id,
       actorUserId: OWNER_ID,
@@ -470,7 +470,7 @@ describe("full Exchange App Review rehearsal", () => {
 
     const saved = snapshot();
     expect(saved.marketplaceListings.find((entry) => entry.id === listing.id)).toMatchObject({
-      availableAmount: "909.090909",
+      availableAmount: "727.272727",
       status: "active",
       activeTradeRequestId: undefined,
     });
@@ -492,7 +492,7 @@ describe("full Exchange App Review rehearsal", () => {
         "commission_paid",
       ]));
     expect((await getCommissionRecordsForAdmin()).filter((entry) => entry.purchaseRequestId === created.request.id))
-      .toEqual([expect.objectContaining({ paymentStatus: "paid", commissionAmount: 0.909091 })]);
+      .toEqual([expect.objectContaining({ paymentStatus: "paid", commissionAmount: 2.727273 })]);
     expect(saved.purchaseRequests.find((entry) => entry.id === created.request.id)).toMatchObject({
       buyerReview: { rating: 5 },
       sellerResponse: { message: "Thank you for completing the Cardless ATM trade." },

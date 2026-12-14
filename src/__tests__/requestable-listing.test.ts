@@ -18,8 +18,8 @@ describe("requestable listing counts", () => {
     expect(isRequestableMarketplaceListing(listing({ status }), undefined, now)).toBe(false);
   });
   it("uses the unreserved balance and executable trade limits", () => {
-    expect(isRequestableMarketplaceListing(listing(), "100", now)).toBe(true);
-    expect(isRequestableMarketplaceListing(listing(), "99.999999", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(listing(), "200", now)).toBe(true);
+    expect(isRequestableMarketplaceListing(listing(), "199.999999", now)).toBe(false);
     expect(isRequestableMarketplaceListing(listing(), "0", now)).toBe(false);
     expect(isRequestableMarketplaceListing(listing({ maximumTrade: "50" }), "900", now)).toBe(false);
   });
@@ -40,10 +40,10 @@ describe("requestable listing counts", () => {
   it("requires a cash step within the seller range for ATM-only listings", () => {
     const atm = listing({ price: "3.20", paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"] });
     expect(isRequestableMarketplaceListing(atm, "31", now)).toBe(false);
-    expect(isRequestableMarketplaceListing(atm, "123.762375", now)).toBe(false);
-    expect(isRequestableMarketplaceListing(atm, "123.762376", now)).toBe(true);
+    expect(isRequestableMarketplaceListing(atm, "216.584157", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(atm, "216.584158", now)).toBe(true);
     expect(isRequestableMarketplaceListing({ ...atm, maximumTrade: "101" }, "500", now)).toBe(false);
-    expect(isRequestableMarketplaceListing({ ...atm, minimumTrade: "0" }, "31", now)).toBe(true);
+    expect(isRequestableMarketplaceListing({ ...atm, minimumTrade: "0" }, "31", now)).toBe(false);
   });
   it("preserves exact limits and other payment methods when no ATM code fits", () => {
     const mixed = listing({ minimumTrade: "500", maximumTrade: "1,000", price: "3.20",

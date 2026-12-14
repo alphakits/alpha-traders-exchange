@@ -185,7 +185,7 @@ function makeListing() {
     network: "TRC20",
     paymentMethods: ["Face-to-Face (Meet in Person)"],
     paymentMethod: "Face-to-Face (Meet in Person)",
-    minimumTrade: "50",
+    minimumTrade: "200",
     maximumTrade: "1500",
     expiresAt: iso(24 * 60 * 60 * 1000),
     notes: "",

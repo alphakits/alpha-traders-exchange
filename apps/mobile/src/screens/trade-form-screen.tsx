@@ -19,6 +19,7 @@ import {
   getWalletAddressValidationError,
   normalizeLocalizedDecimalInput,
   normalizeTradeAmountInput,
+  type MobileBuyerRequestConflict,
   type MobileTradeDetailResponse,
 } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
@@ -28,7 +29,9 @@ import {
   MobileApiError,
 } from "../api/mobile-api";
 import { useAuth } from "../auth/auth-context";
+import { refreshMobileBuyerActions } from "../query/private-query-cache";
 import { GoldButton } from "../components/gold-button";
+import { BuyerRequestNotice } from "../components/buyer-request-notice";
 import { useLocale } from "../i18n/locale-context";
 import { mobilePaymentMethodLabel } from "../trades/trade-labels";
 import {
@@ -71,9 +74,10 @@ export function TradeFormScreen({
   const { user, requestWithSession } = useAuth();
   const { locale, isRTL, t } = useLocale();
   const usdIlsRate = useUsdDisplayRate();
+  const listingKey = ["mobile-marketplace-listing", user?.id ?? "public", listingId, locale] as const;
   const market = useQuery({
     enabled: Boolean(listingId && user && isFocused),
-    queryKey: ["mobile-marketplace-listing", user?.id ?? "public", listingId, locale],
+    queryKey: listingKey,
     queryFn: ({ signal }) => requestWithSession((tokens, requestLocale) =>
       getMobileMarketplaceListing(listingId, requestLocale, signal, tokens)),
     staleTime: 0,
@@ -128,7 +132,7 @@ export function TradeFormScreen({
 
   useEffect(() => {
     if (!listing) return;
-    setAmount((current) => current || normalizeTradeAmountInput(listing.minimumTrade));
+    setAmount((current) => current || normalizeTradeAmountInput(String(getPurchaseMinimumTrade(listing.minimumTrade))));
     setPaymentMethod((current) => current || listing.paymentMethods[0] || "");
     if (mode === "offer") {
       const listingPrice = numericValue(canonicalListingPrice(listing.price));
@@ -174,14 +178,19 @@ export function TradeFormScreen({
   const amountRange = `${formatUsdtNumber(minimum)}–${formatUsdtNumber(maximum)} USDT`;
   const value = numericValue(amount);
   const withinRange = value > 0 && value >= minimum && value <= maximum;
+  const feasible = Number.isFinite(minimum) && maximum >= minimum;
+  const correction = value < minimum ? minimum : maximum;
+  const correctionText = formatUsdtNumber(correction);
   const cashOptions = useMemo(() => isCardless
     ? getCardlessCashAmountOptions(cardlessPrice, minimum, maximum, true) : [],
   [isCardless, cardlessPrice, minimum, maximum]);
   const cashRange = cashOptions.length === 0 ? "" : cashOptions.length === 1
     ? `₪${cashOptions[0]!.ilsAmount}`
     : `₪${cashOptions[0]!.ilsAmount}–₪${cashOptions[cashOptions.length - 1]!.ilsAmount}`;
+  const conflict = listing?.actions?.buyerRequestConflict;
+  const actionAllowed = !conflict && (mode === "offer" ? listing?.actions?.canMakeOffer : listing?.actions?.canBuyNow);
   const formIsValid = useMemo(() => {
-    if (!listing || listing.seller.isCurrentUser || !user || !paymentMethodAvailable || walletValidationError) return false;
+    if (!listing || !actionAllowed || listing.seller.isCurrentUser || !user || !paymentMethodAvailable || walletValidationError) return false;
     if (!withinRange || Number(buyerTotal) <= 0) return false;
     if (isFaceToFace && !safetyAcknowledged) return false;
     if (isCardless && (!isCardlessWithdrawalBank(withdrawalBank) || !parseCardlessWithdrawalDetails({ withdrawalCode, verificationKind, verificationValue }).ok
@@ -191,7 +200,7 @@ export function TradeFormScreen({
         || !validatePriceOffer(canonicalListingPrice(listing.price), canonicalOfferPrice).ok) return false;
     }
     return true;
-  }, [buyerTotal, withdrawalBank, cashAmount, withdrawalCode, verificationKind, verificationValue, isCardless, withinRange, canonicalOfferPrice, isFaceToFace, listing, mode, paymentMethodAvailable, safetyAcknowledged, user, walletValidationError]);
+  }, [actionAllowed, buyerTotal, withdrawalBank, cashAmount, withdrawalCode, verificationKind, verificationValue, isCardless, withinRange, canonicalOfferPrice, isFaceToFace, listing, mode, paymentMethodAvailable, safetyAcknowledged, user, walletValidationError]);
 
   const goBack = useCallback(() => {
     if (router.canGoBack()) router.back();
@@ -201,7 +210,14 @@ export function TradeFormScreen({
   async function submit() {
     const operationScope = renderedFormScope;
     if (!mountedRef.current || activeFormScopeRef.current !== operationScope || submissionScopeRef.current === operationScope) return;
-    if (!user || !listing || !formIsValid) {
+    // A native press queued before a refresh must not use the previous terms.
+    const current = queryClient.getQueryData<typeof market.data>(listingKey)?.listings[0];
+    if (!listing || current !== listing) return;
+    if (listing.expiresAt && !(Date.parse(listing.expiresAt) > Date.now())) {
+      setError(t("currentListingUnavailable"));
+      return;
+    }
+    if (!user || !formIsValid) {
       setError(t("invalidTradeForm"));
       return;
     }
@@ -264,9 +280,32 @@ export function TradeFormScreen({
       queryClient.setQueryData(tradeQueryKey, initialDetail);
       void queryClient.invalidateQueries({ queryKey: tradeQueryKey, refetchType: "none" });
       void queryClient.invalidateQueries({ queryKey: ["mobile-trades"] });
+      refreshMobileBuyerActions(queryClient, submittingUserId);
       router.replace({ pathname: "/trade/[requestId]", params: { requestId: response.trade.id } });
     } catch (caught) {
       if (mountedRef.current && activeFormScopeRef.current === operationScope) {
+        if (caught instanceof MobileApiError && (
+          caught.code === "ACTIVE_TRADE_EXISTS" || caught.code === "PURCHASE_REQUEST_ALREADY_SUBMITTED"
+        )) {
+          void queryClient.invalidateQueries({ queryKey: ["mobile-trades", submittingUserId] });
+          refreshMobileBuyerActions(queryClient, submittingUserId);
+          if (caught.code === "PURCHASE_REQUEST_ALREADY_SUBMITTED" && !caught.purchaseRequestId) {
+            router.replace("/(tabs)/trades");
+            return;
+          }
+          // The server can reject a queued purchase after another device wins the last slot.
+          const buyerRequestConflict: MobileBuyerRequestConflict = caught.code === "ACTIVE_TRADE_EXISTS"
+            ? { reason: "limit" }
+            : { reason: "same_seller", requestId: caught.purchaseRequestId! };
+          queryClient.setQueryData<typeof market.data>(listingKey, current => current && ({
+            ...current,
+            listings: current.listings.map(row => ({
+              ...row,
+              actions: { ...row.actions, canBuyNow: false, canMakeOffer: false, buyerRequestConflict },
+            })),
+          }));
+          return;
+        }
         setError(caught instanceof MobileApiError ? formatFinancialText(caught.message, usdIlsRate) : t("genericError"));
       }
     } finally {
@@ -297,13 +336,15 @@ export function TradeFormScreen({
     );
   }
 
-  if (!listing || listing.seller.isCurrentUser) {
+  if (!listing || listing.seller.isCurrentUser || !actionAllowed || !feasible) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.unavailable}>
-          <Text accessibilityRole="alert" style={[styles.title, isRTL && styles.rtlText]}>
-            {listing?.seller.isCurrentUser ? t("ownListingTradeBlocked") : t("currentListingUnavailable")}
-          </Text>
+          {conflict ? <BuyerRequestNotice conflict={conflict} replace /> : (
+            <Text accessibilityRole="alert" style={[styles.title, isRTL && styles.rtlText]}>
+              {listing?.seller.isCurrentUser ? t("ownListingTradeBlocked") : t("currentListingUnavailable")}
+            </Text>
+          )}
           <GoldButton onPress={goBack} variant="outline">{t("back")}</GoldButton>
         </View>
       </SafeAreaView>
@@ -341,12 +382,24 @@ export function TradeFormScreen({
               editable={!isSubmitting && !isCardless}
               inputMode="decimal"
               onChangeText={(value) => setAmount(normalizeTradeAmountInput(value))}
-              placeholder={isCardless ? "—" : listing.minimumTrade}
+              placeholder={isCardless ? "—" : String(minimum)}
               placeholderTextColor={colors.textMuted}
               style={[styles.input, isRTL && styles.inputRtl]}
               value={amount}
             />
-            <Text style={[!isCardless && amount && !withinRange ? styles.fieldError : styles.hint, isRTL && styles.rtlText]}>{t("amountHint")}: {amountRange}</Text>
+            <Text style={[styles.hint, isRTL && styles.rtlText]}>{t("amountHint")}: {amountRange}</Text>
+            {!isCardless && Boolean(amount) && !withinRange ? (
+              <View style={styles.field}>
+                <Text accessibilityRole="alert" style={[styles.fieldError, isRTL && styles.rtlText]}>
+                  {value < minimum
+                    ? (locale === "ar" ? `الحد الأدنى لهذا العرض هو ${correctionText} USDT.` : `The minimum for this listing is ${correctionText} USDT.`)
+                    : (locale === "ar" ? `الحد الأقصى المتاح هو ${correctionText} USDT.` : `The available maximum is ${correctionText} USDT.`)}
+                </Text>
+                <GoldButton variant="outline" disabled={isSubmitting} onPress={() => { setAmount(String(correction)); setError(null); }}>
+                  {locale === "ar" ? `استخدم ${correctionText} USDT` : `Use ${correctionText} USDT`}
+                </GoldButton>
+              </View>
+            ) : null}
           </View>
 
           {mode === "offer" ? (

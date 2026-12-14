@@ -65,6 +65,29 @@ describe("USDT request workspace", () => {
     expect(oldCard.textContent).toContain(locale === "ar" ? "رد على شروط طلب سابقة" : "Response to earlier request terms");
     expect(document.getElementById("offer-current-offer")?.textContent).toContain("₪16,412.50");
   });
+  it.each(["en", "ar"] as const)("keeps seller conflicts visible and only allows review of eligible responses in %s", async locale => {
+    const row: DemandView = { ...demand(), paymentMethod: "Bank Transfer", offers: [
+      { id: "blocked", listingId: "listing-one", price: "3.20", revision: 1, state: "open", sellerName: "AT-200", isMine: false, available: false, matchBlockCode: "PURCHASE_REQUEST_ALREADY_SUBMITTED" },
+      { id: "eligible", listingId: "listing-two", price: "3.25", revision: 1, state: "open", sellerName: "AT-300", isMine: false, available: true },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [row] })));
+    render(<UsdtRequestsWorkspace locale={locale} actorId="buyer" demandId={row.id} />);
+    await screen.findByText("AT-200");
+    const blocked = document.getElementById("offer-blocked")!;
+    expect(blocked.closest("details")).toBeNull();
+    expect(blocked.textContent).toContain(locale === "ar" ? "مع هذا البائع" : "with this seller");
+    expect(within(blocked).queryByRole("button")).toBeNull();
+    const review = screen.getByRole("button", { name: locale === "ar" ? "مراجعة الرد" : "Review response" });
+    expect(review.closest("article")?.id).toBe("offer-eligible");
+    fireEvent.click(review);
+    const formName = locale === "ar" ? "مراجعة الصفقة" : "Trade review";
+    expect(screen.getByRole("form", { name: formName })).toBeTruthy();
+    Object.assign(row.offers[1], { available: false, matchBlockCode: "ACTIVE_TRADE_EXISTS" });
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(screen.queryByRole("form", { name: formName })).toBeNull());
+    expect(document.getElementById("offer-eligible")!.textContent).toContain(locale === "ar" ? "بائعين مختلفين" : "different sellers");
+    expect(screen.queryByRole("button", { name: locale === "ar" ? "مراجعة الرد" : "Review response" })).toBeNull();
+  });
   it("keeps amount typing and the submitted value intact when the reveal frame runs late", async () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => frames.push(callback)));
@@ -303,6 +326,20 @@ describe("USDT request workspace", () => {
     time += 1000;
     await waitFor(() => expect((screen.getByRole("button", { name: "Open Trade Room" }) as HTMLButtonElement).disabled).toBe(true), { timeout: 2000 });
   });
+  it("explains how to correct a paused legacy amount without changing its price", async () => {
+    const row: DemandView = { ...demand(), paymentMethod: "Bank Transfer", amount: "199.999999", state: "paused" };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...base, requests: [row] })));
+    render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId={row.id} />);
+    expect(await screen.findByRole("heading", { name: "Review the request amount" })).toBeTruthy();
+    expect(screen.getByTestId("next-step-panel").textContent).toContain("at least 200.00 USDT");
+    expect(screen.getByRole("heading", { name: "199.999999 USDT" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit request" }));
+    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Requested price per USDT (ILS)") as HTMLInputElement).value).toBe("3.30");
+    fireEvent.change(screen.getByLabelText("Amount (USDT)"), { target: { value: "200" } });
+    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("keeps the ATM cash value selected when editing a request", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...base, requests: [demand()] })));
     render(<UsdtRequestsWorkspace locale="en" actorId="buyer" demandId="demand-one" />);

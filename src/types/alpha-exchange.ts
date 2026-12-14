@@ -513,6 +513,9 @@ export interface MarketplaceListing {
   approvalStatus?: ListingApprovalStatus;
   activeTradeRequestId?: string;
   sellerActiveTradeCount?: number;
+  /** Viewer-only marketplace fields, never persisted to the seller's listing. */
+  viewerBuyerRequestCount?: number;
+  viewerBuyerRequestId?: string;
   newRequestBlockReason?: "commission_due" | "trade_limit" | "inventory_reserved";
   lockedAt?: string;
   ownerReviewReason?: string;

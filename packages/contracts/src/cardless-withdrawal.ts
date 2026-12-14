@@ -1,5 +1,5 @@
 import { calculateTradePaymentTotal } from "./marketplace-fees";
-import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount } from "./trade-amount";
+import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, effectiveListingMinimum } from "./trade-amount";
 
 export type CardlessVerificationKind = "id_number" | "date_of_birth";
 
@@ -19,7 +19,7 @@ export function parseCardlessCashAmount(value: unknown) {
 
 /** The seller's USDT floor applies after conversion, including ATM and mixed listings. */
 export function getPurchaseMinimumTrade(listedMinimum: string | number) {
-  const minimum = canonicalizeNonNegativeTradeAmount(listedMinimum);
+  const minimum = effectiveListingMinimum(listedMinimum);
   return minimum === null ? Number.POSITIVE_INFINITY : Number(minimum);
 }
 

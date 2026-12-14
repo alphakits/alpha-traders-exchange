@@ -1,7 +1,7 @@
-import { isDemandReservedTrade, MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
-import { subtractTradeAmounts, listingAmountIssue } from "@/lib/trade-amount";
+import { getBuyerRequestConflict, isDemandReservedTrade, MAX_BUYER_ACTIVE_REQUESTS, MAX_SELLER_ACTIVE_TRADES } from "@/lib/requestable-listing";
+import { isTradeAmountLessThan, subtractTradeAmounts, listingAmountIssue } from "@/lib/trade-amount";
 import { z } from "zod";
-import { isSellerCounterPrice, calculateTradePaymentTotal, canonicalizeTradeAmount, getIlsReferencePriceBounds, parseCardlessCashAmount } from "@alpha-traders/contracts";
+import { MINIMUM_LISTING_USDT, isSellerCounterPrice, calculateTradePaymentTotal, canonicalizeTradeAmount, getIlsReferencePriceBounds, parseCardlessCashAmount } from "@alpha-traders/contracts";
 import type { AlphaExchangeDb, AlphaExchangeUser, MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
 import type { DemandTerms, UsdtDemand } from "@/types/usdt-demand";
 import type { MarketSnapshot } from "@/types/market";
@@ -116,7 +116,13 @@ export function assertDemandPrice(price: string, market: MarketSnapshot, now = D
   if (!result.success || Number(result.data) < Number(reference.minimum) || Number(result.data) > Number(reference.maximum)) throw new DemandError("PRICE_OUTSIDE_BAND", `Price must be between ₪${reference.minimum} and ₪${reference.maximum}.`);
   return result.data;
 }
+function meetsDemandMinimum(amount: string) {
+  return isTradeAmountLessThan(amount, String(MINIMUM_LISTING_USDT)) === false;
+}
 export function assertDemandTerms(terms: DemandTerms, market: MarketSnapshot, now = Date.now()) {
+  if (!meetsDemandMinimum(terms.amount)) {
+    throw new DemandError("MINIMUM_REQUEST_AMOUNT", `Request at least ${MINIMUM_LISTING_USDT} USDT.`, 400);
+  }
   assertDemandPrice(terms.price, market, now, terms);
   const total = calculateTradePaymentTotal(terms.amount, terms.price, true);
   if (!total || Number(total) < 0.01) throw new DemandError(terms.currency === "USD" ? "USD_AMOUNT_INVALID" : "AMOUNT_INVALID", `The payment total must be at least ${terms.currency === "USD" ? "USD " : "₪"}0.01.`);
@@ -138,6 +144,8 @@ export function demandState(db: AlphaExchangeDb, demand: UsdtDemand, market: Mar
   }
   if (demand.state !== "open") return demand.state;
   if (demandExpiresAtMs(demand) <= now) return "expired" as const;
+  // Keep old matches and history intact. Owners can edit or cancel an undersized open request.
+  if (!meetsDemandMinimum(demand.amount)) return "paused" as const;
   try { assertDemandPrice(demand.price, market, now, demand); } catch { return "paused" as const; }
   return "open" as const;
 }
@@ -171,6 +179,13 @@ export function assertDemandResponsePrice(demand: UsdtDemand, listing: Marketpla
   }
 }
 
+// A seller response is only a quote. Reserve a buyer slot when the buyer selects it.
+export function demandMatchBlockCode(db: AlphaExchangeDb, buyerId: string, sellerId: string, excludingTrade?: string) {
+  const conflict = getBuyerRequestConflict(db.purchaseRequests, buyerId, sellerId, excludingTrade);
+  if (!conflict) return undefined;
+  return conflict.reason === "same_seller" ? "PURCHASE_REQUEST_ALREADY_SUBMITTED" as const : "ACTIVE_TRADE_EXISTS" as const;
+}
+
 export type DemandMatchInput = { buyerId: string; demandId: string; offerId: string; revision: number; listingId: string; amount: string; paymentMethod?: string; network?: string; currency?: string; bankTransferProvider?: string };
 export function validateDemandMatch(db: AlphaExchangeDb, input: DemandMatchInput, market: MarketSnapshot, excludingTrade?: string) {
   assertDemandEnabled();
@@ -190,12 +205,17 @@ export function validateDemandMatch(db: AlphaExchangeDb, input: DemandMatchInput
   assertDemandListing(db, demand, listing, excludingTrade);
   if (listing.sellerId !== offer.sellerId || listing.updatedAt !== offer.listingUpdatedAt) throw new DemandError("LISTING_CHANGED", "The seller changed this listing. Ask for an updated response.");
   assertDemandResponsePrice(demand, listing, offer.price);
+  const conflict = demandMatchBlockCode(db, input.buyerId, listing.sellerId, excludingTrade);
+  if (conflict) throw new DemandError(conflict, conflict === "PURCHASE_REQUEST_ALREADY_SUBMITTED"
+    ? "You already have an open request or trade with this seller."
+    : `You can have up to ${MAX_BUYER_ACTIVE_REQUESTS} open requests or trades with different sellers. Finish or cancel one first.`);
   return { demand, offer };
 }
 export function commitDemandMatch(db: AlphaExchangeDb, input: DemandMatchInput, market: MarketSnapshot, trade: PurchaseRequest) {
   const { demand, offer } = validateDemandMatch(db, input, market, trade.id);
-  if (trade.pricePerUsdt !== offer.price || trade.feePolicyVersion !== "buyer_seller_1pct_v1" || trade.currency !== (demand.currency ?? "ILS")
-    || (trade.bankTransferProvider ?? "israeli_bank") !== (demand.bankTransferProvider ?? "israeli_bank")) throw new DemandError("TERMS_CHANGED", "Review the seller price, currency, provider and buyer fee.");
+  if (canonicalizeTradeAmount(trade.usdtAmount) !== canonicalizeTradeAmount(demand.amount)
+    || trade.pricePerUsdt !== offer.price || trade.feePolicyVersion !== "buyer_seller_1pct_v1" || trade.currency !== (demand.currency ?? "ILS")
+    || (trade.bankTransferProvider ?? "israeli_bank") !== (demand.bankTransferProvider ?? "israeli_bank")) throw new DemandError("TERMS_CHANGED", "Review the amount, seller price, currency, provider and buyer fee.");
   demand.state = "matched";
   demand.purchaseRequestId = trade.id;
   demand.acceptedOfferId = offer.id;

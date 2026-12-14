@@ -443,6 +443,33 @@ describe("seller trade limits", () => {
     expect(send.disabled).toBe(false);
   });
 
+  it("blocks only counter acceptance while the seller is full and recovers when a slot opens", () => {
+    const request = { ...base, termsProposal: { id: "counter", kind: "counter_offer" as const, status: "pending" as const,
+      usdtAmount: "250", pricePerUsdt: "3.10", fiatAmount: "775.00", createdAt: base.updatedAt } };
+    const props = { request, isAr: false, onUpdated: vi.fn() };
+    const issue = "The seller has reached the active trade limit.";
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { rerender } = render(<TradeTermsPanel {...props} actorId="buyer" sellerCapacityIssue={issue} />);
+    const accept = screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    fireEvent.click(accept);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.getByText(/active trade limit/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Decline proposal" }) as HTMLButtonElement).disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="buyer" sellerCapacityIssue={null} />);
+    expect(accept.disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="seller" sellerCapacityIssue={issue} />);
+    expect((screen.getByRole("button", { name: "Withdraw proposal" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("allows confirming an amount correction without consuming another seller slot", () => {
+    const request = { ...base, priceMode: "listing_price" as const, termsProposal: { id: "correction", kind: "amount_correction" as const,
+      status: "pending" as const, usdtAmount: "200", pricePerUsdt: "3.00", fiatAmount: "600.00", createdAt: base.updatedAt } };
+    render(<TradeTermsPanel request={request} actorId="buyer" isAr={false} onUpdated={vi.fn()} sellerCapacityIssue="Seller full" />);
+    expect((screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("locks acceptance after a limit change and preserves decline and withdrawal", () => {
     const request = { ...base, termsProposal: { id: "counter", kind: "counter_offer" as const, status: "pending" as const,
       usdtAmount: "499.999999", pricePerUsdt: "3.10", fiatAmount: "1550.00", createdAt: base.updatedAt } };

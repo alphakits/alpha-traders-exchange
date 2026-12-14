@@ -1,5 +1,14 @@
 import { formatMoneyNumber } from "./display-amount";
 
+/** Applies to new listings and requests. Historical settlement totals stay unchanged. */
+export const MINIMUM_LISTING_USDT = 200;
+
+export function effectiveListingMinimum(value: string | number | undefined) {
+  const minimum = canonicalizeNonNegativeTradeAmount(value);
+  if (minimum === null) return null;
+  return Number(minimum) < MINIMUM_LISTING_USDT ? String(MINIMUM_LISTING_USDT) : minimum;
+}
+
 export type LocalizedDecimalInputOptions = {
   maximumFractionDigits: number;
   maximumWholeDigits?: number;

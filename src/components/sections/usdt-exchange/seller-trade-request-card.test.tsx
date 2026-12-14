@@ -67,7 +67,7 @@ describe("compact seller trade requests", () => {
     ["ar", "listing_price", "Bank Leumi", "بنك السحب", "بنك لئومي", "قبول"],
     ["ar", "buyer_offer", "Bank Hapoalim", "بنك السحب", "بنك هبوعليم", "قبول عرض السعر"],
   ] as const)("shows the selected ATM bank before accepting a %s %s request", (locale, priceMode, bankName, label, bank, acceptLabel) => {
-    const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Cardless ATM Withdrawal", priceMode, bankName });
+    const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "400", fiatAmount: "1400", paymentMethod: "Cardless ATM Withdrawal", priceMode, bankName });
     const props = workspace({ locale, isAr: locale === "ar", sellerExpandedTradeId: null });
     const { rerender } = render(<SellerTradeRequestCard request={request} workspace={props} />);
     const bankValue = screen.getByText(bank, { exact: true });
@@ -166,7 +166,7 @@ describe("compact seller trade requests", () => {
   });
 
   it("preserves face-to-face acknowledgement and commission restrictions before accepting", () => {
-    const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Face-to-Face (Meet in Person)" });
+    const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "200", fiatAmount: "700", paymentMethod: "Face-to-Face (Meet in Person)" });
     const props = workspace();
     const { rerender } = render(<SellerTradeRequestCard request={request} workspace={props} />);
     expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(true);
@@ -214,6 +214,19 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
   }
+});
+
+it.each(["0", "125"])("applies the 200 floor to a legacy minimum of %s without blocking decline", minimumTrade => {
+  const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "199.999999" });
+  const listing = { availableAmount: "500", minimumTrade, maximumTrade: "500" } as MarketplaceListing;
+  const props = workspace({ myListingsById: new Map([[request.listingId, listing]]) });
+  const view = render(<SellerTradeRequestCard request={request} workspace={props} />);
+  expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toContain("200 USDT");
+  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
+  view.rerender(<SellerTradeRequestCard request={{ ...request, usdtAmount: "200" }} workspace={props} />);
+  expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("subtracts sibling reservations, keeps the request's own slot and releases cancelled stock", () => {

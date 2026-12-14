@@ -2,11 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { calculateCardlessUsdtAmount } from "@alpha-traders/contracts";
-import { demandTestDb, demandTestMarket, demandTestTerms, DEMAND_TEST_WALLET } from "@/test-utils/usdt-demand-fixtures";
+import { demandTestDb, demandTestListing, demandTestMarket, demandTestTerms, demandTestUser, DEMAND_TEST_WALLET } from "@/test-utils/usdt-demand-fixtures";
 import { assertDemandActor, assertDemandListing, assertDemandPrice, assertDemandTerms, canRespond, commitDemandMatch, DEMAND_TTL_MS, DEMAND_PUBLICATION_WINDOW_MS, demandState, validateDemandMatch } from "@/lib/usdt-demand-policy";
 import { createDemand, changeDemand, respondToDemand, readDemandWorkspace, withdrawDemandOffer } from "@/lib/usdt-demand-engine";
 import { publishDemand, offerDemand, editDemand } from "@/lib/usdt-demand-store";
-import { createPurchaseRequest, invalidateAlphaExchangeStoreCache } from "@/lib/alpha-exchange-store";
+import { createPurchaseRequest, invalidateAlphaExchangeStoreCache, updatePurchaseRequestStatus } from "@/lib/alpha-exchange-store";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import type { PurchaseRequest } from "@/types/alpha-exchange";
 
@@ -27,6 +27,64 @@ beforeEach(() => {
   invalidateAlphaExchangeStoreCache();
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+describe("minimum Buy Request amount", () => {
+  it.each(["Bank Transfer", "Face-to-Face (Meet in Person)"] as const)("checks six decimals on create, edit and renewal for %s", paymentMethod => {
+    const terms = { ...demandTestTerms(), paymentMethod, city: paymentMethod === "Bank Transfer" ? "" : "Haifa", amount: "199.999999" };
+    const market = demandTestMarket();
+    expect(() => createDemand(db, "buyer", { terms, operationId: randomUUID() }, market)).toThrow(/200 USDT/);
+    expect(db.usdtDemands).toHaveLength(0);
+    expect(db.notifications).toHaveLength(0);
+    const d = createDemand(db, "buyer", { terms: { ...terms, amount: "200.000000" }, operationId: randomUUID() }, market);
+    expect(d.amount).toBe("200");
+    expect(() => changeDemand(db, "buyer", d.id, { action: "edit", revision: 1, terms }, market)).toThrow(/200 USDT/);
+    expect(d.revision).toBe(1);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + DEMAND_TTL_MS);
+    expect(() => changeDemand(db, "buyer", d.id, { action: "renew", revision: 1, terms }, demandTestMarket())).toThrow(/200 USDT/);
+    expect(d.amount).toBe("200");
+  });
+
+  it("applies the minimum to the ATM quantity after the fee", () => {
+    const terms = { ...demandTestTerms(), price: "3.00", paymentMethod: "Cardless ATM Withdrawal" as const };
+    const fromCash = (cash: string) => assertDemandTerms({ ...terms, amount: calculateCardlessUsdtAmount(cash, terms.price, true)! }, demandTestMarket());
+    expect(() => fromCash("600")).toThrow(/200 USDT/);
+    expect(() => fromCash("700")).not.toThrow();
+  });
+
+  it("keeps undersized legacy requests editable but off the available feed and blocks stale offers", () => {
+    const d = publish();
+    const o = offer(d.id);
+    d.amount = "199.999999";
+    db.marketplaceListings[0].minimumTrade = "0";
+    const market = demandTestMarket();
+    expect(readDemandWorkspace(db, "seller", market, { scope: "available" }).requests).toEqual([]);
+    expect(readDemandWorkspace(db, "seller", market, { id: d.id }).listings).toEqual([]);
+    expect(readDemandWorkspace(db, "buyer", market, { id: d.id }).requests[0]).toMatchObject({ state: "paused", offers: [{ available: false }] });
+    expect(() => offer(d.id, "seller-two")).toThrow(/no longer open/);
+    expect(() => validateDemandMatch(db, { buyerId: "buyer", demandId: d.id, offerId: o.id, revision: 1, listingId: o.listingId,
+      amount: d.amount, paymentMethod: d.paymentMethod, network: d.network }, market)).toThrow(/200 USDT/);
+    changeDemand(db, "buyer", d.id, { action: "edit", revision: 1, terms: { ...demandTestTerms(), amount: "200" } }, market);
+    expect(demandState(db, d, market)).toBe("open");
+    expect(d.offers[0].state).toBe("superseded");
+    expect(readDemandWorkspace(db, "seller", market, { id: d.id }).listings).toHaveLength(1);
+    db.marketplaceListings[0].minimumTrade = "200.000001";
+    expect(readDemandWorkspace(db, "seller", market, { id: d.id }).listings).toEqual([]);
+  });
+
+  it("rejects a changed quantity on commit and preserves previously matched trades below the new floor", () => {
+    const d = publish();
+    const o = offer(d.id);
+    const trade = { id: "legacy", status: "accepted", usdtAmount: "199", pricePerUsdt: o.price, feePolicyVersion: "buyer_seller_1pct_v1", currency: "ILS" } as PurchaseRequest;
+    expect(() => commitDemandMatch(db, { buyerId: "buyer", demandId: d.id, offerId: o.id, revision: 1,
+      listingId: o.listingId, amount: d.amount, paymentMethod: d.paymentMethod, network: d.network }, demandTestMarket(), trade)).toThrow(/amount/);
+    expect(d.state).toBe("open");
+    Object.assign(d, { state: "matched", purchaseRequestId: trade.id, amount: trade.usdtAmount, acceptedOfferId: o.id });
+    db.purchaseRequests.push(trade);
+    expect(demandState(db, d, demandTestMarket())).toBe("matched");
+    expect(readDemandWorkspace(db, "buyer", demandTestMarket(), { id: d.id }).requests[0]).toMatchObject({ purchaseRequestId: trade.id, amount: "199" });
+  });
+});
 
 describe("request rules", () => {
   it.each(["2.85", "3.55"])("accepts the inclusive ±0.35 boundary %s", p => expect(assertDemandPrice(p, demandTestMarket())).toBe(p));
@@ -364,13 +422,17 @@ describe("canonical trade integration", () => {
     vi.setSystemTime(Date.parse(d.createdAt) + DEMAND_PUBLICATION_WINDOW_MS);
     await expect(publishDemand("buyer", { terms: demandTestTerms(), operationId: randomUUID() })).resolves.toMatchObject({ state: "open" });
   });
-  it("replays a published request after its trade was created while blocking a new publication", async () => {
+  it("replays a matched publication and keeps the separate publication cooldown", async () => {
+    vi.useFakeTimers();
     const { d, input } = await prepare(); await createPurchaseRequest(input);
     const retry = await publishDemand("buyer", { terms: demandTestTerms(), operationId: d.operationId });
     expect(retry).toMatchObject({ id: d.id, state: "matched" });
-    await expect(publishDemand("buyer", { terms: demandTestTerms(), operationId: randomUUID() })).rejects.toThrow(/current trade/);
+    const newPost = { terms: demandTestTerms(), operationId: randomUUID() };
+    await expect(publishDemand("buyer", newPost)).rejects.toMatchObject({ code: "REQUEST_COOLDOWN" });
+    vi.setSystemTime(Date.now() + 300_000);
+    await expect(publishDemand("buyer", newPost)).resolves.toMatchObject({ state: "open" });
     const stored = await (await getAlphaExchangeRepository()).loadSnapshot();
-    expect(stored.usdtDemands).toHaveLength(1); expect(stored.purchaseRequests).toHaveLength(1);
+    expect(stored.usdtDemands).toHaveLength(2); expect(stored.purchaseRequests).toHaveLength(1);
   });
   it("persists only one trade when competing seller responses are accepted simultaneously", async () => {
     const { d, input } = await prepare();
@@ -381,9 +443,68 @@ describe("canonical trade integration", () => {
     expect(stored.purchaseRequests).toHaveLength(1); expect(stored.usdtDemands?.[0].offers.filter(o => o.state === "accepted")).toHaveLength(1);
     expect(stored.usdtDemands?.[0].purchaseRequestId).toBe(stored.purchaseRequests[0].id);
   });
-  it("blocks ordinary purchase flow when a demand trade is already pending", async () => {
+  function directRequest(listingId: string) {
+    return { buyerId: "buyer", actorUserId: "buyer", buyerName: "Private buyer", listingId,
+      usdtAmount: "1000", buyerReceivingWalletAddress: DEMAND_TEST_WALLET, receivingNetwork: "TRC20",
+      paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" as const };
+  }
+  it("allows another seller after a demand match, but rejects another listing from the same seller", async () => {
+    globalThis.__alphaExchangeMemorySnapshot!.marketplaceListings.push({ ...demandTestListing("seller"), id: "another-listing" });
     const { input } = await prepare(); await createPurchaseRequest(input);
-    await expect(createPurchaseRequest({ ...input, listingId: "listing-seller-two", usdtDemandId: undefined, usdtDemandOfferId: undefined, usdtDemandRevision: undefined })).rejects.toThrow(/active trade/);
+    await expect(createPurchaseRequest(directRequest("another-listing"))).rejects.toMatchObject({ code: "PURCHASE_REQUEST_ALREADY_SUBMITTED" });
+    await expect(createPurchaseRequest(directRequest("listing-seller-two"))).resolves.toMatchObject({ request: { sellerId: "seller-two" } });
+    expect((await (await getAlphaExchangeRepository()).loadSnapshot()).purchaseRequests).toHaveLength(2);
+  });
+  it("counts a direct buy and a price offer, accepts a distinct third seller and replays the match at capacity", async () => {
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot!;
+    for (const id of ["seller-three", "seller-four"]) {
+      snapshot.users.push(demandTestUser(id, true));
+      snapshot.marketplaceListings.push(demandTestListing(id));
+    }
+    await createPurchaseRequest(directRequest("listing-seller-two"));
+    await createPurchaseRequest({ ...directRequest("listing-seller-three"), priceMode: "buyer_offer", offeredPrice: "3.10" });
+    const { input } = await prepare();
+    const matched = await createPurchaseRequest(input);
+    expect(matched.request).toMatchObject({ sellerId: "seller", status: "pending" });
+    await expect(createPurchaseRequest(input)).resolves.toMatchObject({ replayed: true, request: { id: matched.request.id } });
+    await expect(createPurchaseRequest(directRequest("listing-seller-four"))).rejects.toMatchObject({ code: "ACTIVE_TRADE_EXISTS" });
+    const stored = await (await getAlphaExchangeRepository()).loadSnapshot();
+    expect(stored.purchaseRequests.map(r => r.sellerId).sort()).toEqual(["seller", "seller-three", "seller-two"]);
+    expect(stored.usdtDemands?.[0].purchaseRequestId).toBe(matched.request.id);
+  });
+  it("blocks a stale seller response when the buyer opened a price offer on the seller's other listing", async () => {
+    globalThis.__alphaExchangeMemorySnapshot!.marketplaceListings.push({ ...demandTestListing("seller"), id: "another-listing" });
+    const { d, input } = await prepare();
+    const direct = await createPurchaseRequest({ ...directRequest("another-listing"), priceMode: "buyer_offer", offeredPrice: "3.10" });
+    await expect(createPurchaseRequest(input)).rejects.toMatchObject({ code: "PURCHASE_REQUEST_ALREADY_SUBMITTED" });
+    const stored = await (await getAlphaExchangeRepository()).loadSnapshot();
+    expect(stored.purchaseRequests).toHaveLength(1);
+    expect(stored.usdtDemands?.[0]).toMatchObject({ state: "open", offers: [{ state: "open" }] });
+    const buyer = readDemandWorkspace(stored, "buyer", demandTestMarket(), { id: d.id });
+    expect(buyer.requests[0].offers[0]).toMatchObject({ available: false, matchBlockCode: "PURCHASE_REQUEST_ALREADY_SUBMITTED" });
+    const seller = readDemandWorkspace(stored, "seller", demandTestMarket(), { id: d.id });
+    expect(seller.requests[0].offers[0].available).toBe(true);
+    expect(JSON.stringify(seller)).not.toContain("matchBlockCode");
+    expect(JSON.stringify(buyer)).not.toContain(direct.request.id);
+  });
+  it("allows an unbound publication at capacity but refuses a fourth match until a slot opens", async () => {
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot!;
+    for (const id of ["seller-three", "seller-four"]) {
+      snapshot.users.push(demandTestUser(id, true));
+      snapshot.marketplaceListings.push(demandTestListing(id));
+    }
+    for (const seller of ["seller-two", "seller-three", "seller-four"]) await createPurchaseRequest(directRequest("listing-" + seller));
+    const { d, input } = await prepare();
+    await expect(createPurchaseRequest(input)).rejects.toMatchObject({ code: "ACTIVE_TRADE_EXISTS" });
+    const stored = await (await getAlphaExchangeRepository()).loadSnapshot();
+    expect(stored.purchaseRequests).toHaveLength(3);
+    const view = readDemandWorkspace(stored, "buyer", demandTestMarket(), { id: d.id }).requests[0];
+    expect(view).toMatchObject({ state: "open", offers: [{ available: false, matchBlockCode: "ACTIVE_TRADE_EXISTS" }] });
+    await updatePurchaseRequestStatus({ requestId: stored.purchaseRequests[0].id, nextStatus: "cancelled", actorUserId: "buyer", actorRole: "buyer" });
+    const reopened = readDemandWorkspace(await (await getAlphaExchangeRepository()).loadSnapshot(), "buyer", demandTestMarket(), { id: d.id });
+    expect(reopened.requests[0].offers[0].available).toBe(true);
+    expect(reopened.requests[0].offers[0]).not.toHaveProperty("matchBlockCode");
+    await expect(createPurchaseRequest(input)).resolves.toMatchObject({ request: { sellerId: "seller", status: "pending" } });
   });
   it("rejects a disabled feature before storing anything", async () => {
     vi.stubEnv("ALPHA_USDT_REQUESTS_ENABLED", "0");

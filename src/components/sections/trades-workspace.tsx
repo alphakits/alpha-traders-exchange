@@ -59,11 +59,11 @@ export function TradeRequestGroups({ requests, userId, side, locale }: {
   </div>;
 }
 
-export function TradesWorkspace({ userId, sellerAccess, locale }: { userId: string; sellerAccess: boolean; locale: "en" | "ar" }) {
+export function TradesWorkspace({ userId, sellerAccess, locale, initialBuyerView = false }: { userId: string; sellerAccess: boolean; locale: "en" | "ar"; initialBuyerView?: boolean }) {
   const isAr = locale === "ar";
   const canonicalSession = useOptionalCanonicalSession();
   const activeUserId = canonicalSession ? canonicalSession.user?.id : userId;
-  const [side, setSide] = useState<TradeWorkspaceSide>(sellerAccess ? "seller" : "buyer");
+  const [side, setSide] = useState<TradeWorkspaceSide>(sellerAccess && !initialBuyerView ? "seller" : "buyer");
   const [data, setData] = useState<{ userId: string; requests: PurchaseRequest[] } | null>(null);
   const [error, setError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -107,6 +107,10 @@ export function TradesWorkspace({ userId, sellerAccess, locale }: { userId: stri
     {sellerAccess ? <div className="mb-6 flex gap-2" role="group" aria-label={isAr ? "نوع الصفقات" : "Trade side"}>
       <Button type="button" variant={side === "seller" ? "exchange" : "exchange-secondary"} aria-pressed={side === "seller"} onClick={() => setSide("seller")}>{isAr ? "مبيعاتي" : "My sales"}</Button>
       <Button type="button" variant={side === "buyer" ? "exchange" : "exchange-secondary"} aria-pressed={side === "buyer"} onClick={() => setSide("buyer")}>{isAr ? "مشترياتي" : "My purchases"}</Button>
+    </div> : null}
+    {side === "buyer" ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#D1D5DB]">
+      <p>{isAr ? "يمكنك فتح 3 طلبات مع بائعين مختلفين، بما فيها عروض الأسعار." : "You can have up to 3 open requests with different sellers, including price offers."}</p>
+      <Link href="/usdt-exchange#marketplace" className={buttonVariants({ variant: "exchange-secondary" })}>{isAr ? "تصفح البائعين" : "Browse sellers"}</Link>
     </div> : null}
     {error ? <p role="status" className="mb-4 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">{ownRequests ? (isAr ? "تعذر التحديث. تظهر آخر صفقات تم تحميلها؛ اضغط تحديث للمحاولة مجدداً." : "Could not refresh. Your last loaded trades are shown; use Refresh to retry.") : (isAr ? "تعذر تحميل الصفقات. اضغط تحديث للمحاولة مجدداً." : "Could not load trades. Use Refresh to retry.")}</p> : null}
     {ownRequests ? <TradeRequestGroups requests={ownRequests} userId={userId} side={sellerAccess ? side : "buyer"} locale={locale} /> : !error ? <p role="status" className="rounded-2xl border border-white/10 p-6 text-[#9CA3AF]">{isAr ? "جارٍ تحميل طلباتك…" : "Loading your requests…"}</p> : null}

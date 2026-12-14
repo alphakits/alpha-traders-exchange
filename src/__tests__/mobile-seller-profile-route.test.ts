@@ -42,6 +42,12 @@ beforeEach(() => {
       id: "listing-1",
       sellerId: "private-seller-id",
       currency: "ILS",
+      price: "3.10",
+      availableAmount: "1000",
+      minimumTrade: "420",
+      maximumTrade: "1000",
+      paymentMethod: "Bank Transfer",
+      paymentMethods: ["Bank Transfer"],
       status: "active",
       approvalStatus: "approved",
     },
@@ -143,6 +149,38 @@ describe("GET /api/mobile/v1/marketplace/listings/[listingId]/seller", () => {
     ]) {
       expect(serialized).not.toContain(value);
     }
+  });
+
+  it.each([
+    { sellerActiveTradeCount: 3 },
+    { newRequestBlockReason: "trade_limit" },
+    { status: "in_trade", availableAmount: "419.999999" },
+    { expiresAt: "2000-01-01T00:00:00Z" },
+  ])("keeps the profile visible without offering blocked trades (%j)", async state => {
+    const [listing] = await mocks.getMarketplaceListings();
+    mocks.getMarketplaceListings.mockResolvedValue([{ ...listing, ...state }]);
+    const response = await GET(request(), { params: Promise.resolve({ listingId: "listing-1" }) });
+    expect(response.status).toBe(200);
+    expect((await response.json()).seller).toMatchObject({ canBuyNow: false, canMakeOffer: false });
+  });
+
+  it.each([
+    { count: 2, id: undefined, conflict: undefined },
+    { count: 3, id: "request-1", conflict: { reason: "same_seller", requestId: "request-1" } },
+    { count: 3, id: undefined, conflict: { reason: "limit" } },
+  ])("uses the buyer's request limits for both profile actions (%o)", async ({ count, id, conflict }) => {
+    const [base] = await mocks.getMarketplaceListings();
+    mocks.requireMobileApiUser.mockResolvedValue({ user: { id: "buyer-1" } });
+    mocks.getMarketplaceListings.mockResolvedValue([{ ...base, viewerBuyerRequestCount: count, viewerBuyerRequestId: id }]);
+    const context = { params: Promise.resolve({ listingId: "listing-1" }) };
+    const response = await GET(request("listing-1", "token"), context);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const { seller } = await response.json();
+    expect(seller).toMatchObject({ canBuyNow: !conflict, canMakeOffer: !conflict });
+    expect(seller.buyerRequestConflict).toEqual(conflict);
+    const guest = await (await GET(request(), context)).json();
+    expect(guest.seller.buyerRequestConflict).toBeUndefined();
+    expect(JSON.stringify(guest)).not.toContain("request-1");
   });
 
   it("disables trade actions for the authenticated seller without exposing their identifier", async () => {

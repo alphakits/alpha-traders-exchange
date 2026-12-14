@@ -794,7 +794,7 @@ describe("guided cash-trade completion", () => {
   });
 
   it("keeps three shared-listing trades safe and visible while unpaid fees block every new acceptance", async () => {
-    const { listingId } = seedTrade({ status: "pending", amount: "100" });
+    const { listingId } = seedTrade({ status: "pending", amount: "200" });
     const db = currentSnapshot();
     const template = db.purchaseRequests[0];
     template.feePolicyVersion = "buyer_seller_1pct_v1";
@@ -807,7 +807,7 @@ describe("guided cash-trade completion", () => {
     await Promise.all(ids.slice(0, 3).map(requestId => updatePurchaseRequestStatus({ requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" })));
     await expect(updatePurchaseRequestStatus({ requestId: ids[3], actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted" })).rejects.toMatchObject({ code: "SELLER_TRADE_LIMIT" });
     let cards = await getMarketplaceListings("active", currentSnapshot());
-    expect(cards.find(card => card.id === listingId)).toMatchObject({ sellerActiveTradeCount: 3, availableAmount: "700", newRequestBlockReason: "trade_limit" });
+    expect(cards.find(card => card.id === listingId)).toMatchObject({ sellerActiveTradeCount: 3, availableAmount: "400", newRequestBlockReason: "trade_limit" });
     for (const requestId of ids.slice(0, 3)) {
       const request = currentSnapshot().purchaseRequests.find(item => item.id === requestId)!;
       await updatePurchaseRequestStatus({ requestId, actorUserId: request.buyerId, actorRole: "buyer", nextStatus: "payment_sent" });
@@ -817,9 +817,9 @@ describe("guided cash-trade completion", () => {
       cards = await getMarketplaceListings("active", currentSnapshot());
       expect(cards.find(card => card.id === listingId)?.newRequestBlockReason).toBeUndefined();
     }
-    expect(currentSnapshot().marketplaceListings.find(item => item.id === listingId)).toMatchObject({ availableAmount: "700", status: "active", activeTradeRequestId: undefined });
+    expect(currentSnapshot().marketplaceListings.find(item => item.id === listingId)).toMatchObject({ availableAmount: "400", status: "active", activeTradeRequestId: undefined });
     expect(currentSnapshot().commissionRecords).toHaveLength(3);
-    expect(currentSnapshot().commissionRecords.every(record => record.commissionAmount === 2)).toBe(true);
+    expect(currentSnapshot().commissionRecords.every(record => record.commissionAmount === 4)).toBe(true);
   });
 
   it.each([undefined, "missing-request", "completed-request", "other-listing-request"])(
@@ -850,11 +850,11 @@ describe("guided cash-trade completion", () => {
     seedTrade({ paymentMethod, status: "pending" });
     const original = currentSnapshot().purchaseRequests[0];
     original.feePolicyVersion = "buyer_seller_1pct_v1";
-    const proposed = await updateTradeTerms({ requestId: original.id, actorUserId: SELLER_ID, action: "propose_ils_amount", value: "404", expectedUpdatedAt: original.updatedAt });
+    const proposed = await updateTradeTerms({ requestId: original.id, actorUserId: SELLER_ID, action: "propose_ils_amount", value: "646.40", expectedUpdatedAt: original.updatedAt });
     expect(proposed.usdtAmount).toBe("250");
-    expect(proposed.termsProposal).toMatchObject({ usdtAmount: "125", fiatAmount: "404.00", status: "pending" });
+    expect(proposed.termsProposal).toMatchObject({ usdtAmount: "200", fiatAmount: "646.40", status: "pending" });
     const accepted = await updateTradeTerms({ requestId: original.id, actorUserId: BUYER_ID, action: "accept_amount", proposalId: proposed.termsProposal!.id });
-    expect(accepted).toMatchObject({ usdtAmount: "125", fiatAmount: "404.00", feePolicyVersion: "buyer_seller_1pct_v1" });
+    expect(accepted).toMatchObject({ usdtAmount: "200", fiatAmount: "646.40", feePolicyVersion: "buyer_seller_1pct_v1" });
   });
 
   it("refuses a correction that consumes another active trade's reserved inventory", async () => {
@@ -913,10 +913,10 @@ describe("guided cash-trade completion", () => {
     expect(after.payableAmountDue).toBe(before.payableAmountDue);
   });
 
-  it.each([FACE_TO_FACE, "Bank Transfer", "Cardless ATM Withdrawal"].flatMap(method => [[method, "600", "150"], [method, "150", "600"]]))("settles %s adjusted from %s to %s exactly once", async (paymentMethod, originalAmount, finalAmount) => {
+  it.each([FACE_TO_FACE, "Bank Transfer", "Cardless ATM Withdrawal"].flatMap(method => [[method, "600", "250"], [method, "250", "600"]]))("settles %s adjusted from %s to %s exactly once", async (paymentMethod, originalAmount, finalAmount) => {
     const { requestId, listingId } = seedTrade({ paymentMethod, status: "pending", amount: originalAmount });
     const original = currentSnapshot().purchaseRequests[0];
-    // Legacy ATM totals must still be valid bank denominations: 150 * 4 = 600 ILS.
+    // Legacy ATM totals must still be valid bank denominations: 250 * 4 = 1000 ILS.
     const twoSided = paymentMethod !== "Cardless ATM Withdrawal";
     Object.assign(original, { pricePerUsdt: "4.00", fiatAmount: (Number(originalAmount) * (twoSided ? 4.04 : 4)).toFixed(2),
       feePolicyVersion: twoSided ? "buyer_seller_1pct_v1" : undefined });
@@ -946,13 +946,13 @@ describe("guided cash-trade completion", () => {
 
   it("releases the reduced reservation for another trade and prevents a later increase over shared stock", async () => {
     const { requestId, listingId } = seedTrade({ status: "pending", amount: "600" });
-    const proposal = await propose("propose_amount", "150");
+    const proposal = await propose("propose_amount", "200");
     await updateTradeTerms({ requestId, actorUserId: BUYER_ID, action: "accept_amount", proposalId: proposal.termsProposal!.id });
     const current = currentSnapshot().purchaseRequests[0];
     currentSnapshot().purchaseRequests.push({ ...structuredClone(current), id: "second-reservation", status: "accepted", buyerId: OUTSIDER_ID, listingId, usdtAmount: "800", termsProposal: undefined });
     invalidateAlphaExchangeStoreCache();
     await expect(propose("propose_amount", "250")).rejects.toThrow(/limits/);
-    expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe("150");
+    expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe("200");
   });
 
   it.each([
@@ -1086,10 +1086,10 @@ describe("guided cash-trade completion", () => {
       expect(await updateTradeTerms(approval)).toMatchObject({ usdtAmount: "400", amountAdjustmentCount: 1 });
       expect(currentSnapshot().marketplaceListings[0]).toMatchObject({ availableAmount: "1000", status: "matched" });
       expect(currentSnapshot().commissionRecords).toHaveLength(0);
-      const second = await propose("propose_amount", "150");
+      const second = await propose("propose_amount", "300");
       await updateTradeTerms({ requestId, actorUserId: BUYER_ID, action: "accept_amount", proposalId: second.termsProposal!.id });
       await expect(propose("propose_amount", "200")).rejects.toThrow(/two-adjustment limit/);
-      expect(currentSnapshot().purchaseRequests[0]).toMatchObject({ status: "accepted", usdtAmount: "150", fiatAmount: "600.00", amountAdjustmentCount: 2 });
+      expect(currentSnapshot().purchaseRequests[0]).toMatchObject({ status: "accepted", usdtAmount: "300", fiatAmount: "1200.00", amountAdjustmentCount: 2 });
     });
 
     it("rechecks other accepted reservations before approving an increase", async () => {
@@ -1110,7 +1110,7 @@ describe("guided cash-trade completion", () => {
     const { requestId } = seedTrade({ status: "accepted", amount: "250" });
     const expectedUpdatedAt = currentSnapshot().purchaseRequests[0].updatedAt;
     const payment = () => updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "funds_received" });
-    const correction = () => updateTradeTerms({ requestId, actorUserId: SELLER_ID, action: "propose_amount", value: "150", expectedUpdatedAt });
+    const correction = () => updateTradeTerms({ requestId, actorUserId: SELLER_ID, action: "propose_amount", value: "300", expectedUpdatedAt });
     const results = await Promise.allSettled(order === "payment-first" ? [payment(), correction()] : [correction(), payment()]);
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
     const after = currentSnapshot().purchaseRequests[0];
@@ -1135,7 +1135,7 @@ describe("guided cash-trade completion", () => {
     it.each(["accept_amount", "decline_terms", "withdraw_terms"] as const)("allows two submitted adjustments and never refunds them after %s", async resolution => {
       const {requestId} = seedTrade({paymentMethod, status:"pending", amount:"600"});
       Object.assign(currentSnapshot().purchaseRequests[0], {pricePerUsdt:"4.00", fiatAmount:"2400.00", priceMode:"listing_price"});
-      for (const [index, value] of ["800", "150"].entries()) {
+      for (const [index, value] of ["800", "300"].entries()) {
         const proposal = await propose("propose_amount", value);
         expect(proposal.amountAdjustmentCount).toBe(index + 1);
         const response = {requestId, actorUserId:resolution === "withdraw_terms" ? SELLER_ID : BUYER_ID, action:resolution, proposalId:proposal.termsProposal!.id};
@@ -1151,7 +1151,7 @@ describe("guided cash-trade completion", () => {
       expect(currentSnapshot().purchaseRequests).toEqual(before.purchaseRequests);
       expect(currentSnapshot().marketplaceListings).toEqual(before.marketplaceListings);
       expect(currentSnapshot().commissionRecords).toEqual(before.commissionRecords);
-      expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe(resolution === "accept_amount" ? "150" : "600");
+      expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe(resolution === "accept_amount" ? "300" : "600");
       await updatePurchaseRequestStatus({requestId, actorUserId:SELLER_ID, actorRole:"approved_seller", nextStatus:"accepted"});
       expect(currentSnapshot().purchaseRequests[0].amountAdjustmentCount).toBe(2);
     });
@@ -1160,20 +1160,20 @@ describe("guided cash-trade completion", () => {
       const {requestId} = seedTrade({paymentMethod, status:"pending"});
       Object.assign(currentSnapshot().purchaseRequests[0], {pricePerUsdt:"4.00", amountAdjustmentCount:1});
       const expectedUpdatedAt = currentSnapshot().purchaseRequests[0].updatedAt;
-      const results = await Promise.allSettled(["150", "200"].map(value => updateTradeTerms({requestId, actorUserId:SELLER_ID, action:"propose_amount", value, expectedUpdatedAt})));
+      const results = await Promise.allSettled(["300", "200"].map(value => updateTradeTerms({requestId, actorUserId:SELLER_ID, action:"propose_amount", value, expectedUpdatedAt})));
       expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
       expect(currentSnapshot().purchaseRequests[0].amountAdjustmentCount).toBe(2);
       expect(currentSnapshot().purchaseRequests[0].messages?.filter(entry => entry.message.startsWith("Seller proposed "))).toHaveLength(1);
     });
 
     it("rechecks inventory on approval and does not consume reserved stock", async () => {
-      const {requestId, listingId} = seedTrade({paymentMethod, status:"pending", amount:"150"});
-      Object.assign(currentSnapshot().purchaseRequests[0], {pricePerUsdt:"4.00", fiatAmount:"600.00"});
+      const {requestId, listingId} = seedTrade({paymentMethod, status:"pending", amount:"300"});
+      Object.assign(currentSnapshot().purchaseRequests[0], {pricePerUsdt:"4.00", fiatAmount:"1200.00"});
       const proposed = await propose("propose_amount", "1000");
       currentSnapshot().purchaseRequests.push({...structuredClone(currentSnapshot().purchaseRequests[0]), id:"other-reserved", listingId, buyerId:OUTSIDER_ID, status:"accepted", usdtAmount:"200", termsProposal:undefined});
       invalidateAlphaExchangeStoreCache();
       await expect(updateTradeTerms({requestId, actorUserId:BUYER_ID, action:"accept_amount", proposalId:proposed.termsProposal!.id})).rejects.toThrow(/no longer available/);
-      expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe("150");
+      expect(currentSnapshot().purchaseRequests[0].usdtAmount).toBe("300");
       expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("1000");
       expect(currentSnapshot().commissionRecords).toHaveLength(0);
     });
@@ -1181,7 +1181,7 @@ describe("guided cash-trade completion", () => {
 
   it("preserves the two-turn limit for legacy trades whose count field is missing", async () => {
     const {requestId} = seedTrade({status:"pending"});
-    for (const value of ["200", "150"]) {
+    for (const value of ["200", "300"]) {
       const proposal = await propose("propose_amount", value);
       await updateTradeTerms({requestId, actorUserId:SELLER_ID, action:"withdraw_terms", proposalId:proposal.termsProposal!.id});
     }
@@ -1489,13 +1489,50 @@ describe("guided cash-trade completion", () => {
   function readyRequest(overrides: Partial<Parameters<typeof createPurchaseRequest>[0]> = {}) {
     const { listingId } = seedTrade({ paymentMethod: "Cardless ATM Withdrawal", status: "pending" });
     currentSnapshot().purchaseRequests = [];
-    return createPurchaseRequest({ buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Ready Buyer", usdtAmount: "125", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0", receivingNetwork: "BEP20", paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim", cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "400", ...overrides });
+    return createPurchaseRequest({ buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Ready Buyer", usdtAmount: "250", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0", receivingNetwork: "BEP20", paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim", cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "800", ...overrides });
   }
 
   function confirmPreparedCode(requestId: string) {
     return updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer",
       nextStatus: "payment_sent", usePreparedCardlessDetails: true, clientOperationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" });
   }
+
+  it.each([FACE_TO_FACE, "Cardless ATM Withdrawal", "Bank Transfer"].flatMap(paymentMethod =>
+    (["listing_price", "buyer_offer"] as const).map(priceMode => ({ paymentMethod, priceMode }))))
+  ("blocks a 200 USDT $priceMode request on a 500 minimum via $paymentMethod before persistence", async ({ paymentMethod, priceMode }) => {
+    const { listingId } = seedTrade({ paymentMethod, status: "pending" });
+    const db = currentSnapshot();
+    db.purchaseRequests = [];
+    Object.assign(db.marketplaceListings[0], { minimumTrade: "500", maximumTrade: "900" });
+    invalidateAlphaExchangeStoreCache();
+    await expect(createPurchaseRequest({
+      listingId, buyerId: BUYER_ID, actorUserId: BUYER_ID, buyerName: "Buyer", usdtAmount: "200",
+      paymentMethod, priceMode, offeredPrice: priceMode === "buyer_offer" ? "3.10" : undefined,
+      safetyAcknowledged: true, feePolicyVersion: "buyer_seller_1pct_v1",
+      receivingNetwork: "BEP20", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0",
+    })).rejects.toThrow(/minimum trade.*500/i);
+    expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+    expect(currentSnapshot().commissionRecords).toHaveLength(0);
+    expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("1000");
+  });
+
+  it.each(["0", "50", "199.999999"])("hides reserved dust for a legacy minimum of %s and restores the card at exactly 200", async minimumTrade => {
+    const { listingId } = seedTrade({ status: "accepted", amount: "800.000001" });
+    const db = currentSnapshot();
+    db.marketplaceListings[0].minimumTrade = minimumTrade;
+    expect((await getMarketplaceListings("active", db)).some(row => row.id === listingId)).toBe(false);
+    db.purchaseRequests[0].usdtAmount = "800";
+    expect((await getMarketplaceListings("active", db)).find(row => row.id === listingId)).toMatchObject({
+      availableAmount: "200", minimumTrade: "200",
+    });
+    expect(db.marketplaceListings[0].minimumTrade).toBe(minimumTrade);
+  });
+
+  it("rejects a rounded-cash alias one millionth above the ATM conversion", async () => {
+    await expect(bankCode420Request({ usdtAmount: "415.202812" }, "415.202812"))
+      .rejects.toMatchObject({ code: "CARDLESS_PAYMENT_AMOUNT_MISMATCH" });
+    expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+  });
 
   function bankCode420Request(overrides: Partial<Parameters<typeof createPurchaseRequest>[0]> = {}, minimumTrade = "300") {
     const { listingId } = seedTrade({ paymentMethod: "Cardless ATM Withdrawal", status: "pending" });
@@ -1782,21 +1819,21 @@ describe("guided cash-trade completion", () => {
     expect(currentSnapshot().commissionRecords).toHaveLength(0);
   });
 
-  it("rejects a new request whose positive USDT amount rounds to a zero payment", async () => {
+  it("rejects a new request below the platform floor even if the historical minimum was zero", async () => {
     const { listingId } = seedTrade({ status: "pending" });
     currentSnapshot().purchaseRequests = [];
     currentSnapshot().marketplaceListings[0].minimumTrade = "0";
     await expect(createPurchaseRequest({ listingId, buyerId: BUYER_ID, actorUserId: BUYER_ID, buyerName: "Buyer", usdtAmount: "0.000001",
       paymentMethod: FACE_TO_FACE, safetyAcknowledged: true, feePolicyVersion: "buyer_seller_1pct_v1",
-      receivingNetwork: "BEP20", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0" })).rejects.toThrow(/payment total/i);
+      receivingNetwork: "BEP20", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0" })).rejects.toThrow(/minimum trade.*200/i);
     expect(currentSnapshot().purchaseRequests).toHaveLength(0);
   });
 
   it("adjusts a prepared ATM request before acceptance, replaces the old code and settles the new two-sided total", async () => {
     const { request } = await readyRequest({ feePolicyVersion: "buyer_seller_1pct_v1", usdtAmount: "618.811881", cardlessIlsAmount: "2000" });
-    const proposed = await updateTradeTerms({ requestId: request.id, actorUserId: SELLER_ID, action: "propose_ils_amount", value: "500", expectedUpdatedAt: request.updatedAt });
+    const proposed = await updateTradeTerms({ requestId: request.id, actorUserId: SELLER_ID, action: "propose_ils_amount", value: "1000", expectedUpdatedAt: request.updatedAt });
     expect(proposed.usdtAmount).toBe("618.811881");
-    expect(proposed.termsProposal).toMatchObject({ usdtAmount: "154.70297", fiatAmount: "500.00" });
+    expect(proposed.termsProposal).toMatchObject({ usdtAmount: "309.405941", fiatAmount: "1000.00" });
     await updateTradeTerms({ requestId: request.id, actorUserId: BUYER_ID, action: "accept_amount", proposalId: proposed.termsProposal!.id });
     expect(currentSnapshot().purchaseRequests[0].messages?.some(message => message.credentialKind === "cardless_code")).toBe(false);
     const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
@@ -1806,28 +1843,28 @@ describe("guided cash-trade completion", () => {
     const replacement = { requestId: request.id, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "payment_sent", cardlessWithdrawalCode: "923814", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", clientOperationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" } as const;
     await expect(updatePurchaseRequestStatus(replacement)).rejects.toMatchObject({ code: "CARDLESS_PAYMENT_AMOUNT_MISMATCH" });
     await expect(updatePurchaseRequestStatus({ ...replacement, cardlessIlsAmount: "2000" })).rejects.toMatchObject({ code: "CARDLESS_PAYMENT_AMOUNT_MISMATCH" });
-    await updatePurchaseRequestStatus({ ...replacement, cardlessIlsAmount: "500" });
+    await updatePurchaseRequestStatus({ ...replacement, cardlessIlsAmount: "1000" });
     await expect(updateTradeTerms({ requestId: request.id, actorUserId: SELLER_ID, action: "propose_ils_amount", value: "400", expectedUpdatedAt: currentSnapshot().purchaseRequests[0].updatedAt })).rejects.toThrow(/locked/);
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "completed", completionMode: "seller", usdtSentConfirmed: true });
-    expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("845.29703");
-    expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({ sellerFeeAmount: 1.54703, buyerFeeCollectedAmount: 1.54703, commissionAmount: 3.09406, grossAmount: 500 })]);
+    expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("690.594059");
+    expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({ sellerFeeAmount: 3.094059, buyerFeeCollectedAmount: 3.094059, commissionAmount: 6.188118, grossAmount: 1000 })]);
   });
 
   it("freezes the disclosed buyer fee in a new ATM request and preserves the exact cash through recalculation", async () => {
-    const { request } = await readyRequest({ feePolicyVersion: "buyer_seller_1pct_v1", usdtAmount: "154.70297", cardlessIlsAmount: "500" });
-    expect(request).toMatchObject({ feePolicyVersion: "buyer_seller_1pct_v1", fiatAmount: "500.00", usdtAmount: "154.70297" });
+    const { request } = await readyRequest({ feePolicyVersion: "buyer_seller_1pct_v1", usdtAmount: "309.405941", cardlessIlsAmount: "1000" });
+    expect(request).toMatchObject({ feePolicyVersion: "buyer_seller_1pct_v1", fiatAmount: "1000.00", usdtAmount: "309.405941" });
     const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
     const correction = await recalculateCardlessTradeAmount(seller);
     await updateTradeTerms({ requestId: request.id, actorUserId: BUYER_ID, action: "accept_amount", proposalId: correction.termsProposal!.id });
-    expect(currentSnapshot().purchaseRequests.find(item => item.id === request.id)).toMatchObject({ feePolicyVersion: "buyer_seller_1pct_v1", fiatAmount: "500.00", usdtAmount: "154.70297" });
+    expect(currentSnapshot().purchaseRequests.find(item => item.id === request.id)).toMatchObject({ feePolicyVersion: "buyer_seller_1pct_v1", fiatAmount: "1000.00", usdtAmount: "309.405941" });
     await confirmPreparedCode(request.id);
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "completed", completionMode: "cash_trade" });
-    expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({ feePolicyVersion: "buyer_seller_1pct_v1", sellerFeeAmount: 1.54703, buyerFeeCollectedAmount: 1.54703, commissionAmount: 3.09406, paymentStatus: "pending" })]);
+    expect(currentSnapshot().commissionRecords).toEqual([expect.objectContaining({ feePolicyVersion: "buyer_seller_1pct_v1", sellerFeeAmount: 3.094059, buyerFeeCollectedAmount: 3.094059, commissionAmount: 6.188118, paymentStatus: "pending" })]);
   });
 
   it("rejects an ATM request that omits the disclosed buyer fee from its cash amount", async () => {
@@ -1979,7 +2016,7 @@ describe("guided cash-trade completion", () => {
     expect(room.request.status).toBe("payment_sent");
     expect(room.request.timeline?.filter(entry => entry.type === "payment_sent")).toHaveLength(1);
     expect(room.messages.filter(message => message.credentialKind === "cardless_code")).toHaveLength(1);
-    expect(JSON.stringify(room.messages)).toContain("ILS amount: 400.00");
+    expect(JSON.stringify(room.messages)).toContain("ILS amount: 800.00");
     expect(JSON.stringify(room.messages)).toContain("482913");
     expect(room.request.buyerReceivingWalletAddress).toBeUndefined();
     await expect(updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" })).rejects.toThrow();
@@ -2027,11 +2064,11 @@ describe("guided cash-trade completion", () => {
     const { request } = await readyRequest();
     const seller = { requestId: request.id, actorUserId: SELLER_ID, actorRole: "approved_seller" as const };
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "accepted" });
-    const correction = await recalculateCardlessTradeAmount({ ...seller, ilsAmount: "500" });
-    expect(correction).toMatchObject({ status: "accepted", fiatAmount: "400.00", usdtAmount: "125" });
+    const correction = await recalculateCardlessTradeAmount({ ...seller, ilsAmount: "1000" });
+    expect(correction).toMatchObject({ status: "accepted", fiatAmount: "800.00", usdtAmount: "250" });
     await expect(confirmPreparedCode(request.id)).rejects.toMatchObject({ code: "trade-terms-pending" });
     const approved = await updateTradeTerms({ requestId: request.id, actorUserId: BUYER_ID, action: "accept_amount", proposalId: correction.termsProposal!.id });
-    expect(approved).toMatchObject({ status: "accepted", fiatAmount: "500.00", usdtAmount: "156.25", cardlessCodeAwaitingBuyerConfirmation: false });
+    expect(approved).toMatchObject({ status: "accepted", fiatAmount: "1000.00", usdtAmount: "312.5", cardlessCodeAwaitingBuyerConfirmation: false });
     expect(approved.messages?.some(entry => entry.credentialKind === "cardless_code")).toBe(false);
     await expect(confirmPreparedCode(request.id)).rejects.toThrow();
   });
@@ -2043,10 +2080,10 @@ describe("guided cash-trade completion", () => {
     await confirmPreparedCode(request.id);
     await expect(recalculateCardlessTradeAmount({ requestId: request.id, actorUserId: BUYER_ID })).rejects.toThrow();
     const persisted = currentSnapshot().purchaseRequests.find((item) => item.id === request.id)!;
-    expect(persisted.usdtAmount).toBe("125");
+    expect(persisted.usdtAmount).toBe("250");
     invalidateAlphaExchangeStoreCache();
     await expect(recalculateCardlessTradeAmount(seller)).rejects.toThrow(/before payment/);
-    expect(currentSnapshot().purchaseRequests.find(item => item.id === request.id)).toMatchObject({ usdtAmount: "125", fiatAmount: "400.00" });
+    expect(currentSnapshot().purchaseRequests.find(item => item.id === request.id)).toMatchObject({ usdtAmount: "250", fiatAmount: "800.00" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" });
     await expect(recalculateCardlessTradeAmount(seller)).rejects.toThrow();
@@ -2057,8 +2094,8 @@ describe("guided cash-trade completion", () => {
     expect(sellerResult.status).toBe("fulfilled");
     expect(buyerResult).toMatchObject({ status: "rejected", reason: { code: "seller-completion-required" } });
     expect(currentSnapshot().commissionRecords).toHaveLength(1);
-    expect(currentSnapshot().commissionRecords[0]).toMatchObject({ sellerFeeAmount: 1.25, buyerFeeCollectedAmount: 0, commissionAmount: 1.25 });
-    expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("875");
+    expect(currentSnapshot().commissionRecords[0]).toMatchObject({ sellerFeeAmount: 2.5, buyerFeeCollectedAmount: 0, commissionAmount: 2.5 });
+    expect(currentSnapshot().marketplaceListings[0].availableAmount).toBe("750");
   });
 
   it("saves independent seller and buyer reviews concurrently, with idempotent retries and participant checks", async () => {
@@ -2214,7 +2251,7 @@ describe("guided cash-trade completion", () => {
     });
   });
 
-  it("keeps the buyer blocked during seller completion and then requires feedback", async () => {
+  it("counts an unfinished cash trade as one slot and requires feedback after completion", async () => {
     seedTrade({ paymentMethod: "Cardless ATM Withdrawal", status: "usdt_sent" });
     const snapshot = currentSnapshot();
     const activeRequest = snapshot.purchaseRequests.find((request) => request.id === "face-request-1");
@@ -2233,8 +2270,8 @@ describe("guided cash-trade completion", () => {
     const nextPurchase = () => createPurchaseRequest({
       buyerId: BUYER_ID,
       listingId: "listing-next-cash-trade",
-      usdtAmount: "125",
-      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "400",
+      usdtAmount: "250",
+      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "800",
       buyerName: "Face Buyer",
       buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
       paymentMethod: "Cardless ATM Withdrawal",
@@ -2242,7 +2279,9 @@ describe("guided cash-trade completion", () => {
       actorUserId: BUYER_ID,
     });
 
-    await expect(nextPurchase()).rejects.toMatchObject({ code: "ACTIVE_TRADE_EXISTS" });
+    const second = await nextPurchase();
+    expect(second.request.status).toBe("pending");
+    await updatePurchaseRequestStatus({ requestId: second.request.id, actorUserId: BUYER_ID, actorRole: "buyer", nextStatus: "cancelled" });
     await completeFaceToFace("seller");
     await expect(nextPurchase()).rejects.toMatchObject({ code: "PENDING_BUYER_FEEDBACK" });
 
@@ -2272,8 +2311,8 @@ describe("guided cash-trade completion", () => {
     const purchase = (i: number) => createPurchaseRequest({
       buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId: `repeat-listing-${i}`,
       buyerName: "Repeat Buyer", buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-      usdtAmount: "125", paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim",
-      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "400",
+      usdtAmount: "250", paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim",
+      cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "800",
     });
     for (let i = 0; i < 10; i += 1) {
       const { request: trade } = await purchase(i);
@@ -2285,7 +2324,7 @@ describe("guided cash-trade completion", () => {
       const acceptedRoom = await getTradeRoomData({ purchaseRequestId: trade.id, actorUserId: seller.actorUserId, actorRole: seller.actorRole, markMessagesRead: false });
       expect(acceptedRoom.request.status).toBe("payment_sent");
       expect(acceptedRoom.request.buyerReceivingWalletAddress).toBeUndefined();
-      expect(JSON.stringify(acceptedRoom.messages)).toContain("ILS amount: 400.00");
+      expect(JSON.stringify(acceptedRoom.messages)).toContain("ILS amount: 800.00");
       await updatePurchaseRequestStatus({ ...seller, nextStatus: "funds_received" });
       await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" });
       await expect(updatePurchaseRequestStatus({ requestId: trade.id, actorUserId: BUYER_ID, actorRole: buyerRole, nextStatus: "completed" }))

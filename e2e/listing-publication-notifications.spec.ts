@@ -289,7 +289,7 @@ test.describe("listing publication notification regression", () => {
       paymentMethods: ["Bank Transfer"],
       bankAccountId: `bank-${QA_USER_IDS.seller}`,
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "550",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,

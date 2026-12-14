@@ -88,7 +88,7 @@ async function seedSellerAndListing(request: APIRequestContext) {
       paymentMethods: ["Bank Transfer"],
       bankAccountId: sellerBankAccountId,
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
+      minimumTrade: "200",
       maximumTrade: "1000",
       expiresAt,
       sellerDescription: "E2E listing for direct Buy modal test.",
@@ -261,7 +261,71 @@ test.describe("Direct Buy USDT modal", () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 
-  for (const [price, discount, total] of [["3.25", "0.35", "328.25"], ["3.95", "-0.35", "398.95"]]) {
+  for (const [storedMinimum, effectiveMinimum, invalid] of [
+    ["100", "200", "199.999999"],
+    ["500", "500", "200"],
+  ] as const) {
+    test(`applies the ${effectiveMinimum} USDT floor on cards, direct buys and offers (stored minimum ${storedMinimum})`, async ({ page }) => {
+      const initial = await readRuntimeDb(page.request);
+      const listings = initial.marketplaceListings as Array<Record<string, unknown>>;
+      const listing = listings.find(item => item.id === listingId)!;
+      listing.minimumTrade = storedMinimum;
+      const dustId = `${listingId}-below-floor`;
+      listings.push({ ...listing, id: dustId, minimumTrade: "100", availableAmount: "199.999999" });
+      await writeRuntimeDb(page.request, initial);
+
+      const response = await page.request.get("/api/alpha-exchange/listings");
+      expect(response.status()).toBe(200);
+      const feed = (await response.json()).listings as Array<{ id: string; minimumTrade: string }>;
+      expect(feed.find(item => item.id === listingId)?.minimumTrade).toBe(effectiveMinimum);
+      expect(feed.some(item => item.id === dustId)).toBe(false);
+      await page.goto("/en/usdt-exchange");
+      const card = page.locator(`[id="listing-${listingId}"]`);
+      await expect(card.locator(".listing-trade-limits > bdi")).toHaveText(`${effectiveMinimum} – 1,000 USDT`);
+      await expect(page.locator(`[id="listing-${dustId}"]`)).toHaveCount(0);
+      await card.getByRole("button", { name: /Buy USDT from/i }).click();
+      const dialog = page.getByRole("dialog", { name: "Buy USDT", exact: true });
+      const amount = dialog.locator("#buyer-usdt-amount");
+      await expect(amount).toHaveValue(effectiveMinimum);
+      const wallet = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
+      await dialog.locator("#buyer-receiving-wallet").fill(wallet);
+      const submit = dialog.getByRole("button", { name: "Start Trade", exact: true });
+      await expect(submit).toBeEnabled();
+      await amount.fill(invalid);
+      await expect(amount).toHaveAttribute("aria-invalid", "true");
+      await expect(submit).toBeDisabled();
+      await expect(dialog.locator("#buyer-amount-help [role=status]")).toHaveText(`The minimum trade is ${effectiveMinimum} USDT.`);
+      await dialog.getByRole("button", { name: /^Use (200|500) USDT$/ }).click();
+      await expect(amount).toHaveValue(effectiveMinimum);
+      await expect(amount).toBeFocused();
+      await expect(submit).toBeEnabled();
+      await amount.fill(invalid);
+      await dialog.getByRole("button", { name: "Back to listings", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(card).toBeVisible();
+
+      const base = { listingId, buyerReceivingWalletAddress: wallet, receivingNetwork: "TRC20",
+        paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" };
+      for (const terms of [{ priceMode: "listing_price" }, { priceMode: "buyer_offer", offeredPrice: "3.50" }]) {
+        const denied = await page.request.post("/api/alpha-exchange/purchase-requests", {
+          data: { ...base, ...terms, usdtAmount: invalid },
+        });
+        expect(denied.status()).toBe(400);
+        expect(await denied.json()).toMatchObject({
+          code: "PURCHASE_REQUEST_VALIDATION_FAILED", message: expect.stringContaining(`${effectiveMinimum} USDT`),
+        });
+      }
+      const rejected = await readRuntimeDb(page.request);
+      expect((rejected.purchaseRequests as Array<Record<string, unknown>>).filter(item => item.listingId === listingId)).toEqual([]);
+      const accepted = await page.request.post("/api/alpha-exchange/purchase-requests", {
+        data: { ...base, priceMode: "listing_price", usdtAmount: effectiveMinimum },
+      });
+      expect(accepted.ok(), await accepted.text()).toBe(true);
+      expect((await accepted.json()).purchase).toMatchObject({ listingId, status: "pending", usdtAmount: effectiveMinimum });
+    });
+  }
+
+  for (const [price, discount, total] of [["3.25", "0.35", "656.50"], ["3.95", "-0.35", "797.90"]]) {
   test(`submits the boundary price offer ${price} on desktop and freezes negotiated totals`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/en/usdt-exchange");
@@ -291,7 +355,7 @@ test.describe("Direct Buy USDT modal", () => {
     const requests = Array.isArray(db.purchaseRequests) ? db.purchaseRequests : [];
     const submitted = requests.find((entry) => entry && typeof entry === "object" && (entry as Record<string, unknown>).listingId === listingId) as Record<string, unknown> | undefined;
     expect(submitted).toMatchObject({
-      usdtAmount: "100",
+      usdtAmount: "200",
       listingPriceAtRequest: "3.60",
       pricePerUsdt: price,
       priceMode: "buyer_offer",
@@ -404,7 +468,7 @@ test.describe("Direct Buy USDT modal", () => {
     await expect(contact).toBeVisible();
     await expect(contact.getByLabel("Phone or WhatsApp number (required)")).toHaveAttribute("required", "");
     const denied = await page.request.post("/api/alpha-exchange/purchase-requests", {
-      data: { listingId, usdtAmount: "100", buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" },
+      data: { listingId, usdtAmount: "200", buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", paymentMethod: "Bank Transfer", feePolicyVersion: "buyer_seller_1pct_v1" },
     });
     expect(denied.status()).toBe(400);
     expect(await denied.json()).toMatchObject({ code: "PRIVATE_CONTACT_REQUIRED" });

@@ -84,13 +84,47 @@ async function openForm(preferredPaymentMethods = ["Bank Transfer"], locale: "ar
   await waitFor(() => expect(document.getElementById("create-available")).not.toBeNull(), { timeout: 5000 });
   await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/alpha-exchange/seller-settings", expect.anything()));
   const form = within(document.getElementById("create-listing")!);
-  for (const [id, value] of [["create-available", "1000"], ["create-price", "3.10"], ["create-min-trade", "100"], ["create-max-trade", "1000"]]) {
+  for (const [id, value] of [["create-available", "1000"], ["create-price", "3.10"], ["create-max-trade", "1000"]]) {
     fireEvent.change(document.getElementById(id)!, { target: { value } });
   }
   return form;
 }
 
 describe("listing payment-method bank requirements", () => {
+  it("explains the floor on each field and uses 200 for a blank minimum", async () => {
+    const form = await openForm(["Face-to-Face (Meet in Person)"]);
+    const minimum = document.getElementById("create-min-trade") as HTMLInputElement;
+    expect(minimum.value).toBe("200");
+    const next = form.getByRole("button", { name: "Continue to payment" }) as HTMLButtonElement;
+    for (const [field, text, valid] of [
+      ["create-min-trade", "minimum trade", "200"],
+      ["create-max-trade", "maximum trade", "1000"],
+      ["create-available", "available amount", "1000"],
+    ]) {
+      const input = document.getElementById(field)!;
+      fireEvent.change(input, { target: { value: "199.999999" } });
+      expect(next.disabled).toBe(true);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(form.getByRole("alert").textContent).toContain(text);
+      expect(form.getByRole("alert").textContent).toContain("200 USDT");
+      fireEvent.change(input, { target: { value: valid } });
+      expect(next.disabled).toBe(false);
+    }
+    fireEvent.change(minimum, { target: { value: "1000.000001" } });
+    expect(next.disabled).toBe(true);
+    expect(form.getByRole("alert").textContent).toContain("Increase the available amount");
+    expect(minimum.value).toBe("1,000.000001");
+    fireEvent.change(minimum, { target: { value: "0" } });
+    expect(next.disabled).toBe(true);
+    fireEvent.change(minimum, { target: { value: "" } });
+    fireEvent.click(next);
+    fireEvent.click(form.getByRole("button", { name: "Review listing" }));
+    expect(form.getByTestId("create-summary-range").textContent).toContain("200 –");
+    fireEvent.click(form.getByRole("checkbox"));
+    fireEvent.click(form.getByRole("button", { name: "Publish listing" }));
+    await waitFor(() => expect(submittedListing).toMatchObject({ minimumTrade: "200" }));
+  }, 20000);
+
   it("creates a Wise USD listing with reviewed receiving details, without converting ILS or using a legacy account", async () => {
     wiseEnabled = true;
     marketAvailable = false;
@@ -198,7 +232,7 @@ describe("create-listing review summary", () => {
     fireEvent.change(available, { target: { value: "1000.123456" } });
     expect(available.value).toBe("1,000.123456");
     expect(maximum.value).toBe("1,000.123456");
-    fireEvent.change(document.getElementById("create-min-trade")!, { target: { value: "100.125001" } });
+    fireEvent.change(document.getElementById("create-min-trade")!, { target: { value: "300.125001" } });
     fireEvent.change(maximum, { target: { value: "500.500001" } });
     fireEvent.change(document.getElementById("create-network")!, { target: { value: "BEP20" } });
 
@@ -206,7 +240,7 @@ describe("create-listing review summary", () => {
     fireEvent.click(form.getByRole("button", { name: locale === "ar" ? "مراجعة العرض" : "Review listing" }));
     const review = within(form.getByRole("region", { name: locale === "ar" ? "المراجعة والنشر" : "Review & publish" }));
     expect(review.getByTestId("create-summary-amount").textContent).toBe("1,000.123456 USDT");
-    expect(review.getByTestId("create-summary-range").textContent).toBe("100.125001 – 500.500001 USDT");
+    expect(review.getByTestId("create-summary-range").textContent).toBe("300.125001 – 500.500001 USDT");
     expect(review.getByTestId("create-summary-total").textContent).toBe("₪3,100.38");
     expect(review.getByText("BEP20")).toBeTruthy();
     expect(form.queryByText(locale === "ar" ? "حساب البنك لاستلام الدفع" : "Payout bank account")).toBeNull();
@@ -225,7 +259,7 @@ describe("create-listing review summary", () => {
       price: "3.10",
       currency: "ILS",
       network: "BEP20",
-      minimumTrade: "100.125001",
+      minimumTrade: "300.125001",
       maximumTrade: "500.500001",
       paymentMethods: ["Face-to-Face (Meet in Person)"],
       acceptedCommissionPolicy: true,

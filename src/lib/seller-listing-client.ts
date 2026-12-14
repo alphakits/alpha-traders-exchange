@@ -1,4 +1,5 @@
-import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount } from "@/lib/trade-amount";
+import { effectiveListingMinimum, MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
+import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan, listingAmountIssue } from "@/lib/trade-amount";
 import { normalizeListingPrice } from "@/lib/price-offer";
 import { parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
 import { requiresIsraeliBankSelection, requiresSellerPayoutBankAccount, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
@@ -10,6 +11,43 @@ export type SellerListingEditValues = {
   bankTransferProvider?: "israeli_bank" | "wise"; wiseAccountId?: string;
   minimumTrade: string; maximumTrade: string; sellerDescription: string;
 };
+
+export const DEFAULT_LISTING_MINIMUM = String(MINIMUM_LISTING_USDT);
+
+type ListingRange = Pick<MarketplaceListing, "availableAmount" | "minimumTrade" | "maximumTrade">;
+
+/** Also check cached listings and local updates that predate a marketplace refresh. */
+export function listingHasTradableRange(listing: ListingRange) {
+  const minimum = effectiveListingMinimum(listing.minimumTrade || DEFAULT_LISTING_MINIMUM);
+  return minimum !== null && listingAmountIssue({ availableAmount: listing.availableAmount, maximumTrade: listing.maximumTrade, minimumTrade: minimum }, minimum) === null;
+}
+
+export function sellerListingRangeIssue(form: ListingRange, isAr: boolean) {
+  const issue = (field: keyof ListingRange, message: string) => ({ field, message });
+  const belowFloor = (value: string) => Boolean(value) && Number(canonicalizeTradeAmount(value) ?? 0) < MINIMUM_LISTING_USDT;
+  if (belowFloor(form.availableAmount)) return issue("availableAmount", isAr
+    ? `أدخل كمية متاحة لا تقل عن ${MINIMUM_LISTING_USDT} USDT.`
+    : `Enter at least ${MINIMUM_LISTING_USDT} USDT as the available amount.`);
+  if (belowFloor(form.minimumTrade)) return issue("minimumTrade", isAr
+    ? `حدّد الحد الأدنى للصفقة بـ ${MINIMUM_LISTING_USDT} USDT أو أكثر.`
+    : `Set the minimum trade to ${MINIMUM_LISTING_USDT} USDT or more.`);
+  if (belowFloor(form.maximumTrade)) return issue("maximumTrade", isAr
+    ? `حدّد الحد الأقصى للصفقة بـ ${MINIMUM_LISTING_USDT} USDT أو أكثر.`
+    : `Set the maximum trade to ${MINIMUM_LISTING_USDT} USDT or more.`);
+  if (!form.availableAmount) return null;
+  const minimum = form.minimumTrade || DEFAULT_LISTING_MINIMUM;
+  const maximum = form.maximumTrade || form.availableAmount;
+  if (isTradeAmountLessThan(form.availableAmount, minimum)) return issue("availableAmount", isAr
+    ? `زد الكمية المتاحة إلى ${minimum} USDT على الأقل أو خفّض الحد الأدنى للصفقة.`
+    : `Increase the available amount to at least ${minimum} USDT or lower your minimum trade.`);
+  if (isTradeAmountLessThan(maximum, minimum)) return issue("maximumTrade", isAr
+    ? `ارفع الحد الأقصى للصفقة إلى ${minimum} USDT على الأقل.`
+    : `Raise the maximum trade to at least ${minimum} USDT.`);
+  if (isTradeAmountLessThan(form.availableAmount, maximum)) return issue("maximumTrade", isAr
+    ? `خفّض الحد الأقصى للصفقة إلى ${form.availableAmount} USDT أو أقل.`
+    : `Lower the maximum trade to ${form.availableAmount} USDT or less.`);
+  return null;
+}
 
 function editValues(form: SellerListingEditValues): Record<string, unknown> {
   const wise = form.bankTransferProvider === "wise";
@@ -24,7 +62,7 @@ function editValues(form: SellerListingEditValues): Record<string, unknown> {
     wiseAccountId: wise ? form.wiseAccountId : undefined,
     bankAccountId: !wise && requiresSellerPayoutBankAccount(methods) ? form.bankAccountId || undefined : undefined,
     bankName: !wise && requiresIsraeliBankSelection(methods) ? serializeIsraeliBankSelection(parseIsraeliBankSelection(form.bankName)) : undefined,
-    minimumTrade: canonicalizeNonNegativeTradeAmount(form.minimumTrade) ?? form.minimumTrade,
+    minimumTrade: canonicalizeNonNegativeTradeAmount(form.minimumTrade || DEFAULT_LISTING_MINIMUM) ?? form.minimumTrade,
     maximumTrade: canonicalizeTradeAmount(form.maximumTrade || form.availableAmount) ?? form.maximumTrade,
     sellerDescription: form.sellerDescription.trim(),
   };
@@ -81,7 +119,7 @@ export function confirmedListingPublication(
   // A verified replay returns the current listing, which may have changed since publication.
   if (replay) return confirmedSellerListing(value, identity);
   const { availableAmount, price, currency, network, maximumTrade } = submitted;
-  const minimumTrade = submitted.minimumTrade.trim() || "0";
+  const minimumTrade = submitted.minimumTrade.trim() || DEFAULT_LISTING_MINIMUM;
   return confirmedSellerListing(value, { ...identity, status: "active", changes: { availableAmount, price, currency, network, minimumTrade, maximumTrade } })
     && value.approvalStatus === "approved";
 }

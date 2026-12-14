@@ -1,4 +1,5 @@
 import {
+  effectiveListingMinimum,
   canonicalizeNonNegativeTradeAmount,
   canonicalizeTradeAmount,
   normalizeLocalizedDecimalInput,
@@ -48,7 +49,8 @@ export function listingAmountIssue(
   available = listing.availableAmount,
 ) {
   if (!canonicalizeTradeAmount(amount)) return "invalid";
-  if (isTradeAmountLessThan(amount, listing.minimumTrade) !== false) return "minimum";
+  const minimum = effectiveListingMinimum(listing.minimumTrade);
+  if (!minimum || isTradeAmountLessThan(amount, minimum) !== false) return "minimum";
   if (isTradeAmountLessThan(available, amount) !== false) return "available";
   if (isTradeAmountLessThan(listing.maximumTrade || listing.availableAmount, amount) !== false) return "maximum";
   return null;

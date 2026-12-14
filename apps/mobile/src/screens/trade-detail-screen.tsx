@@ -50,6 +50,7 @@ import {
   uploadMobileTradeEvidence,
 } from "../api/mobile-api";
 import { useAuth } from "../auth/auth-context";
+import { refreshMobileBuyerActions } from "../query/private-query-cache";
 import { ActualDeliveryFields } from "../components/actual-delivery-fields";
 import { GoldButton } from "../components/gold-button";
 import { useLocale } from "../i18n/locale-context";
@@ -233,6 +234,12 @@ export function TradeDetailScreen({ requestId }: { requestId: string }) {
     },
     staleTime: 1_000,
   });
+  const buyerStatus = query.data?.trade.side === "buyer" ? query.data.trade.status : undefined;
+  useEffect(() => {
+    if (user?.id && buyerStatus && ["completed", "cancelled", "declined", "locked", "review_open"].includes(buyerStatus)) {
+      refreshMobileBuyerActions(queryClient, user.id);
+    }
+  }, [buyerStatus, queryClient, user?.id]);
   const serverTimeRemaining = query.data?.trade?.status === "usdt_release_pending"
     ? query.data.trade.timeRemainingSeconds
     : null;

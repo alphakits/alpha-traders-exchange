@@ -4,6 +4,26 @@ import { subtractTradeAmounts } from "@/lib/trade-amount";
 import type { MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
 
 export const MAX_SELLER_ACTIVE_TRADES = 3;
+export const MAX_BUYER_ACTIVE_REQUESTS = 3;
+
+export function isOpenBuyerRequest(request: Pick<PurchaseRequest, "status">) {
+  return ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status);
+}
+
+/** Every pending offer or live trade uses a buyer slot until it ends, even when archived. */
+export function getBuyerRequestConflict(
+  requests: readonly PurchaseRequest[], buyerId: string, sellerId?: string, excludingRequestId?: string,
+) {
+  let count = 0;
+  let first: PurchaseRequest | undefined;
+  for (const request of requests) {
+    if (request.buyerId !== buyerId || request.id === excludingRequestId || !isOpenBuyerRequest(request)) continue;
+    if (sellerId && request.sellerId === sellerId) return { reason: "same_seller" as const, request };
+    first ??= request;
+    count++;
+  }
+  return count >= MAX_BUYER_ACTIVE_REQUESTS && first ? { reason: "limit" as const, request: first } : null;
+}
 
 export function isDemandReservedTrade(trade: PurchaseRequest) {
   return ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(trade.status)
@@ -30,7 +50,7 @@ export function minimumRequestableListingAmount(listing: MarketplaceListing) {
   const atmOnly = methods.length > 0 && methods.every(isCardlessAtmPaymentMethod);
   const minimum = getPurchaseMinimumTrade(listing.minimumTrade);
   if (!atmOnly) return minimum;
-  const [first] = getCardlessCashAmountOptions(normalizeListingPrice(listing.price) ?? "", listing.minimumTrade,
+  const [first] = getCardlessCashAmountOptions(normalizeListingPrice(listing.price) ?? "", minimum,
     listing.maximumTrade || listing.availableAmount, true, true);
   return first ? Number(first.usdtAmount) : Number.POSITIVE_INFINITY;
 }

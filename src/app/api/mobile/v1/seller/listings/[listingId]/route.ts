@@ -1,3 +1,4 @@
+import { MINIMUM_LISTING_USDT, effectiveListingMinimum } from "@alpha-traders/contracts";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest } from "next/server";
 import {
@@ -31,6 +32,7 @@ import {
   resolveListingPaymentMethods,
 } from "@/lib/marketplace-payment-methods";
 import {
+  canResumeMobileSellerListing,
   isIdempotentSellerListingStatus,
   sellerListingMutationError,
   toMobileSellerListing,
@@ -128,7 +130,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       // Validate omitted limits against the listing, then leave them unset so the
       // store re-applies the latest terms if another update wins the race.
       const minimumTrade = canonicalizeNonNegativeTradeAmount(
-        body?.minimumTrade === undefined ? existing.minimumTrade : String(body.minimumTrade),
+        body?.minimumTrade === undefined ? effectiveListingMinimum(existing.minimumTrade) : String(body.minimumTrade),
       );
       const maximumTrade = body?.maximumTrade === undefined
         ? listingMaximumForAvailableAmount({
@@ -151,7 +153,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         || !isValidNetwork(network)
         || !paymentMethods.length
         || resolvedPaymentMethods.length > MAX_LISTING_PAYMENT_METHODS
-        || !minimumTrade || !maximumTrade
+        || !minimumTrade || Number(minimumTrade) < MINIMUM_LISTING_USDT || !maximumTrade
         || isTradeAmountLessThan(maximumTrade, minimumTrade) !== false
         || isTradeAmountLessThan(availableAmount, maximumTrade) !== false
         || (expirationHours !== undefined && (!Number.isFinite(expirationHours) || expirationHours < 1 || expirationHours > 168))
@@ -194,7 +196,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     if (
       (action === "pause" && existing.status !== "active")
-      || (action === "resume" && existing.status !== "paused")
+      || (action === "resume" && !canResumeMobileSellerListing(existing))
     ) {
       return mobileError("LISTING_ACTION_NOT_ALLOWED", requestId, locale, 409);
     }

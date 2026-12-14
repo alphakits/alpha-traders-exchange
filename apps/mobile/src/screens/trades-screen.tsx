@@ -89,7 +89,8 @@ export function TradesScreen() {
     queryFn: ({ pageParam, signal }) => requestWithSession((tokens, requestLocale) =>
       getMobileTrades(tokens, requestLocale, pageParam, signal)),
     initialPageParam: 0,
-    placeholderData: (previous) => previous,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === user?.id ? previous : undefined,
     getNextPageParam: (lastPage, allPages) =>
       nextPageOffset(lastPage.pagination, allPages.length),
     refetchInterval: isFocused ? 10_000 : false,
