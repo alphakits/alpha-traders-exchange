@@ -13,6 +13,22 @@ for (const locale of ["en", "ar", "he"]) {
       expect(new URL(page.url()).pathname).toBe(path);
       await expect(page.locator("main h1")).toBeVisible();
       await expect(page.locator("main h2").first()).toBeVisible();
+      if (slug === "learn-trading-free") {
+        const main = page.locator("main");
+        const outline = main.locator("#curriculum");
+        await main.locator('a[href="#curriculum"]').click();
+        await expect(outline).toBeInViewport();
+        await expect(outline.locator("ol li")).toHaveCount(5);
+        await expect(outline).toContainText(locale === "ar" ? "استراتيجية Alpha Traders الكاملة" : "Alpha Traders Complete Strategy");
+        await expect(outline.locator('a[href*="/lessons/"]')).toHaveCount(0);
+        await main.locator('a[href="#practice"]').click();
+        const sample = main.locator("#practice");
+        await expect(sample).toBeInViewport();
+        await expect(sample.locator("figure dd")).toHaveText(["106", "104", "100", "98"]);
+        await sample.locator("summary").focus();
+        await page.keyboard.press("Enter");
+        await expect(sample.locator("details[open]")).toBeVisible();
+      }
       if (slug === "buy-usdt-israel" || slug === "sell-usdt-israel") {
         const calculator = page.getByRole("region").filter({ has: page.locator('input[inputmode="decimal"]') });
         await expect(calculator.locator('input[inputmode="decimal"]:disabled')).toHaveCount(5);
@@ -29,6 +45,7 @@ for (const locale of ["en", "ar"]) {
     await page.goto("/" + locale);
     const hero = page.locator("main .alpha-home-hero");
     await expect(hero.locator("h1")).toBeVisible();
+    await expect(hero.locator(`a[href="/${locale}/learn-trading-free"]`)).toContainText("Alpha Traders Academy");
     await page.evaluate(() => document.fonts.ready);
     for (const slug of ["start", "learn-trading-free", "trading-journal", "buy-usdt-israel", "sell-usdt-israel", "crypto-for-beginners", "he/start"]) {
       const path = slug === "he/start" ? "/he/start" : `/${locale}/${slug}`;

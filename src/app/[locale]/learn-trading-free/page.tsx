@@ -1,5 +1,7 @@
+import { CandleExample } from "@/components/academy/candle-example";
 import NextLink from "next/link";
 import { currencyText } from "@/components/ui/currency-text";
+import { getCoursePreview, PublicCourseOutline } from "@/components/academy/public-course-outline";
 import { LearningNextStep } from "@/components/academy/learning-next-step";
 import { LearningShareActions } from "@/components/academy/learning-share-actions";
 import { FreeCourseAccessNote, FreeCourseEntryLink, FreeCourseSetupSteps } from "@/components/academy/free-course-entry";
@@ -15,7 +17,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   return buildPageMetadata({
     locale: isAr ? "ar" : "en",
     title: isAr ? "دورة تداول مجانية للمبتدئين" : "Free Trading Course for Beginners",
-    description: isAr ? "استكشف دورة Alpha Traders المجانية للمبتدئين: الشموع، النماذج، الدعم والمقاومة، إدارة المخاطر وعلم نفس التداول. الدخول إلى الدروس يتطلب حسابًا وبريدًا مؤكدًا." : "Explore Alpha Traders’ free beginner trading course: candlesticks, chart patterns, support and resistance, risk management and trading psychology. Verified email required for lessons.",
+    description: isAr ? "استكشف دورة أكاديمية Alpha Traders المجانية وتدرّب على قراءة شمعة بدون تسجيل. اطّلع على دروس خطوط الاتجاه والدعم والمقاومة ومؤشر RSI. يتطلب الدخول بريدًا مؤكدًا." : "Try a candlestick exercise and explore the free Alpha Traders Academy course on trendlines, support, resistance and RSI. Lessons require a verified email.",
     path: "/learn-trading-free",
   });
 }
@@ -37,14 +39,32 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
     { title: "Risk management and discipline", description: "Consider potential loss and risk limits before potential profit. Understand why position size and following a plan matter." },
     { title: "Trading psychology and practical application", description: "Recognize fear, greed and impulsive decisions. Practice documenting and reviewing your reasoning to develop stronger discipline." },
   ];
-  const schema=buildCourseSchema({title:isAr?"دورة Alpha Traders المجانية لتعلم التداول":"Alpha Traders Free Trading Course",description:isAr?"مسار مجاني ومنظم لتعلم أساسيات التداول وإدارة المخاطر.":"A free, structured path for learning trading foundations and risk management.",locale:isAr?"ar":"en"});
+  const language = isAr ? "ar" : "en";
+  const course = getCoursePreview(language);
+  const schema = course && {
+    ...buildCourseSchema({
+      title: course.name,
+      description: isAr
+        ? "دورة مجانية في قراءة الشموع وخطوط الاتجاه والدعم والمقاومة والنماذج الفنية عبر أطر زمنية مختلفة."
+        : "A free course on candlesticks, trendlines, support, resistance and chart patterns across time frames.",
+      locale: language,
+    }),
+    isAccessibleForFree: true,
+    timeRequired: `PT${course.minutes}M`,
+    hasPart: course.lessons.map(({ name, minutes }, index) => ({
+      "@type": "LearningResource",
+      name,
+      position: index + 1,
+      timeRequired: `PT${minutes}M`,
+    })),
+  };
   const faqs = isAr ? [
     { question: "هل دورة Alpha Traders مجانية؟", answer: "نعم. مسار تعلم التداول المعروض هنا مجاني، ويتطلب حسابًا وبريدًا إلكترونيًا مؤكدًا للدخول إلى الدروس وحفظ التقدم." },
-    { question: "هل الدورة مناسبة للمبتدئين؟", answer: "نعم. يبدأ المسار بالأساسيات ثم ينتقل إلى بنية السوق وإدارة المخاطر وعلم نفس التداول والتطبيق العملي." },
+    { question: "هل الدورة مناسبة للمبتدئين؟", answer: "نعم. تبدأ بقراءة الشموع ورسم خطوط الاتجاه، ثم تدرس الدعم والمقاومة والنماذج الفنية ومؤشر RSI وتقارن بين الأطر الزمنية." },
     { question: "هل تضمن الدورة أرباحًا من التداول؟", answer: "لا. المحتوى تعليمي فقط، والتداول ينطوي على مخاطر ولا توجد أرباح مضمونة." },
   ] : [
     { question: "Is the Alpha Traders course free?", answer: "Yes. The trading education path shown here is free. An account with a verified email is required to access lessons and save progress." },
-    { question: "Is the course suitable for beginners?", answer: "Yes. The path starts with foundations and progresses through market structure, risk management, trading psychology and practical application." },
+    { question: "Is the course suitable for beginners?", answer: "Yes. Start with candlesticks and trendlines, then study support, resistance, chart patterns and RSI before comparing time frames." },
     { question: "Does the course guarantee trading profits?", answer: "No. The content is educational only. Trading involves risk and profits are never guaranteed." },
   ];
   const faqSchema = buildFaqSchema({ locale: isAr ? "ar" : "en", path: "/learn-trading-free", faqs });
@@ -57,7 +77,7 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
     ],
   });
   return <section className="section-container page-shell">
-    <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(schema)}} />
+    {schema && <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(schema)}} />}
     <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(faqSchema)}} />
     <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(breadcrumbSchema)}} />
     <div className="mx-auto max-w-4xl space-y-8">
@@ -68,7 +88,20 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
           {isAr ? "تعلّم التداول. ابدأ مجانًا." : "Learn Trading. Start Free."}
           <span className="mt-3 block text-lg font-normal text-[#D1D5DB]">{isAr ? "دورة تداول مجانية للمبتدئين" : "Free Trading Course for Beginners"}</span>
         </h1>
-        <p className="page-subtitle">{currencyText(isAr?"ابنِ أساسك في حركة السعر وإدارة المخاطر وعلم نفس التداول. تعلّم ضمن مسار منظّم، بالسرعة المناسبة لك، دون رسوم للدورة." : "Build your foundation in price action, risk management and trading psychology. Follow a structured course at your own pace, with no course fee.")}</p>
+        <p className="page-subtitle">
+          {course && <bdi className="block font-semibold text-[#F3D889]">{course.name}</bdi>}
+          {isAr
+            ? "ابدأ بقراءة شمعة واحدة، ثم قارن حركة السعر على أطر زمنية مختلفة. جرّب التمرين هنا بدون تسجيل."
+            : "Start with one candlestick, then compare price movements across time frames. Try the exercise here without signing in."}
+        </p>
+        <div role="group" aria-label={isAr ? "استكشف الدورة" : "Explore the course"} className="flex flex-wrap gap-x-6 text-sm font-semibold text-[#F3D889]">
+          <a href="#practice" className="inline-flex min-h-11 items-center underline underline-offset-4">
+            {isAr ? "جرّب قراءة شمعة" : "Try the chart exercise"}
+          </a>
+          {course && <a href="#curriculum" className="inline-flex min-h-11 items-center underline underline-offset-4">
+            {isAr ? `خطة الدورة · ${course.lessons.length} دروس` : `Course outline · ${course.lessons.length} lessons`}
+          </a>}
+        </div>
         <div className="space-y-3">
           <FreeCourseEntryLink locale={isAr ? "ar" : "en"} className={buttonVariants({ className: "w-full sm:w-auto" })} />
           <FreeCourseAccessNote locale={isAr ? "ar" : "en"} />
@@ -77,14 +110,18 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
           className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">
           מבוא בעברית ותרגיל בקריאת נרות
         </NextLink>
-        <p className="text-sm leading-7 text-[#D1D5DB]">{isAr ? "عندك خبرة وبدك تشتغل على التطبيق؟ " : "Already have experience and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isAr ? "تعرّف على ICT Mentorship مع مارك" : "Explore ICT Mentorship with Mark"}</Link></p>
+        <p className="text-sm leading-7 text-[#D1D5DB]">{isAr ? "عندك خبرة وبدك تشتغل على التطبيق؟ " : "Already have experience and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isAr ? "تعرّف على مسار ICT Mentorship المدفوع مع مارك" : "Explore paid ICT Mentorship with Mark"}</Link></p>
       </div>
-      <section className="space-y-3 rounded-3xl border border-[#D6B453]/35 bg-[#17150F] p-5 sm:p-6">
-        <h2 className="text-xl font-semibold">{isAr ? "جرّب قراءة شمعة خلال ساعة" : "Try reading a one-hour candlestick"}</h2>
-        <p className="leading-7 text-gray-200">{isAr
-          ? "في مثال افتراضي، افتتح السعر عند 100 شيكل وأغلق عند 104 شواكل. أعلى سعر خلال الساعة كان 106 شواكل وأدنى سعر كان 98 شيكلًا. كم ارتفع السعر من الافتتاح إلى الإغلاق؟ وهل نعرف أيهما حدث أولًا، القمة أم القاع؟"
-          : "In this fictional example, the price opened at 100 shekels and closed at 104. The high was 106 and the low was 98. How much did the price rise from open to close? Can you tell whether it hit the high or low first?"}</p>
-        <details>
+      {course && <PublicCourseOutline locale={language} course={course} />}
+      <section id="practice" className="scroll-mt-32 space-y-3 rounded-3xl border border-[#D6B453]/35 bg-[#17150F] p-5 sm:p-6">
+        <h2 className="text-xl font-semibold">{isAr ? "جرّب قراءة شمعة على إطار الساعة" : "Try reading a one-hour candlestick"}</h2>
+        <div className="grid items-center gap-5 md:grid-cols-[0.85fr_1.15fr]">
+          <CandleExample locale={language} />
+          <p className="leading-7 text-gray-200">{isAr
+            ? "في مثال افتراضي، افتتح السعر عند 100 شيكل وأغلق عند 104 شواكل. أعلى سعر خلال الساعة كان 106 شواكل وأدنى سعر كان 98 شيكلًا. كم ارتفع السعر من الافتتاح إلى الإغلاق؟ وهل نعرف أيهما حدث أولًا، القمة أم القاع؟"
+            : "In this fictional example, the price opened at 100 shekels and closed at 104. The high was 106 and the low was 98. How much did the price rise from open to close? Can you tell whether it hit the high or low first?"}</p>
+        </div>
+        <details className="border-t border-white/15 pt-2">
           <summary className="cursor-pointer py-3 font-semibold text-[#F3D889] underline underline-offset-4">
             {isAr ? "راجع الإجابة والحساب" : "Check your answer"}
           </summary>
@@ -96,6 +133,7 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
           {isAr ? "جرّب مراجعة صفقة وحمّل نموذجًا فارغًا لسجلّ التداول" : "Try a sample trade review and download a blank journal"}
         </Link>
       </section>
+      <h2 className="text-2xl font-semibold">{isAr ? "موضوعات للمراجعة والتدريب" : "Topics to review and practice"}</h2>
       <div className="grid gap-3 md:grid-cols-2">{topics.map((topic,i)=><div key={topic.title} className="rounded-2xl border border-white/10 bg-[#0B0B0B]/90 p-5"><p className="text-xs text-[#C9A227]">{isAr?`الموضوع ${i+1}`:`Topic ${i+1}`}</p><h2 className="mt-2 font-semibold">{currencyText(topic.title)}</h2><p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{currencyText(topic.description)}</p></div>)}</div>
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-xl font-semibold">{isAr?"لمن صُمم هذا المسار؟":"Who is this learning path for?"}</h2>

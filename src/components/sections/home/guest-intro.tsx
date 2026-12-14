@@ -1,6 +1,6 @@
 import styles from "./guest-intro.module.css";
 import NextLink from "next/link";
-import { ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, ChartCandlestick, Languages, NotebookPen, PlayCircle } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, GraduationCap, Languages, NotebookPen, PlayCircle } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import { currencyText } from "@/components/ui/currency-text";
 import type { PublicGuideSlug } from "@/lib/israel-guides";
@@ -52,12 +52,15 @@ export function GuestIntro({ locale, academy, exchange, founderLabel }: GuestInt
       <nav aria-label={ar ? "أدلة مجانية" : "Free guides"}
         className="min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:rounded-3xl lg:border lg:border-[#F4D783]/25 lg:bg-[#080806]/90 lg:p-7">
         <p className="mb-3 text-sm font-medium text-[#EDE4CD]">
-          {ar ? "تمارين مجانية بدون تسجيل" : "Free exercises · No sign-in needed"}
+          {ar ? "معاينة بدون تسجيل" : "Preview · No sign-in needed"}
         </p>
         <Link href="/learn-trading-free" prefetch={false}
           className={`${styles.lesson} ${focus} gold-gradient flex min-h-14 items-center gap-3 px-4 py-3 text-sm font-semibold text-black hover:brightness-110 sm:text-base`}>
-          <ChartCandlestick size={21} className="shrink-0" aria-hidden />
-          {ar ? "جرّب درس الشموع اليابانية" : "Try a candlestick lesson"}
+          <GraduationCap size={21} className="shrink-0" aria-hidden />
+          <span className="leading-tight">
+            <bdi dir="ltr" className="block">Alpha Traders Academy</bdi>{" "}
+            <span className="mt-0.5 block text-xs font-medium sm:text-sm">{ar ? "دورة تداول مجانية" : "Free trading course"}</span>
+          </span>
           <Arrow size={19} className="ms-auto shrink-0" aria-hidden />
         </Link>
         <div className="mt-2 grid grid-cols-2 gap-2 lg:mt-3 lg:gap-3">
@@ -86,7 +89,7 @@ export function GuestIntro({ locale, academy, exchange, founderLabel }: GuestInt
             <PlayCircle size={17} aria-hidden /> {founderLabel}
           </Link>
           <Link href="/learn-with-mark" prefetch={false} className={`${focus} inline-flex min-h-11 items-center hover:underline`}>
-            {ar ? "تعرّف على ICT Mentorship مع مارك" : "ICT Mentorship with Mark"}
+            {ar ? "ICT Mentorship مع مارك · مدفوع" : "ICT Mentorship with Mark · Paid"}
           </Link>
         </div>
       </div>

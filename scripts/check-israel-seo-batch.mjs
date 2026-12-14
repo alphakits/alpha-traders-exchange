@@ -13,12 +13,25 @@ import ts from 'typescript';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const site = 'https://www.alphatraders.co.il';
+// Only load the catalog JSON used by content.ts, with the same default export
+// shape as TypeScript's CommonJS output. Keep all other imports denied.
+const catalogData = Object.fromEntries([
+  'courses', 'courses-provided', 'lessons', 'lessons-provided', 'market-analysis', 'faq', 'stats',
+].map(name => [`@/data/${name}.json`, { default: JSON.parse(fs.readFileSync(path.join(root, 'src/data', name + '.json'), 'utf8')) }]));
 const pages = ['buy-usdt-israel', 'learn-trading-free'];
 const locales = ['en', 'ar'];
 const jsx = (type, props) => typeof type === 'function' ? type(props ?? {}) : ({ type, props: props ?? {} });
+export function loadCourseOutline() {
+  return loader()('src/components/academy/public-course-outline.tsx');
+}
+
 function loader(env = {}, sessionUser = null) {
   const cache = new Map();
   const allowed = {
+    '@/components/academy/candle-example': 'src/components/academy/candle-example.tsx',
+    '@/lib/content': 'src/lib/content.ts',
+    '@/lib/academy-journey': 'src/lib/academy-journey.ts',
+    '@/components/academy/public-course-outline': 'src/components/academy/public-course-outline.tsx',
     '@/lib/israel-guides': 'src/lib/israel-guides.ts',
     '@/components/ui/currency-text': 'src/components/ui/currency-text.tsx',
     '@/lib/accent-text': 'packages/contracts/src/display-amount.ts',
@@ -32,6 +45,7 @@ function loader(env = {}, sessionUser = null) {
     '@alpha-traders/contracts': 'packages/contracts/src/interface-access.ts',
   };
   const fixtures = {
+    ...catalogData,
     '@/components/seo/quote-comparison': { QuoteComparison: 'quote-comparison' },
     '@/components/seo/guide-share': { GuideShare: 'guide-share' },
     'server-only': {},
@@ -194,6 +208,22 @@ for (const locale of locales) {
         assert.equal(walk(view, x => x.type === 'h1').length, 1);
         assert.ok(schemas(view).some(x => x['@type'] === 'Course'));
       }
+    });
+    test(`${locale}: free course schema matches the visible published lessons`, async () => {
+      const view = await loader()('src/app/[locale]/learn-trading-free/page.tsx').default({ params: Promise.resolve({ locale }) });
+      const course = schemas(view).find(entry => entry['@type'] === 'Course');
+      const [outline] = walk(view, node => node.props.id === 'curriculum');
+      const items = walk(outline, node => node.type === 'li');
+      assert.ok(text(outline).includes(course.name));
+      assert.equal(course.isAccessibleForFree, true);
+      assert.equal(course.timeRequired, 'PT245M');
+      assert.equal(course.hasPart.length, 5);
+      assert.equal(items.length, course.hasPart.length);
+      course.hasPart.forEach((part, index) => {
+        assert.equal(part.position, index + 1);
+        assert.ok(text(items[index]).includes(part.name));
+        assert.equal(walk(items[index], node => node.type === 'time')[0].props.dateTime, part.timeRequired);
+      });
     });
     test(`${locale}: academy has six unchanged topics with useful descriptions`, async () => {
       const view = await loader()('src/app/[locale]/learn-trading-free/page.tsx').default({ params: Promise.resolve({ locale }) });

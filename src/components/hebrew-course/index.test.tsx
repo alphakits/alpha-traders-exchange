@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { getCoursePreview } from "@/components/academy/public-course-outline";
 import { HebrewCourse, hebrewCourseMeta } from "./index";
 
 function renderCourse() {
@@ -18,6 +19,17 @@ describe("Hebrew introduction to the free course", () => {
     expect(solution?.textContent).toContain(`${high} − ${low} = ${high - low}`);
     expect(solution?.textContent).toContain(`${close} − ${open} = ${close - open}`);
     expect(solution?.textContent).toContain(`${(close - open) * 100 / open}%`);
+  });
+
+  it("distinguishes the Hebrew sample from the full English and Arabic course", () => {
+    const view = renderCourse();
+    const course = getCoursePreview("en")!;
+    const outline = view.querySelector("#curriculum")!;
+    expect(outline.textContent).toContain(course.name);
+    expect(outline.textContent).toContain("באנגלית ובערבית");
+    expect(outline.querySelectorAll("li")).toHaveLength(course.lessons.length);
+    expect(outline.textContent).toContain(`${Math.floor(course.minutes / 60)} שעות ו־${course.minutes % 60} דקות`);
+    expect(view.querySelector("#practice details")).toBeTruthy();
   });
 
   it("describes the access requirement and hands off to the two supported Academy locales", () => {
