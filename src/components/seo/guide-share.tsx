@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Copy, MessageCircle, Share2 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
-import type { GuideLocale, GuideSlug } from "@/lib/israel-guides";
+import type { GuideLocale, PublicGuideSlug } from "@/lib/israel-guides";
 
 const labels = {
   he: ["שיתוף המדריך בוואטסאפ", "העתקת קישור", "הקישור הועתק", "אפשר להעתיק את הקישור מכאן"],
@@ -11,13 +11,11 @@ const labels = {
   en: ["Share guide on WhatsApp", "Copy link", "Link copied", "Select and copy the link below"],
 };
 
-type ShareProps = { title: string } & (
-  | { locale: GuideLocale; slug: GuideSlug }
-  | { locale: "ar" | "en"; slug: "start" }
-);
+type ShareProps = { title: string; locale: GuideLocale; slug: PublicGuideSlug };
 
 export function GuideShare({locale, slug, title}: ShareProps) {
-  const [canShare, setCanShare] = useState(false);
+  // The WhatsApp link works in the initial HTML. Clipboard and native sharing need JavaScript.
+  const [canShare, setCanShare] = useState<boolean | null>(null);
   useEffect(() => { setCanShare(typeof navigator.share === "function"); }, []);
   const [feedback, setFeedback] = useState<"copied" | "manual" | null>(null);
   const [share, copy, copied, manual] = labels[locale];
@@ -51,9 +49,9 @@ export function GuideShare({locale, slug, title}: ShareProps) {
       {canShare && <button type="button" className={buttonVariants({ variant: "secondary" })} onClick={shareUrl}>
         <Share2 size={16} aria-hidden />{locale === "he" ? "אפשרויות שיתוף" : locale === "ar" ? "خيارات المشاركة" : "More share options"}
       </button>}
-      <button type="button" className={buttonVariants({ variant: "secondary" })} onClick={copyUrl}>
+      {canShare !== null && <button type="button" className={buttonVariants({ variant: "secondary" })} onClick={copyUrl}>
         <Copy size={16} aria-hidden />{copy}
-      </button>
+      </button>}
     </div>
     <p role="status" className="mt-2 text-sm text-gray-300">{feedback === "copied" ? copied : feedback === "manual" ? manual : ""}</p>
     {feedback === "manual" && <input readOnly aria-label={manual} dir="ltr" value={url}

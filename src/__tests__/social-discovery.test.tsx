@@ -7,7 +7,7 @@ import StartPage from "@/app/[locale]/start/page";
 import { GuideShare } from "@/components/seo/guide-share";
 import { buildPageMetadata } from "@/lib/seo";
 import { getSiteUrl } from "@/lib/site-url";
-import { GUIDE_SLUGS } from "@/lib/israel-guides";
+import { PUBLIC_GUIDE_SLUGS } from "@/lib/israel-guides";
 import { BRAND_OFFICIAL_SOCIALS } from "@/lib/brand";
 
 vi.mock("@/i18n/navigation", () => ({
@@ -18,8 +18,8 @@ describe("social discovery", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   for (const locale of ["en", "ar", "he"] as const) {
-    const paths = GUIDE_SLUGS.map(slug => "/" + slug);
-    if (locale !== "he") paths.push("/start", "/learn-trading-free", "");
+    const paths = PUBLIC_GUIDE_SLUGS.map(slug => "/" + slug);
+    if (locale !== "he") paths.push("");
     it.each(paths)(`${locale}%s points to a real wide card with the right language`, path => {
       const metadata = buildPageMetadata({locale, path, title: "Test", description: "Test"});
       const file = `/images/social/v1/${locale}${path || "/start"}.jpg`;
@@ -32,16 +32,16 @@ describe("social discovery", () => {
     });
   }
 
-  it.each(["en","ar"])("offers a direct %s path to learning and the three guides", async locale => {
+  it.each(["en","ar"])("offers a direct %s path to learning and all public guides", async locale => {
     const html = renderToStaticMarkup(await StartPage({params: Promise.resolve({locale})}));
     const view = document.createElement("section");
     view.innerHTML = html;
     const links = [...view.querySelectorAll("a")].map(a => a.getAttribute("href"));
     expect(links).toEqual(expect.arrayContaining([
       ...BRAND_OFFICIAL_SOCIALS, "/learn-trading-free", "/community",
-      ...GUIDE_SLUGS.flatMap(slug => ["/" + slug, "/he/" + slug]),
+      ...PUBLIC_GUIDE_SLUGS.filter(slug => slug !== "start").flatMap(slug => ["/" + slug, "/he/" + slug]),
     ]));
-    expect(links).not.toContain("/he/start");
+    expect(links).toContain("/he/start");
     const whatsapp = links.find(url => url?.startsWith("https://wa.me/"))!;
     expect(new URL(whatsapp).searchParams.get("text")?.split("\n").at(-1))
       .toBe(`https://www.alphatraders.co.il/${locale}/start`);

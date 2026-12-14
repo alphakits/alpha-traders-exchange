@@ -14,10 +14,10 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   const isAr = locale === "ar";
   return buildPageMetadata({
     locale: isAr ? "ar" : "en",
-    title: isAr ? "دليل تعلم التداول وUSDT" : "Trading Education & USDT Guide",
+    title: isAr ? "تعلم التداول وسجل الصفقات وأدلة USDT في إسرائيل" : "Trading lessons, journals and USDT in Israel",
     description: isAr
-      ? "تعلّم أساسيات التداول مجانًا بالعربية أو الإنجليزية، وتعرّف على سوق USDT مقابل الشيكل وخطوات التعامل عبر Alpha Traders."
-      : "Learn trading foundations for free in Arabic or English, and discover the USDT/ILS marketplace and how to get started with Alpha Traders.",
+      ? "تدرّب على قراءة الشموع وحمّل نموذج سجل تداول مجانيًا. قارن تكلفة شراء USDT وصافي البيع بالشيكل وتعرّف على الأدوات المتاحة بعد تسجيل الدخول."
+      : "Practise reading a chart, download a free trading journal and compare USDT buying costs or sale proceeds in shekels. Find the course, calendar and community.",
     path: "/start",
   });
 }
@@ -54,15 +54,20 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
         <p className="section-label">Alpha Traders Academy & Exchange</p>
         <h1 className="page-title">{isAr ? "من أين تريد أن تبدأ؟" : "What would you like to learn?"}</h1>
         <p className="page-subtitle">{isAr ? "استكشف الأدلة المجانية قبل تسجيل الدخول. لا تحتاج إلى إيداع أو محفظة." : "Read the free guides before signing in. No deposit or wallet required."}</p>
-        <div className="grid grid-cols-2 gap-3 text-center text-sm font-semibold sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 text-center text-sm font-semibold sm:grid-cols-3">
           {[
             ["/crypto-for-beginners", isAr ? "أساسيات العملات" : "Crypto basics"],
             ["/learn-trading-free", isAr ? "دورة التداول" : "Free course"],
+            ["/trading-journal", isAr ? "سجل التداول" : "Trading journal"],
             ["/buy-usdt-israel", isAr ? "شراء USDT" : "Buy USDT guide"],
             ["/sell-usdt-israel", isAr ? "بيع USDT" : "Sell USDT guide"],
+            ["/safety-trust", isAr ? "الأمان والثقة" : "Safety checks"],
           ].map(([href, label]) => <Link key={href} href={href} className="flex min-h-14 items-center justify-center rounded-xl border border-[#E6C672]/40 bg-[#E6C672]/5 p-2 text-[#F4DF9B] hover:bg-[#E6C672]/15">{label}</Link>)}
         </div>
         <div dir="rtl" lang="he" className="flex flex-wrap gap-x-5 text-sm text-[#E6C672] underline underline-offset-4">
+          <NextLink prefetch={false} href="/he/start" className="py-3 font-semibold">כל המדריכים בעברית</NextLink>
+          <NextLink prefetch={false} href="/he/learn-trading-free" className="py-3">לימודי מסחר</NextLink>
+          <NextLink prefetch={false} href="/he/trading-journal" className="py-3">יומן מסחר</NextLink>
           <NextLink prefetch={false} href="/he/crypto-for-beginners" className="py-3">קריפטו למתחילים</NextLink>
           <NextLink prefetch={false} href="/he/buy-usdt-israel" className="py-3">קניית USDT</NextLink>
           <NextLink prefetch={false} href="/he/sell-usdt-israel" className="py-3">מכירת USDT</NextLink>
@@ -92,28 +97,23 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
         <p className="text-sm leading-6 text-gray-300">{isAr ? "استخدم الحسابات للتعلّم فقط. لا ترسل أموالًا أو بيانات محفظتك عبر الرسائل الخاصة. أبقِ الصفقة وأدلتها داخل غرفة التداول الرسمية." : "Use social channels for learning. Never send money or wallet secrets by private message. Keep trade communication and evidence in the official Trade Room."}</p>
         <GuideShare locale={isAr ? "ar" : "en"} slug="start" title={isAr ? "أدلة Alpha Traders المجانية" : "Free guides from Alpha Traders"} />
       </section>
-      <LearningNextStep locale={locale} />
-      <div className="grid gap-4 md:grid-cols-3">
-        {[
-          {
-            title: isAr ? "تعليم واضح قبل التطبيق" : "Education before execution",
-            text: isAr ? "ابدأ بالمفاهيم وإدارة المخاطر والانضباط قبل الانتقال إلى أي تطبيق عملي." : "Start with concepts, risk management and discipline before moving into practical execution.",
-          },
-          {
-            title: isAr ? "سوق P2P بمراحل واضحة" : "Structured P2P workflow",
-            text: isAr ? "استكشف كيف تعمل العروض والبائعون المعتمدون وغرفة التداول قبل فتح أي طلب." : "Understand listings, approved sellers and the Trade Room flow before opening a request.",
-          },
-          {
-            title: isAr ? "بداية بخطوات واضحة" : "A clear way to get started",
-            text: isAr ? "استكشف أولًا، ثم أنشئ حسابًا وأكّد بريدك للدروس وحفظ تقدّمك. استخدام السوق يخضع لمتطلبات التحقق والأهلية الموضحة في المنصة." : "Explore first, then create an account and verify your email for lessons and saved progress. Marketplace access follows the verification and eligibility requirements shown on the platform.",
-          },
-        ].map((item) => (
-          <div key={item.title} className="rounded-2xl border border-white/10 bg-[#0B0B0B]/90 p-5">
-            <h2 className="font-semibold text-white">{currencyText(item.title)}</h2>
-            <p className="mt-2 text-sm leading-7 text-[#D1D5DB]">{currencyText(item.text)}</p>
-          </div>
-        ))}
-      </div>
+      <section className="space-y-4">
+        <h2 className="text-2xl font-semibold">{isAr ? "أدوات بعد تسجيل الدخول" : "Tools available after sign-in"}</h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          {[
+            ["/news", isAr ? "التقويم الاقتصادي للدولار" : "USD economic calendar",
+              isAr ? "راجع مواعيد أحداث مختارة ونتائجها المنشورة، ثم دوّن في سجلك ما كنت تعرفه وقت اتخاذ القرار." : "Check selected event times and published results. Record what you knew at the time of a decision in your journal."],
+            ["/prop-firms", isAr ? "دليل شركات التمويل" : "Prop firm guides",
+              isAr ? "قارن شروط التقييم وحدود الخسارة وقواعد السحب. راجع الشروط الحالية لدى كل شركة قبل دفع أي مبلغ." : "Compare evaluation terms, loss limits and payout rules. Check each firm’s current terms before paying any fee."],
+          ].map(([href, title, description]) => (
+            <Link key={href} href={href} prefetch={false} className="rounded-2xl border border-white/15 p-5 hover:border-[#E6C672]">
+              <h3 className="font-semibold text-[#F4DF9B]">{title}</h3>
+              <p className="mt-2 text-sm leading-7 text-gray-300">{description}</p>
+            </Link>
+          ))}
+        </div>
+        <LearningNextStep locale={locale} />
+      </section>
       <div id="faq" className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-xl font-semibold">{isAr ? "أسئلة البداية" : "Getting started FAQ"}</h2>
         <div className="mt-4 space-y-4">{faqs.map((faq) => <div key={faq.question}><h3 className="font-semibold">{currencyText(faq.question)}</h3><p className="mt-1 text-sm leading-7 text-[#D1D5DB]">{currencyText(faq.answer)}</p></div>)}</div>

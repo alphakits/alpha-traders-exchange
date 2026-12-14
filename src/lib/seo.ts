@@ -30,7 +30,7 @@ export function buildPageMetadata({
 }): Metadata {
   const canonical = `${siteUrl}/${locale}${path}`;
   const hasHebrew = isHebrewGuide(`/he${path}`);
-  const card = hasHebrew || (locale !== "he" && ["", "/start", "/learn-trading-free"].includes(path));
+  const card = hasHebrew || (locale !== "he" && path === "");
   const image = ogImage ?? (card
     ? `${siteUrl}/images/social/v1/${locale}${path || "/start"}.jpg`
     : DEFAULT_OG_IMAGE);

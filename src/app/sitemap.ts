@@ -1,4 +1,4 @@
-import { GUIDE_SLUGS } from "@/lib/israel-guides";
+import { PUBLIC_GUIDE_SLUGS } from "@/lib/israel-guides";
 import type { MetadataRoute } from "next";
 import { getSiteUrl } from "@/lib/site-url";
 
@@ -9,9 +9,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const staticRoutes = [
     "",
     "/about-founder",
-    "/start",
-    "/learn-trading-free",
-    ...GUIDE_SLUGS.map(slug => `/${slug}`),
+    ...PUBLIC_GUIDE_SLUGS.map(slug => `/${slug}`),
     "/founder",
     "/community",
     "/contact",
@@ -44,7 +42,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     }
   }
 
-  for (const slug of GUIDE_SLUGS) {
+  for (const slug of PUBLIC_GUIDE_SLUGS) {
     entries.push({ url: `${base}/he/${slug}`, changeFrequency: "weekly", priority: 0.95 });
   }
   return entries;

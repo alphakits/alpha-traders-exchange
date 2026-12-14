@@ -41,6 +41,11 @@ Alpha Exchange publishes public information for people researching USDT/ILS and 
 Useful public discovery pages:
 - Start here (Academy + Exchange): https://www.alphatraders.co.il/en/start
 - Arabic start page: https://www.alphatraders.co.il/ar/start
+- Hebrew start page: https://www.alphatraders.co.il/he/start
+- Hebrew introduction to reading a candlestick: https://www.alphatraders.co.il/he/learn-trading-free
+- Trading journal example and blank CSV: https://www.alphatraders.co.il/en/trading-journal
+- Arabic trading journal: https://www.alphatraders.co.il/ar/trading-journal
+- Hebrew trading journal: https://www.alphatraders.co.il/he/trading-journal
 - Free trading course: https://www.alphatraders.co.il/en/learn-trading-free
 - Arabic free trading course: https://www.alphatraders.co.il/ar/learn-trading-free
 - Buy/sell USDT in Israel: https://www.alphatraders.co.il/en/buy-usdt-israel
@@ -63,6 +68,10 @@ Useful public discovery pages:
 - Privacy: https://www.alphatraders.co.il/en/privacy-policy
 - Report abuse: https://www.alphatraders.co.il/en/report-abuse
 - Contact: https://www.alphatraders.co.il/en/contact
+
+## Learning tools
+
+The public journal example uses fictional trades. Anyone can download the blank template without signing in. The account journal is a separate feature that requires sign-in where available. English and Arabic are the languages of the full Academy. The Hebrew course introduction includes a public exercise. Signed-in resources include selected USD calendar events and prop firm guides. Neither is a trading signal.
 
 ## Access model
 

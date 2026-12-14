@@ -79,7 +79,7 @@ export async function readOwnerTrafficAnalytics(startedAt?: string): Promise<Own
     db.query(`select * from (${IDENTIFIED_TRAFFIC}, section_visits as (
       select person_key, occurred_at,
         '/' || split_part(trim(both '/' from regexp_replace(
-          split_part(split_part(path,'?',1),'#',1), '^/(en|ar)(/|$)', '/')), '/', 1) as section_path
+          split_part(split_part(path,'?',1),'#',1), '^/(en|ar|he)(/|$)', '/')), '/', 1) as section_path
       from identified_traffic where event_name='page_view'
     )
       select section_path as path,

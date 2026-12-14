@@ -43,6 +43,13 @@ describe("owner visitor directory and journey", () => {
     for (const path of ["/en/prop-firms","/ar/prop-firms/","/prop-firms?x=1#top"]) await visit("alice","browser","open",path);
     expect((await readOwnerVisitorDirectory(start,"all")).visitors[0]).toMatchObject({pages:1,visits:3});
   });
+  it("combines the three guide languages while keeping the account journal distinct", async () => {
+    for (const path of ["/en/trading-journal", "/ar/trading-journal/", "/he/trading-journal?share=1#sample", "/en/journal"]) {
+      await visit("alice", "browser", "open", path);
+    }
+    const result = await readOwnerVisitorDirectory(start, "all");
+    expect(result.visitors[0]).toMatchObject({ pages: 2, visits: 4 });
+  });
   it("shows the actor's recorded actions, never another actor's action on the target", async () => {
     await visit();
     await state.db.exec(`insert into alpha_exchange.audit_logs values

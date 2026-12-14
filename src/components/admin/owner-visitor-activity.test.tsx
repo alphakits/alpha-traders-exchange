@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { OwnerVisitorActivity } from "./owner-visitor-activity";
+import { analyticsPageLabel } from "@/lib/owner-visitor-activity";
 const person = { key:"user:alice",accountId:"AT-123456",name:"Alice Example",role:"buyer",firstSeen:"2026-09-29T00:00:00Z",lastSeen:"2026-09-29T00:05:00Z",pages:1,visits:7,sessions:7,platforms:["ios"],lastPath:"/en/prop-firms" };
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 describe("private person journey UI",()=>{
@@ -27,5 +28,28 @@ describe("private person journey UI",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Refresh people"}));
     await waitFor(()=>expect(screen.queryByRole("button",{name:/AT-123456/})).toBeNull());
     expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("owner analytics page labels", () => {
+  it.each([
+    ["start", "Guide directory", "دليل البداية"],
+    ["learn-trading-free", "Free trading course", "دورة التداول المجانية"],
+    ["trading-journal", "Trading journal guide", "دليل سجل التداول"],
+    ["crypto-for-beginners", "Crypto for beginners", "العملات الرقمية للمبتدئين"],
+    ["buy-usdt-israel", "Buy USDT guide", "دليل شراء USDT"],
+    ["sell-usdt-israel", "Sell USDT guide", "دليل بيع USDT"],
+  ])("labels %s in the owner's language across all public locales", (slug, en, ar) => {
+    for (const prefix of ["", "/ar", "/en", "/he"]) {
+      const path = `${prefix}/${slug}/?source=share#sample`;
+      expect(analyticsPageLabel(path, "en")).toBe(en);
+      expect(analyticsPageLabel(path, "ar")).toBe(ar);
+    }
+  });
+
+  it("distinguishes the private journal and keeps unrelated route names intact", () => {
+    expect(analyticsPageLabel("/en/journal", "en")).toBe("Private trading journal");
+    expect(analyticsPageLabel("/ar/journal", "ar")).toBe("سجل التداول الخاص");
+    expect(analyticsPageLabel("/help-center?source=share", "en")).toBe("/help-center");
   });
 });
