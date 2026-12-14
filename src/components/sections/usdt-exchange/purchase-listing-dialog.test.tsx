@@ -131,7 +131,7 @@ describe("cardless listing limits and escape", () => {
     }
   });
 
-  it.each(["en", "ar"] as const)("calculates a 1300 code on the fixed 420 USDT listing including the fee in %s", (locale) => {
+  it.each(["en", "ar"] as const)("blocks a 1300 code below the fixed 420 USDT minimum after the fee in %s", (locale) => {
     render(<Harness locale={locale} selectedMinTrade={420} selectedMaxTrade={420} selectedPrice={3.10} initialBuyerInfo={preparedBankCode} />);
     const cash = document.getElementById("cardless-cash-input") as HTMLInputElement;
     const amount = document.getElementById("buyer-usdt-amount") as HTMLInputElement;
@@ -139,21 +139,32 @@ describe("cardless listing limits and escape", () => {
     fireEvent.change(cash, { target: { value: locale === "ar" ? "١٣٠٠" : "1300" } });
     expect(amount.value).toBe("415.202811");
     expect(amount.readOnly).toBe(true);
-    expect(submit.disabled).toBe(false);
+    expect(submit.disabled).toBe(true);
     fireEvent.change(cash, { target: { value: "1000" } });
     expect(amount.value).toBe("319.386777");
-    expect(submit.disabled).toBe(false);
+    expect(submit.disabled).toBe(true);
     for (const value of ["1315", "1315.02", "1400", "10001"]) {
       fireEvent.change(cash, { target: { value } });
       expect(submit.disabled).toBe(true);
     }
-    expect(document.getElementById("cardless-amount-help")?.textContent).toContain(locale === "ar" ? "يجب أن يقبل البائع" : "seller must accept");
+    expect(document.getElementById("cardless-amount-help")?.textContent).toContain(locale === "ar" ? "حدود الصفقة" : "seller’s minimum");
+  });
+
+  it.each(["listing_price", "buyer_offer"] as const)("blocks a typed amount below 500 and recovers on a valid step for %s", priceMode => {
+    render(<Harness priceMode={priceMode} selectedMinTrade={500} selectedMaxTrade={600} selectedPrice={3.20} initialBuyerInfo={preparedBankCode} />);
+    const cash = document.getElementById("cardless-cash-input")!;
+    const submit = screen.getByRole("button", { name: priceMode === "buyer_offer" ? "Submit Price Offer" : "Start Trade" }) as HTMLButtonElement;
+    fireEvent.change(cash, { target: { value: "1600" } });
+    expect(submit.disabled).toBe(true);
+    expect(document.getElementById("buyer-amount-help")?.textContent).toContain("500 - 600 USDT");
+    fireEvent.change(cash, { target: { value: "1700" } });
+    expect(submit.disabled).toBe(false);
   });
 
   it("offers only compatible cash amounts for the reported 600–660 listing", () => {
     render(<Harness selectedMinTrade={600} selectedMaxTrade={660} selectedPrice={3.03} initialBuyerInfo={preparedBankCode} />);
     const cash = screen.getByLabelText("Withdrawal code amount in ILS") as HTMLSelectElement;
-    expect(Array.from(cash.options).filter((option) => option.value).map((option) => option.value)).toEqual(Array.from({ length: 20 }, (_, i) => String((i + 1) * 100)));
+    expect(Array.from(cash.options).filter((option) => option.value).map((option) => option.value)).toEqual(["1900", "2000"]);
     fireEvent.change(cash, { target: { value: "1900" } });
     const amount = screen.getByLabelText(/USDT Amount/) as HTMLInputElement;
     expect(amount.value).toBe("620.854165");

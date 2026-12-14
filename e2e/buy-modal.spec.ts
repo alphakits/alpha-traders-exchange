@@ -332,7 +332,7 @@ test.describe("Direct Buy USDT modal", () => {
       await page.setViewportSize({ width: 390, height: 844 });
       const initial = await readRuntimeDb(page.request);
       const listing = (initial.marketplaceListings as Array<Record<string, unknown>>).find(item => item.id === listingId)!;
-      Object.assign(listing, { originalAmount: "420", availableAmount: "420", minimumTrade: "420", maximumTrade: "420", price: "3.10",
+      Object.assign(listing, { originalAmount: "420", availableAmount: "420", minimumTrade: "400", maximumTrade: "420", price: "3.10",
         paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"] });
       await writeRuntimeDb(page.request, initial);
       await page.goto(`/${locale}/usdt-exchange`);
@@ -344,12 +344,14 @@ test.describe("Direct Buy USDT modal", () => {
       const cash = dialog.locator("#cardless-cash-input");
       const amount = dialog.locator("#buyer-usdt-amount");
       const submit = dialog.getByRole("button", { name: locale === "en" ? "Start Trade" : "بدء الصفقة", exact: true });
-      await expect(amount).toHaveValue("420");
+      await expect(amount).toHaveValue("400");
       await dialog.locator("#buyer-receiving-wallet").fill("TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE");
       await dialog.locator("#cardless-bank").selectOption("Bank Hapoalim");
       await dialog.locator("#cardless-withdrawal-code").fill("482913");
       await dialog.locator("#cardless-verification-kind").selectOption("date_of_birth");
       await dialog.locator("#cardless-verification-value").fill("25/08/1995");
+      await cash.fill("1200");
+      await expect(submit).toBeDisabled();
       await cash.fill("1300");
       await expect(submit).toBeEnabled();
       await expect(amount).toHaveValue("415.202811");

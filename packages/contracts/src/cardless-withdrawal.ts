@@ -17,12 +17,10 @@ export function parseCardlessCashAmount(value: unknown) {
   return amount >= 100 && amount <= 10000 && amount % 100 === 0 ? amount.toFixed(2) : null;
 }
 
-/** ATM requests use the bank-code quantity; the seller must accept that quantity.
- * The ordinary listing minimum still applies to every other payment method.
- * The ATM parser, exact total check and inventory cap remain mandatory.
- */
-export function getPurchaseMinimumTrade(listedMinimum: string | number, isCardless: boolean) {
-  return isCardless ? 0 : Math.max(0, Number(canonicalizeNonNegativeTradeAmount(listedMinimum) ?? 0));
+/** The seller's USDT floor applies after conversion, including ATM and mixed listings. */
+export function getPurchaseMinimumTrade(listedMinimum: string | number, _isCardless: boolean) {
+  const minimum = canonicalizeNonNegativeTradeAmount(listedMinimum);
+  return minimum === null ? Number.POSITIVE_INFINITY : Number(minimum);
 }
 
 export function cardlessPaymentAmountNotice(value: unknown, expectedTotal: string, locale = "en") {

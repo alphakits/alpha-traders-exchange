@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { tradeAmountLimitIssue, tradeListingMaximum } from "@/lib/listing-trade-limits";
 import { ChevronDown } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,10 @@ export function SellerTradeRequestCard({ request, workspace }: {
   const processingLabel = isAr ? "جارٍ التنفيذ..." : "Processing...";
   const pendingProposal = request.termsProposal?.status === "pending" && !isClosed ? request.termsProposal : null;
   const currentListing = myListingsById.get(request.listingId);
+  const [termsBusy, setTermsBusy] = useState(false);
+  const maximum = tradeListingMaximum(currentListing);
+  const limitIssue = isPending && !pendingProposal
+    ? tradeAmountLimitIssue(request.usdtAmount, currentListing?.minimumTrade, maximum, locale) : null;
 
   return (
     <article id={`trade-${request.id}`} className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-black/20">
@@ -118,7 +124,8 @@ export function SellerTradeRequestCard({ request, workspace }: {
               <Link href="/safety-trust" locale={locale} className="inline-flex min-h-11 items-center text-[#93C5FD] underline underline-offset-2">{isAr ? "مركز الأمان والثقة" : "Safety & Trust Center"}</Link>
             </div>
           ) : null}
-          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} liveListingPrice={currentListing?.price} maximumCounterUsdt={currentListing?.availableAmount} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
+          {isPending && request.priceMode === "buyer_offer" ? <TradeTermsPanel key={request.id} request={request} actorId={request.sellerId} isAr={isAr} disabled={Boolean(requestActionKey)} liveListingPrice={currentListing?.price} minimumTrade={currentListing?.minimumTrade} maximumCounterUsdt={maximum} onBusyChange={setTermsBusy} onUpdated={() => handleOpenTradeRoom(request.id)} /> : null}
+          {limitIssue ? <p role="status" className="text-sm text-amber-200">{currencyText(limitIssue)}</p> : null}
           {isPending && commissionBlocked ? (
             <div className="rounded-xl border border-yellow-300/30 bg-yellow-300/10 p-3 text-xs text-yellow-200">
               <p>{isAr ? "سدّد العمولة المستحقة لقبول هذا الطلب." : "Settle your outstanding commission to accept this request."}</p>
@@ -128,11 +135,11 @@ export function SellerTradeRequestCard({ request, workspace }: {
           {isPending ? (
             <div className="flex flex-wrap gap-2">
               <Button variant="exchange" type="button" size="sm" className="min-h-11"
-                disabled={request.termsProposal?.status === "pending" || commissionBlocked || Boolean(requestActionKey) || (isFaceToFace && !(sellerSafetyAcknowledgements[request.id] ?? false))}
+                disabled={termsBusy || Boolean(limitIssue) || request.termsProposal?.status === "pending" || commissionBlocked || Boolean(requestActionKey) || (isFaceToFace && !(sellerSafetyAcknowledgements[request.id] ?? false))}
                 onClick={() => handleSellerRequestAction(request.id, "accepted", { safetyAcknowledged: sellerSafetyAcknowledgements[request.id] ?? false })}>
                 {requestActionKey === `${request.id}:accepted` ? processingLabel : request.priceMode === "buyer_offer" ? (isAr ? "قبول عرض السعر" : "Accept Price Offer") : (isAr ? "قبول" : "Accept")}
               </Button>
-              <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "declined")}>
+              <Button type="button" size="sm" variant="exchange-secondary" className="min-h-11" disabled={termsBusy || Boolean(requestActionKey)} onClick={() => handleSellerRequestAction(request.id, "declined")}>
                 {requestActionKey === `${request.id}:declined` ? processingLabel : request.priceMode === "buyer_offer" ? (isAr ? "رفض عرض السعر" : "Decline Price Offer") : (isAr ? "رفض" : "Decline")}
               </Button>
             </div>

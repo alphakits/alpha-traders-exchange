@@ -10,6 +10,7 @@ import { SELLER_PROFILE_TONES } from "./rank-tones";
 import { mobilePaymentMethodLabel } from "../trades/trade-labels";
 import { safeRemoteImageUrl } from "../media/safe-media-url";
 import {
+  financialNumber,
   formatCount,
   formatCurrencyAmountAsUsd,
   formatUsd,
@@ -99,6 +100,8 @@ export const ListingCard = memo(function ListingCard({ listing, onBuy, onOffer, 
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, [isAr, listing.expiresAt]);
+  const maximum = Math.min(financialNumber(listing.availableAmount), financialNumber(listing.maximumTrade || listing.availableAmount));
+  const hasInventory = maximum > 0 && maximum >= financialNumber(listing.minimumTrade);
   const countdown = expiryLabel(listing.expiresAt, now, isAr);
   const rating = sellerRatingDisplay(listing.seller, isAr);
   const score = sellerScoreDisplay(listing.seller, isAr);
@@ -148,7 +151,7 @@ export const ListingCard = memo(function ListingCard({ listing, onBuy, onOffer, 
             <Text style={[styles.reference, isRTL && styles.rtlText]}>{copy("Listing", "العرض")} {listingReference(listing)}</Text>
           </View>
           <View style={styles.availabilityColumn}>
-            <Text style={[styles.availableBadge, { borderColor: tone.border }]}>{t("available")}</Text>
+            <Text style={[styles.availableBadge, { borderColor: tone.border }]}>{hasInventory ? t("available") : t("currentListingUnavailable")}</Text>
             {countdown ? <Text style={styles.countdown}>{countdown}</Text> : null}
           </View>
         </View>
@@ -173,7 +176,7 @@ export const ListingCard = memo(function ListingCard({ listing, onBuy, onOffer, 
             <Text style={[styles.usdtUnit, isRTL && styles.rtlText]}>USDT</Text>
             <View style={[styles.readyPill, isRTL && styles.rowReverse]}>
               <View style={styles.readyDot} />
-              <Text style={styles.readyText}>{copy("Ready to trade", "جاهز للتداول")}</Text>
+              <Text style={styles.readyText}>{hasInventory ? copy("Ready to trade", "جاهز للتداول") : copy("Below minimum", "أقل من الحد الأدنى")}</Text>
             </View>
           </View>
 
@@ -215,7 +218,7 @@ export const ListingCard = memo(function ListingCard({ listing, onBuy, onOffer, 
             </View>
           </View>
           <View style={styles.infoPanel}>
-            <Text style={[styles.infoLine, isRTL && styles.rtlText]}>{listing.paymentMethods.includes("Cardless ATM Withdrawal") ? copy("Maximum; ATM quantity follows the code", "الحد الأقصى؛ كمية ATM تُحسب من الرمز") : copy("Trade limits", "حدود الصفقة")}: <Text style={styles.infoValue}>{listing.paymentMethods.includes("Cardless ATM Withdrawal") ? "" : `${formatListingTradeLimit(listing.minimumTrade)} – `}{formatListingTradeLimit(listing.maximumTrade)} USDT</Text></Text>
+            <Text style={[styles.infoLine, isRTL && styles.rtlText]}>{copy("Trade limits", "حدود الصفقة")}: <Text style={styles.infoValue}>{formatListingTradeLimit(listing.minimumTrade)} – {formatListingTradeLimit(maximum)} USDT</Text></Text>
             <Text style={[styles.infoLine, isRTL && styles.rtlText]}>{copy("Trade flow", "مسار الصفقة")}: <Text style={styles.escrowValue}>{copy("Structured and recorded by Alpha Traders", "منظّم ومسجّل عبر Alpha Traders")}</Text></Text>
             <Text style={[styles.infoLine, isRTL && styles.rtlText]}>{copy("Region", "المنطقة")}: <Text style={styles.infoValue}>{listing.seller.country || copy("Israel", "إسرائيل")}</Text></Text>
           </View>
@@ -226,10 +229,10 @@ export const ListingCard = memo(function ListingCard({ listing, onBuy, onOffer, 
             <Text style={styles.profileLabel}>◎ {t("sellerProfile")}</Text>
             <Text style={[styles.actionArrow, isRTL && styles.arrowRtl]}>{isRTL ? "‹" : "›"}</Text>
           </Pressable>
-          <GoldButton disabled={!listing.actions.canBuyNow} onPress={onBuy}>
+          <GoldButton disabled={!hasInventory || !listing.actions.canBuyNow} onPress={onBuy}>
             {listing.seller.isCurrentUser ? t("yourListing") : `▣ ${t("buyNow")}`}
           </GoldButton>
-          {listing.actions.canMakeOffer ? (
+          {hasInventory && listing.actions.canMakeOffer ? (
             <Pressable accessibilityRole="button" onPress={onOffer} style={({ pressed }) => [styles.offerButton, pressed && styles.pressed]}>
               <Text style={styles.offerLabel}>◇ {t("makeOffer")}</Text>
               <Text style={styles.offerCaption}>±{formatUsd(MAX_PRICE_OFFER_VARIANCE_ILS / usdIlsRate, 4)} {copy("from listing price", "من سعر الإعلان")}</Text>

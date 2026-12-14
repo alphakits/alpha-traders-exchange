@@ -29,10 +29,19 @@ describe("requestable listing counts", () => {
     expect(isRequestableMarketplaceListing(listing({ newRequestBlockReason: "commission_due" }), undefined, now)).toBe(false);
     expect(isRequestableMarketplaceListing(listing({ sellerActiveTradeCount: 3 }), undefined, now)).toBe(false);
   });
-  it("counts an executable ATM remainder below the nominal listing minimum", () => {
+  it("requires a cash step within the seller range for ATM-only listings", () => {
     const atm = listing({ price: "3.20", paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"] });
-    expect(isRequestableMarketplaceListing(atm, "31", now)).toBe(true);
-    expect(isRequestableMarketplaceListing(atm, "30", now)).toBe(false);
-    expect(isRequestableMarketplaceListing(listing(), "31", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(atm, "31", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(atm, "123.762375", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(atm, "123.762376", now)).toBe(true);
+    expect(isRequestableMarketplaceListing({ ...atm, maximumTrade: "101" }, "500", now)).toBe(false);
+    expect(isRequestableMarketplaceListing({ ...atm, minimumTrade: "0" }, "31", now)).toBe(true);
+  });
+  it("preserves exact limits and other payment methods when no ATM code fits", () => {
+    const mixed = listing({ minimumTrade: "500", maximumTrade: "1,000", price: "3.20",
+      paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal", "Bank Transfer"] });
+    expect(isRequestableMarketplaceListing(mixed, "499.999999", now)).toBe(false);
+    expect(isRequestableMarketplaceListing(mixed, "500", now)).toBe(true);
+    expect(isRequestableMarketplaceListing(mixed, "1,000", now)).toBe(true);
   });
 });

@@ -1024,6 +1024,7 @@ export interface MobileTradeDetail extends MobileTradeSummary {
   chatOpen?: boolean;
   quantityFixed?: boolean;
   liveListingPrice?: string;
+  liveMinimumCounterUsdt?: string;
   liveMaximumCounterUsdt?: string;
   completionReceipt?: import("./trade-receipt").TradeCompletionReceipt;
   sellerCommissionDue?: { count: number; amount: number };

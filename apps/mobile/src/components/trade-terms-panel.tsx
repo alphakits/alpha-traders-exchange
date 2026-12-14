@@ -3,9 +3,25 @@ import { BrandedText as Text } from "./branded-text";
 import { useRef, useState } from "react";
 import { View, Switch, ScrollView } from "react-native";
 import type { MobileTradeDetail } from "@alpha-traders/contracts";
-import { calculateTradeTermsQuote, getCardlessCashAmountOptions, tradeTermsQuoteValidationIssue, tradeCounterPriceIssue, isNegotiatingQuantityFixed, getTradeAmountAdjustmentCount, MAX_TRADE_AMOUNT_ADJUSTMENTS } from "@alpha-traders/contracts";
+import { canonicalizeTradeAmount, formatListingTradeLimit, type TradeTermsQuote, calculateTradeTermsQuote, getCardlessCashAmountOptions, tradeTermsQuoteValidationIssue, tradeCounterPriceIssue, isNegotiatingQuantityFixed, getTradeAmountAdjustmentCount, MAX_TRADE_AMOUNT_ADJUSTMENTS } from "@alpha-traders/contracts";
 import { GoldButton } from "./gold-button";
 import { TradeTermsComparison, type TradeTermsPreview } from "./trade-financial-summary";
+
+function validateTerms(trade: MobileTradeDetail, quote: TradeTermsQuote, isAr: boolean) {
+  const minimum = trade.liveMinimumCounterUsdt;
+  const maximum = trade.liveMaximumCounterUsdt;
+  const amount = canonicalizeTradeAmount(quote.usdtAmount);
+  if (!amount) return isAr ? "كمية USDT غير صالحة." : "Invalid USDT amount.";
+  if (minimum !== undefined && Number(amount) < Number(minimum)) {
+    return isAr ? `الحد الأدنى للصفقة ${formatListingTradeLimit(minimum)} USDT.`
+      : `Minimum trade is ${formatListingTradeLimit(minimum)} USDT.`;
+  }
+  if (maximum !== undefined && Number(amount) > Number(maximum)) {
+    return isAr ? `الحد الأقصى المتاح ${formatListingTradeLimit(maximum)} USDT.`
+      : `Maximum available is ${formatListingTradeLimit(maximum)} USDT.`;
+  }
+  return tradeTermsQuoteValidationIssue(trade, quote, isAr ? "ar" : "en");
+}
 
 export function TradeTermsPanel({ trade, isAr, disabled, onAction, onPreviewChange }: {
   trade: MobileTradeDetail; isAr: boolean; disabled: boolean;
@@ -42,11 +58,11 @@ export function TradeTermsPanel({ trade, isAr, disabled, onAction, onPreviewChan
   const counterIssue = counter ? tradeCounterPriceIssue(trade, editingValue, trade.liveListingPrice, isAr ? "ar" : "en") : null;
   const quote = counterIssue ? null : calculateTradeTermsQuote(trade, calculationAction, editingValue,
     counter && cashAmount ? { cardlessCashAmount: cashAmount } : undefined);
-  const quoteIssue = quote ? tradeTermsQuoteValidationIssue(trade, quote, isAr ? "ar" : "en") : null;
-  const proposalIssue = pending ? tradeTermsQuoteValidationIssue(trade, proposal, isAr ? "ar" : "en") : null;
+  const quoteIssue = quote ? validateTerms(trade, quote, isAr) : null;
+  const proposalIssue = pending ? validateTerms(trade, proposal, isAr) : null;
   const includesBuyerFee = trade.feePolicyVersion === "buyer_seller_1pct_v1";
   const cashOptions = counter && cardless && quote && cashOptionsOpen
-    ? getCardlessCashAmountOptions(quote.pricePerUsdt, 0, trade.liveMaximumCounterUsdt ?? "999999999", includesBuyerFee)
+    ? getCardlessCashAmountOptions(quote.pricePerUsdt, trade.liveMinimumCounterUsdt ?? "0", trade.liveMaximumCounterUsdt ?? "999999999", includesBuyerFee)
     : [];
   function publishPreview(nextValue: string, selectedCash = "") {
     const priceIssue = counter ? tradeCounterPriceIssue(trade, nextValue, trade.liveListingPrice, isAr ? "ar" : "en") : null;
@@ -84,6 +100,9 @@ export function TradeTermsPanel({ trade, isAr, disabled, onAction, onPreviewChan
   return <View style={{ padding: 16, gap: 12, borderWidth: 1, borderColor: "#C9A227", borderRadius: 14 }}>
     {seller ? <Text style={{ color: "#D1D5DB" }}>{limitReached ? (isAr ? "تم استخدام التعديلين (2/2). لا يمكن تقديم تعديلات أخرى." : "Adjustment limit reached (2/2). No further proposals are available.") : (isAr ? `التعديلات المستخدمة: ${adjustmentCount} من 2` : `${adjustmentCount} / 2 adjustments used`)}</Text> : null}
     <Text style={{ color: "#FDE68A", fontWeight: "700" }}>{pending ? (isAr ? "اقتراح البائع بانتظار موافقة المشتري" : "Seller proposal — awaiting buyer confirmation") : counter ? (isAr ? "عرض مقابل" : "Counter-offer") : (isAr ? "تعديل المبلغ" : "Adjust Amount")}</Text>
+    {trade.liveMinimumCounterUsdt !== undefined && trade.liveMaximumCounterUsdt !== undefined ? (
+      <Text style={{ color: "#D1D5DB" }}>{isAr ? "حدود الصفقة" : "Trade limits"}: {formatListingTradeLimit(trade.liveMinimumCounterUsdt)} – {formatListingTradeLimit(trade.liveMaximumCounterUsdt)} USDT</Text>
+    ) : null}
     {pending ? <>
       {paymentLocked || counterProposalLocked ? <Text style={{ color: "#D1D5DB" }}>{paymentLocked
         ? (isAr ? "المبلغ مقفل بعد إرسال الدفعة أو مشاركة رمز السحب أو تأكيد النقد أو بدء إرسال USDT." : "The amount is locked after payment is sent, a withdrawal code is shared, cash is confirmed, or USDT release starts.")

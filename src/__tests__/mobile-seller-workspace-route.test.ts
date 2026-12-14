@@ -139,6 +139,31 @@ describe("mobile seller workspace routes", () => {
       : PATCH_LISTING(patchRequest("/api/mobile/v1/seller/listings/listing-own", body), { params: Promise.resolve({ listingId: "listing-own" }) });
   }
 
+  it("keeps omitted seller limits instead of resetting them on a mobile edit", async () => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing({ minimumTrade: "500", maximumTrade: "700" }));
+    const limits = { minimumTrade: undefined, maximumTrade: undefined };
+    expect((await submitListing("update", "3.20", limits)).status).toBe(200);
+    expect(mocks.updateMarketplaceListingForSeller).toHaveBeenLastCalledWith(expect.objectContaining(limits));
+    mocks.updateMarketplaceListingForSeller.mockClear();
+    expect((await submitListing("update", "3.20", { ...limits, availableAmount: "499.999999" })).status).toBe(400);
+    expect((await submitListing("update", "3.20", { ...limits, maximumTrade: "499.999999" })).status).toBe(400);
+    expect((await submitListing("update", "3.20", { ...limits, minimumTrade: "700.000001" })).status).toBe(400);
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
+
+  it("accepts identical min and max, normalizes localized digits and rejects invalid limits", async () => {
+    mocks.getMarketplaceListingById.mockResolvedValue(listing());
+    expect((await submitListing("update", "3.20", { minimumTrade: "٥٠٠", maximumTrade: "500.000000" })).status).toBe(200);
+    expect(mocks.updateMarketplaceListingForSeller).toHaveBeenLastCalledWith(expect.objectContaining({
+      minimumTrade: "500", maximumTrade: "500",
+    }));
+    mocks.updateMarketplaceListingForSeller.mockClear();
+    for (const minimumTrade of [null, "", "-500", "500.0000001", "invalid"]) {
+      expect((await submitListing("update", "3.20", { minimumTrade })).status).toBe(400);
+    }
+    expect(mocks.updateMarketplaceListingForSeller).not.toHaveBeenCalled();
+  });
+
   it.each(["create", "update"] as const)("preserves three bank names on a native transfer listing %s and rejects a fourth", async action => {
     mocks.getMarketplaceListingById.mockResolvedValue(listing());
     const bankName = "Bank Leumi, Bank Hapoalim, Discount";

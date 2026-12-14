@@ -1216,9 +1216,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
         </div>
       </div>
       <div className="seller-card-info-panel min-w-0 space-y-1.5 rounded-xl border border-white/10 bg-black/25 p-3">
-        {normalizePaymentMethodList(listing.paymentMethods, listing.paymentMethod).some(isCardlessAtmPaymentMethod)
-          ? <p>{currencyText(isAr ? "الحد الأقصى؛ كمية ATM تُحسب من الرمز" : "Maximum; ATM quantity follows the code")}: <span className="text-white">{currencyText(`${displayedMaximum} USDT`)}</span></p>
-          : <p>{isAr ? "حدود الصفقة" : "Trade limits"}: <span className="text-white">{currencyText(`${formatListingTradeLimit(listing.minimumTrade)} – ${displayedMaximum} USDT`)}</span></p>}
+        <p>{isAr ? "حدود الصفقة" : "Trade limits"}: <span className="text-white">{currencyText(`${formatListingTradeLimit(listing.minimumTrade)} – ${displayedMaximum} USDT`)}</span></p>
         <p>
           {isAr ? "مسار الصفقة" : "Trade flow"}:{" "}
           <span className="seller-escrow-emphasis">
@@ -3642,7 +3640,7 @@ export function UsdtExchangePage({
         toNumber(selectedListing.availableAmount),
       )
     : 0;
-  const buyerTradeAmountInvalid = !!selectedListing && (buyerTradeAmount < selectedMinTrade || buyerTradeAmount > selectedMaxTrade);
+  const buyerTradeAmountInvalid = !!selectedListing && (!Number.isFinite(buyerTradeAmount) || buyerTradeAmount <= 0 || buyerTradeAmount < selectedMinTrade || buyerTradeAmount > selectedMaxTrade);
   const buyerWalletValidationError = selectedListing
     ? localizeWalletValidationError(getWalletAddressValidationError(buyerInfo.receivingNetwork, buyerInfo.receivingWalletAddress), buyerInfo.receivingNetwork, isAr)
     : null;

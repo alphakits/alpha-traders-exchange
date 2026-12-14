@@ -1,7 +1,7 @@
 "use client";
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
+import { listingMaximumTracksAvailableAmount, type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { UserPresence } from "@/components/ui/user-presence";
 
@@ -93,6 +93,7 @@ export type ListingCreateForm = {
   wiseAccountId?: string;
   minimumTrade: string;
   maximumTrade: string;
+  maximumTradeFollowsAmount?: boolean;
   sellerDescription: string;
 };
 
@@ -1120,7 +1121,12 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     placeholder={isAr ? "مثال: 25,000" : "e.g. 25,000"}
                     value={listingCreateForm.availableAmount}
                     onValueChange={(nextAmount) => {
-                      setListingCreateForm((prev) => ({ ...prev, availableAmount: nextAmount, maximumTrade: nextAmount }));
+                      setListingCreateForm((prev) => {
+                        // Keep an explicit cap even if an intermediate keystroke matches it.
+                        const followsAmount = !prev.maximumTrade || (prev.maximumTradeFollowsAmount ?? listingMaximumTracksAvailableAmount(prev));
+                        return { ...prev, availableAmount: nextAmount, maximumTradeFollowsAmount: followsAmount,
+                          maximumTrade: followsAmount ? nextAmount : prev.maximumTrade };
+                      });
                     }}
                     inputMode="decimal"
                     aria-required
@@ -1196,13 +1202,14 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     onValueChange={(normalizedMax) => setListingCreateForm((prev) => {
                       const listedAmount = toNumber(prev.availableAmount);
                       if (listedAmount <= 0) {
-                        return { ...prev, maximumTrade: "" };
+                        return { ...prev, maximumTrade: "", maximumTradeFollowsAmount: true };
                       }
                       const requestedMax = toNumber(normalizedMax);
                       if (!normalizedMax || normalizedMax.endsWith(".") || requestedMax <= listedAmount) {
-                        return { ...prev, maximumTrade: normalizedMax };
+                        return { ...prev, maximumTrade: normalizedMax,
+                          maximumTradeFollowsAmount: listingMaximumTracksAvailableAmount({ availableAmount: prev.availableAmount, maximumTrade: normalizedMax }) };
                       }
-                      return { ...prev, maximumTrade: normalizeTradeAmountInput(listedAmount) };
+                      return { ...prev, maximumTrade: normalizeTradeAmountInput(listedAmount), maximumTradeFollowsAmount: true };
                     })}
                     inputMode="decimal"
                     aria-required
@@ -1409,7 +1416,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                         {moneyText(!isWiseListing && !marketReferenceAvailable ? (isAr ? "بانتظار سعر USD/ILS محدّث" : "Waiting for a fresh USD/ILS quote") : listingCreatePriceInvalid ? (isAr ? `السعر يتجاوز الحد الأقصى المسموح (${formatIls(maxAllowedListingPrice)})` : `Price exceeds maximum allowed (${formatIls(maxAllowedListingPrice)})`) : (isAr ? "راجع التفاصيل أدناه قبل الإرسال" : "Check the details below before submitting"))}
                       </p>
                       {!listingCreateSelectedMethods.length ? <p className="text-amber-200">{isAr ? "اختر طريقة دفع واحدة على الأقل." : "Choose at least one payment method."}</p> : null}
-                      {listingCreateTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب أن يكون الحد الأقصى للصفقة أكبر من الحد الأدنى وألا يتجاوز كمية USDT المتاحة." : "Maximum trade must be greater than minimum trade and less than or equal to available USDT.")}</p> : null}
+                      {listingCreateTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب ألّا يقلّ الحد الأقصى عن الحد الأدنى وألّا يتجاوز كمية USDT المتاحة." : "The maximum must be at least the minimum and cannot exceed available USDT.")}</p> : null}
                       {listingCreateRequiresBank && !listingCreateSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الإرسال." : "Select at least one supported bank before submitting."}</p> : null}
                       {listingCreateRequiresBankAccount && !listingCreateForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الإرسال." : "Select one payout bank account before submitting."}</p> : null}
                       {listingCreateBankAccountMismatch ? (

@@ -202,6 +202,7 @@ export function toMobileTradeDetail(
     chatOpen: isTradeChatOpen(request),
     quantityFixed: isNegotiatingQuantityFixed(request),
     liveListingPrice: room.listing?.price,
+    liveMinimumCounterUsdt: canonicalizeNonNegativeTradeAmount(room.listing?.minimumTrade) ?? undefined,
     liveMaximumCounterUsdt,
     receivingWalletAddress: canExposeBuyerWalletToMobileParticipant(request, userId)
       ? request.buyerReceivingWalletAddress

@@ -41,6 +41,19 @@ export function isTradeAmountLessThan(left: string, right: string) {
   return leftUnits < rightUnits;
 }
 
+/** Compare canonical quantities in millionths. Invalid limits must never open a trade. */
+export function listingAmountIssue(
+  listing: { minimumTrade: string; maximumTrade: string; availableAmount: string },
+  amount: string,
+  available = listing.availableAmount,
+) {
+  if (!canonicalizeTradeAmount(amount)) return "invalid";
+  if (isTradeAmountLessThan(amount, listing.minimumTrade) !== false) return "minimum";
+  if (isTradeAmountLessThan(available, amount) !== false) return "available";
+  if (isTradeAmountLessThan(listing.maximumTrade || listing.availableAmount, amount) !== false) return "maximum";
+  return null;
+}
+
 export const MARKETPLACE_BUYER_FEE_RATE = 0.01;
 export const MARKETPLACE_SELLER_FEE_RATE = 0.01;
 export const MARKETPLACE_TOTAL_FEE_RATE = MARKETPLACE_BUYER_FEE_RATE + MARKETPLACE_SELLER_FEE_RATE;

@@ -14,7 +14,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useIsFocused, useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  calculateFiatAmount, calculateTradeBuyerFiatFee, calculateTradePaymentTotal, getCardlessWithdrawalBankOptions, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, calculateCardlessUsdtAmount, getPurchaseMinimumTrade,
+  calculateFiatAmount, calculateTradeBuyerFiatFee, calculateTradePaymentTotal, getCardlessWithdrawalBankOptions, isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, calculateCardlessUsdtAmount, getPurchaseMinimumTrade, getCardlessCashAmountOptions,
   type CardlessVerificationKind, type MobileSupportedNetwork,
   getWalletAddressValidationError,
   normalizeLocalizedDecimalInput,
@@ -80,7 +80,7 @@ export function TradeFormScreen({
     refetchInterval: isFocused ? 15_000 : false,
   });
   const listing = market.data?.listings[0];
-  const [amount, setAmount] = useState("");
+  const [manualAmount, setAmount] = useState("");
   const [walletAddress, setWalletAddress] = useState("");
   const [receivingNetwork, setReceivingNetwork] = useState<MobileSupportedNetwork | null>(null);
   const [withdrawalBank, setWithdrawalBank] = useState("");
@@ -145,12 +145,12 @@ export function TradeFormScreen({
     ? currencyPriceFromUsdInput(offeredPrice, listing.currency, usdIlsRate)
     : "0.00";
   const cardlessPrice = listing ? mode === "offer" ? canonicalOfferPrice : canonicalListingPrice(listing.price) : "";
+  // Derive ATM quantity on this render so an offer edit, refresh or method
+  // switch can never submit the previous conversion.
+  const amount = isCardless ? (calculateCardlessUsdtAmount(cashAmount, cardlessPrice, true) ?? "") : manualAmount;
   const tradeValue = calculateFiatAmount(String(numericValue(amount)), cardlessPrice) ?? "0.00";
   const buyerFee = calculateTradeBuyerFiatFee(String(numericValue(amount)), cardlessPrice) ?? "0.00";
   const buyerTotal = calculateTradePaymentTotal(String(numericValue(amount)), cardlessPrice, true) ?? "0.00";
-  useEffect(() => {
-    if (isCardless) { const calculated = calculateCardlessUsdtAmount(cashAmount, cardlessPrice, true); setAmount(calculated ?? ""); }
-  }, [isCardless, cashAmount, cardlessPrice]);
   const offerRangeUsd = listing?.currency === "ILS"
     ? (() => {
         const bounds = getPriceOfferBounds(canonicalListingPrice(listing.price));
@@ -169,26 +169,29 @@ export function TradeFormScreen({
     : chosenNetwork === "TRC20"
       ? t("tronWalletHint")
       : t("solWalletHint");
-  const amountRange = listing
-    ? `${isCardless ? "" : formatUsdtNumber(listing.minimumTrade) + "–"}${formatUsdtNumber(listing.maximumTrade)} USDT`
-    : "";
+  const minimum = listing ? getPurchaseMinimumTrade(listing.minimumTrade, isCardless) : 0;
+  const maximum = listing ? Math.min(numericValue(listing.maximumTrade || listing.availableAmount), numericValue(listing.availableAmount)) : 0;
+  const amountRange = `${formatUsdtNumber(minimum)}–${formatUsdtNumber(maximum)} USDT`;
+  const value = numericValue(amount);
+  const withinRange = value > 0 && value >= minimum && value <= maximum;
+  const cashOptions = useMemo(() => isCardless
+    ? getCardlessCashAmountOptions(cardlessPrice, minimum, maximum, true) : [],
+  [isCardless, cardlessPrice, minimum, maximum]);
+  const cashRange = cashOptions.length === 0 ? "" : cashOptions.length === 1
+    ? `₪${cashOptions[0]!.ilsAmount}`
+    : `₪${cashOptions[0]!.ilsAmount}–₪${cashOptions[cashOptions.length - 1]!.ilsAmount}`;
   const formIsValid = useMemo(() => {
     if (!listing || listing.seller.isCurrentUser || !user || !paymentMethodAvailable || walletValidationError) return false;
-    const value = numericValue(amount);
-    const minimum = getPurchaseMinimumTrade(listing.minimumTrade, isCardless);
-    const available = numericValue(listing.availableAmount);
-    const configuredMaximum = numericValue(listing.maximumTrade) || available;
-    const maximum = Math.min(configuredMaximum, available);
-    if (value <= 0 || value < minimum || value > maximum || Number(buyerTotal) <= 0) return false;
+    if (!withinRange || Number(buyerTotal) <= 0) return false;
     if (isFaceToFace && !safetyAcknowledged) return false;
     if (isCardless && (!isCardlessWithdrawalBank(withdrawalBank) || !parseCardlessWithdrawalDetails({ withdrawalCode, verificationKind, verificationValue }).ok
-      || !validateCardlessIlsAmount(cashAmount, calculateTradePaymentTotal(String(value), mode === "offer" ? canonicalOfferPrice : canonicalListingPrice(listing.price), true) ?? ""))) return false;
+      || !validateCardlessIlsAmount(cashAmount, buyerTotal))) return false;
     if (mode === "offer") {
       if (listing.currency !== "ILS"
         || !validatePriceOffer(canonicalListingPrice(listing.price), canonicalOfferPrice).ok) return false;
     }
     return true;
-  }, [buyerTotal, withdrawalBank, cashAmount, withdrawalCode, verificationKind, verificationValue, isCardless, amount, canonicalOfferPrice, isFaceToFace, listing, mode, paymentMethodAvailable, safetyAcknowledged, user, walletValidationError]);
+  }, [buyerTotal, withdrawalBank, cashAmount, withdrawalCode, verificationKind, verificationValue, isCardless, withinRange, canonicalOfferPrice, isFaceToFace, listing, mode, paymentMethodAvailable, safetyAcknowledged, user, walletValidationError]);
 
   const goBack = useCallback(() => {
     if (router.canGoBack()) router.back();
@@ -338,12 +341,12 @@ export function TradeFormScreen({
               editable={!isSubmitting && !isCardless}
               inputMode="decimal"
               onChangeText={(value) => setAmount(normalizeTradeAmountInput(value))}
-              placeholder={listing.minimumTrade}
+              placeholder={isCardless ? "—" : listing.minimumTrade}
               placeholderTextColor={colors.textMuted}
               style={[styles.input, isRTL && styles.inputRtl]}
               value={amount}
             />
-            <Text style={[styles.hint, isRTL && styles.rtlText]}>{t("amountHint")}: {amountRange}</Text>
+            <Text style={[!isCardless && amount && !withinRange ? styles.fieldError : styles.hint, isRTL && styles.rtlText]}>{t("amountHint")}: {amountRange}</Text>
           </View>
 
           {mode === "offer" ? (
@@ -419,6 +422,18 @@ export function TradeFormScreen({
           </View>
 
           {isCardless ? <View style={styles.field}>
+            <Text style={styles.label}>{locale === "ar" ? "مبلغ السحب بمضاعفات 100 شيكل، يشمل عمولتك 1%" : "ATM cash total in ₪100 steps, including your 1% fee"}</Text>
+            <MoneyInput accessibilityLabel="Withdrawal amount ILS" placeholder={cashRange || "ILS"} placeholderTextColor={colors.textMuted} keyboardType="number-pad" value={cashAmount} onChangeText={setCashAmount} style={styles.input} editable={!isSubmitting && Boolean(cashRange)} />
+            {cashRange ? (
+              <Text style={[cashAmount && !withinRange ? styles.fieldError : styles.hint, isRTL && styles.rtlText]}>
+                {locale === "ar" ? `أدخل مبلغ السحب ${cashRange} لتبقى الكمية ضمن حدود العرض ${amountRange}.`
+                  : `Enter ${cashRange} to stay within the seller’s limits of ${amountRange}.`}
+              </Text>
+            ) : (
+              <Text accessibilityRole="alert" style={[styles.fieldError, isRTL && styles.rtlText]}>
+                {locale === "ar" ? "لا يوجد مبلغ سحب ضمن حدود العرض بهذا السعر. جرّب سعرًا أو طريقة دفع أخرى." : "No ATM cash total fits these limits at this price. Try another price or payment method."}
+              </Text>
+            )}
             <Text style={styles.label}>{locale === "ar" ? "البنك الذي أصدرت منه رمز السحب *" : "Bank that issued your withdrawal code *"}</Text>
             <View accessibilityRole="radiogroup">
               {getCardlessWithdrawalBankOptions().map((bank) => (
@@ -432,13 +447,6 @@ export function TradeFormScreen({
             <TextInput accessibilityLabel={locale === "ar" ? "رمز السحب" : "Withdrawal code"} placeholder={locale === "ar" ? "رمز السحب" : "Withdrawal code"} placeholderTextColor={colors.textMuted} keyboardType="number-pad" maxLength={12} value={withdrawalCode} onChangeText={setWithdrawalCode} style={styles.input} editable={!isSubmitting} />
             {(["id_number", "date_of_birth"] as const).map((kind) => <Pressable key={kind} onPress={() => { setVerificationKind(kind); setVerificationValue(""); }} style={[styles.option, verificationKind === kind && styles.optionSelected]} accessibilityRole="radio" accessibilityState={{ checked: verificationKind === kind }}><Text style={styles.optionLabel}>{kind === "id_number" ? (locale === "ar" ? "رقم الهوية" : "ID number") : (locale === "ar" ? "تاريخ الميلاد" : "Date of birth")}</Text></Pressable>)}
             <TextInput accessibilityLabel={verificationKind === "date_of_birth" ? "DD/MM/YYYY" : "ID number"} placeholder={verificationKind === "date_of_birth" ? "DD/MM/YYYY" : (locale === "ar" ? "رقم الهوية" : "ID number")} placeholderTextColor={colors.textMuted} keyboardType={verificationKind === "date_of_birth" ? "default" : "number-pad"} value={verificationValue} onChangeText={setVerificationValue} style={styles.input} editable={!isSubmitting} />
-            <Text style={styles.hint}>{locale === "ar" ? "تُحسب كمية USDT من مبلغ الرمز شاملاً عمولتك. يجب أن يقبل البائع الكمية، وقد تكون أقل من الحد المعتاد للعرض." : "USDT is calculated from the code total including your fee. The seller must accept the quantity, which may be below the usual listing minimum."}</Text>
-            <Text style={styles.label}>{locale === "ar" ? "إجمالي رمز السحب: 100–10,000 شيكل بمضاعفات 100، يشمل عمولتك 1%" : "ATM code total: 100–10,000 ILS in ₪100 steps, including your 1% fee"}</Text>
-            <MoneyInput accessibilityLabel="Withdrawal amount ILS" placeholder="100–10,000 ILS" placeholderTextColor={colors.textMuted} keyboardType="number-pad" value={cashAmount} onChangeText={(value) => {
-              setCashAmount(value);
-              const calculated = calculateCardlessUsdtAmount(value, mode === "offer" ? canonicalOfferPrice : canonicalListingPrice(listing.price), true);
-              setAmount(calculated ?? "");
-            }} style={styles.input} editable={!isSubmitting} />
           </View> : null}
           {isFaceToFace ? (
             <View style={styles.safetyCard}>

@@ -1,6 +1,6 @@
-import { subtractTradeAmounts, isTradeAmountLessThan } from "@/lib/trade-amount";
+import { subtractTradeAmounts, listingAmountIssue } from "@/lib/trade-amount";
 import { z } from "zod";
-import { isSellerCounterPrice, calculateTradePaymentTotal, canonicalizeTradeAmount, getIlsReferencePriceBounds, parseCardlessCashAmount, getPurchaseMinimumTrade } from "@alpha-traders/contracts";
+import { isSellerCounterPrice, calculateTradePaymentTotal, canonicalizeTradeAmount, getIlsReferencePriceBounds, parseCardlessCashAmount } from "@alpha-traders/contracts";
 import type { AlphaExchangeDb, AlphaExchangeUser, MarketplaceListing, PurchaseRequest } from "@/types/alpha-exchange";
 import type { DemandTerms, UsdtDemand } from "@/types/usdt-demand";
 import type { MarketSnapshot } from "@/types/market";
@@ -153,7 +153,7 @@ export function assertDemandListing(db: AlphaExchangeDb, demand: UsdtDemand, lis
     || !(listing.paymentMethods ?? [listing.paymentMethod]).includes(demand.paymentMethod)
     || (demand.paymentMethod === "Face-to-Face (Meet in Person)"
       && normalizeDemandCity(seller?.city) !== normalizeDemandCity(demand.city))
-    || (listing.expiresAt && Date.parse(listing.expiresAt) <= Date.now())) throw new DemandError("LISTING_UNAVAILABLE", "Choose an approved, available listing matching this request.");
+    || (listing.expiresAt && !(Date.parse(listing.expiresAt) > Date.now()))) throw new DemandError("LISTING_UNAVAILABLE", "Choose an approved, available listing matching this request.");
   if (demand.bankTransferProvider === "wise") {
     try { getReviewedWiseAccount(seller, listing.wiseAccountId); }
     catch { throw new DemandError("LISTING_UNAVAILABLE", "The seller must select a current ownership-reviewed Wise USD account matching their platform identity."); }
@@ -161,10 +161,7 @@ export function assertDemandListing(db: AlphaExchangeDb, demand: UsdtDemand, lis
   const active = db.purchaseRequests.filter(t => t.id !== excludingTrade && t.sellerId === listing.sellerId && isDemandReservedTrade(t));
   if (active.length >= 3) throw new DemandError("SELLER_TRADE_LIMIT", "The seller already has three open trades.");
   const available = demandListingAvailableAmount(db, listing, excludingTrade);
-  const amount = Number(demand.amount);
-  if (isTradeAmountLessThan(available, demand.amount) !== false
-    || amount < getPurchaseMinimumTrade(listing.minimumTrade, demand.paymentMethod === "Cardless ATM Withdrawal")
-    || amount > Number(listing.maximumTrade || listing.availableAmount)) throw new DemandError("AMOUNT_UNAVAILABLE", "The requested amount no longer fits this listing's available amount or limits.");
+  if (listingAmountIssue(listing, demand.amount, available)) throw new DemandError("AMOUNT_UNAVAILABLE", "The requested amount no longer fits this listing's available amount or limits.");
 }
 function normalizeDemandCity(city: string | undefined) {
   return (city ?? "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();

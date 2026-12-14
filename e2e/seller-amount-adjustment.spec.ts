@@ -223,6 +223,7 @@ for (const method of methods) {
       } else if (method === methods[2]) {
         await buyerPage.locator("#cardless-withdrawal-code").fill("923814");
         await buyerPage.locator("#cardless-verification-value").fill("123456789");
+        await buyerPage.getByLabel("3. Cash amount of this withdrawal code (ILS)", { exact: true }).fill("500");
         await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Send & Confirm Withdrawal Details", exact: true }));
       } else await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "I Handed Over the Cash", exact: true }));
       await expect(sellerPage.getByRole("button", { name: "Adjust Amount", exact: true })).toBeDisabled();

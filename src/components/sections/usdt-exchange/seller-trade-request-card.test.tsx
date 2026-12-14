@@ -1,7 +1,7 @@
 import { useState, type ComponentProps } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PurchaseRequest, TradeEvidenceFile } from "@/types/alpha-exchange";
+import type { MarketplaceListing, PurchaseRequest, TradeEvidenceFile } from "@/types/alpha-exchange";
 
 vi.mock("@/i18n/navigation", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
@@ -190,4 +190,22 @@ describe("compact seller trade requests", () => {
     expect(screen.getByText("بيانات الصفقة", { selector: "summary" })).toBeTruthy();
     expect(screen.getByText("مكتملة")).toBeTruthy();
   });
+});
+
+it.each([
+  ["499.999999", "2,000", true], ["500", "2,000", false], ["1,000", "2,000", false],
+  ["1000.000001", "2,000", true], ["600", "599", true], ["500", "0", true],
+] as const)("checks the request for %s USDT against %s available without disabling decline", (usdtAmount, availableAmount, blocked) => {
+  const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Cardless ATM Withdrawal", usdtAmount });
+  const listing = { availableAmount, minimumTrade: "500", maximumTrade: "1,000" } as MarketplaceListing;
+  const props = workspace({ myListingsById: new Map([[request.listingId, listing]]) });
+  render(<SellerTradeRequestCard request={request} workspace={props} />);
+  const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+  expect(accept.disabled).toBe(blocked);
+  if (blocked) {
+    fireEvent.click(accept);
+    expect(props.handleSellerRequestAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
+  }
 });
