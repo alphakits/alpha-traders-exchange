@@ -1,3 +1,6 @@
+import { headers } from "next/headers";
+import { isHebrewGuide } from "@/lib/israel-guides";
+import { APP_PAGE_PATH_HEADER } from "@/lib/protected-page";
 import "./globals.css";
 import "./visual-polish.css";
 import type { Metadata, Viewport } from "next";
@@ -35,11 +38,12 @@ export default async function RootLayout({
   // Read locale from next-intl middleware context so we can set lang/dir server-side.
   // Falls back to the English site default when no locale context is available.
   const locale = await getRequestLocale();
-  const dir = localeDirection[locale];
+  const guide = isHebrewGuide((await headers()).get(APP_PAGE_PATH_HEADER) ?? "");
+  const dir = guide ? "rtl" : localeDirection[locale];
   const siteIdentitySchemas = buildSiteIdentitySchemas();
 
   return (
-    <html lang={locale} dir={dir} suppressHydrationWarning>
+    <html lang={guide ? "he" : locale} dir={dir} suppressHydrationWarning>
       <head>
         <script id="alpha-browser-support" dangerouslySetInnerHTML={{ __html: BROWSER_SUPPORT_GUARD }} />
       </head>

@@ -19,6 +19,7 @@ const jsx = (type, props) => typeof type === 'function' ? type(props ?? {}) : ({
 function loader(env = {}, sessionUser = null) {
   const cache = new Map();
   const allowed = {
+    '@/lib/israel-guides': 'src/lib/israel-guides.ts',
     '@/components/ui/currency-text': 'src/components/ui/currency-text.tsx',
     '@/lib/accent-text': 'packages/contracts/src/display-amount.ts',
     '@/lib/site-url': 'src/lib/site-url.ts',
@@ -31,6 +32,8 @@ function loader(env = {}, sessionUser = null) {
     '@alpha-traders/contracts': 'packages/contracts/src/interface-access.ts',
   };
   const fixtures = {
+    '@/components/seo/quote-comparison': { QuoteComparison: 'quote-comparison' },
+    '@/components/seo/guide-share': { GuideShare: 'guide-share' },
     'server-only': {},
     'next/link': { default: 'a' },
     '@/i18n/navigation': { Link: 'a' },

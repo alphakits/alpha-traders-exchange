@@ -1,3 +1,4 @@
+import NextLink from "next/link";
 import { currencyText } from "@/components/ui/currency-text";
 import { Link } from "@/i18n/navigation";
 import { buildFaqSchema, buildPageMetadata, serializeJsonLd } from "@/lib/seo";
@@ -65,6 +66,11 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
           <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr ? "تعرف على مسار P2P والبائعين المعتمدين وطرق الدفع وإشارات الثقة قبل تسجيل الدخول." : "Understand the P2P workflow, approved sellers, payment methods and trust signals before signing in."}</p>
           <Link href="/buy-usdt-israel" className={buttonVariants({ variant: "secondary", className: "mt-5" })}>{currencyText(isAr ? "دليل USDT / ILS" : "USDT / ILS Guide")}</Link>
         </div>
+      </div>
+      <div className="flex flex-wrap gap-x-6 gap-y-3 text-[#E6C672] underline underline-offset-4">
+        <Link href="/sell-usdt-israel">{isAr ? "بيع USDT مقابل الشيكل" : "Sell USDT for shekels"}</Link>
+        <Link href="/crypto-for-beginners">{isAr ? "العملات الرقمية للمبتدئين" : "Crypto for beginners"}</Link>
+        <NextLink prefetch={false} lang="he" dir="rtl" href="/he/crypto-for-beginners">מדריכים בעברית</NextLink>
       </div>
       <LearningNextStep locale={locale} />
       <div className="grid gap-4 md:grid-cols-3">

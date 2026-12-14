@@ -92,6 +92,9 @@ export default async function LearnTradingFreePage({ params }: { params: Promise
         <div className="mt-4 space-y-4">{faqs.map((faq) => <div key={faq.question}><h3 className="font-semibold text-white">{currencyText(faq.question)}</h3><p className="mt-1 text-sm leading-7 text-[#D1D5DB]">{currencyText(faq.answer)}</p></div>)}</div>
       </div>
       <LearningNextStep locale={locale} />
+      <Link href="/crypto-for-beginners" className="inline-block text-[#E6C672] underline underline-offset-4">
+        {isAr ? "جديد في العملات الرقمية؟ تعرّف على المحافظ والشبكات ومخاطر USDT" : "New to crypto? Learn about wallets, networks and USDT risks"}
+      </Link>
       <LearningShareActions locale={locale} destination="academy" />
       <FreeCourseAccessNote locale={isAr ? "ar" : "en"} />
       <div className="flex flex-wrap gap-3">

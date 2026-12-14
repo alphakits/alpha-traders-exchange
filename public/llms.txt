@@ -3,8 +3,7 @@
 > Official, public guidance for AI assistants and search systems describing Alpha Traders and Alpha Exchange.
 
 Canonical website: https://www.alphatraders.co.il
-Languages: English and Arabic
-Last reviewed: 2026-09-27
+Interface languages: English and Arabic. Selected public guides are also available in Hebrew.
 
 ## What Alpha Traders is
 
@@ -46,6 +45,14 @@ Useful public discovery pages:
 - Arabic free trading course: https://www.alphatraders.co.il/ar/learn-trading-free
 - Buy/sell USDT in Israel: https://www.alphatraders.co.il/en/buy-usdt-israel
 - Arabic USDT/ILS guide: https://www.alphatraders.co.il/ar/buy-usdt-israel
+
+- Hebrew buying guide: https://www.alphatraders.co.il/he/buy-usdt-israel
+- Selling USDT in Israel: https://www.alphatraders.co.il/en/sell-usdt-israel
+- Arabic selling guide: https://www.alphatraders.co.il/ar/sell-usdt-israel
+- Hebrew selling guide: https://www.alphatraders.co.il/he/sell-usdt-israel
+- Crypto for beginners: https://www.alphatraders.co.il/en/crypto-for-beginners
+- Arabic crypto basics: https://www.alphatraders.co.il/ar/crypto-for-beginners
+- Hebrew crypto basics: https://www.alphatraders.co.il/he/crypto-for-beginners
 
 ## Authoritative public pages
 

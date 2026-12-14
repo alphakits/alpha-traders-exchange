@@ -29,6 +29,14 @@ const nextConfig: NextConfig = {
     // wrapper also gives that exact generated-directory cleanup a bounded retry.
     cpus: 1,
   },
+  // Redirect legacy discovery links before Next streams the document.
+  async redirects() {
+    return ["usdt-ils", "p2p-usdt-israel"].map(alias => ({
+      source: `/:locale(ar|en)/${alias}`,
+      destination: "/:locale/buy-usdt-israel",
+      permanent: true,
+    }));
+  },
   async headers() {
     return [
       {
