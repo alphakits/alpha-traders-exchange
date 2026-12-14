@@ -1,7 +1,8 @@
 "use strict";
 
-const http = require("node:http");
-const tls = require("node:tls");
+// This file is loaded directly by the CommonJS Railway entrypoint.
+const http = process.getBuiltinModule("node:http");
+const tls = process.getBuiltinModule("node:tls");
 
 // No visitor-controlled headers, target, request body, redirect or credentials.
 // The public host is supplied by the already validated deployment configuration.

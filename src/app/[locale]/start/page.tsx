@@ -1,3 +1,5 @@
+import { GuideShare } from "@/components/seo/guide-share";
+import { BRAND_OFFICIAL_SOCIALS } from "@/lib/brand";
 import NextLink from "next/link";
 import { currencyText } from "@/components/ui/currency-text";
 import { Link } from "@/i18n/navigation";
@@ -26,12 +28,12 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
   const faqs = isAr ? [
     { question: "ما هو Alpha Traders Academy & Exchange؟", answer: "منصة تجمع بين تعليم التداول المنظم ومسار عام لاكتشاف سوق P2P لصفقات USDT مقابل ILS." },
     { question: "من أين أبدأ إذا أردت تعلم التداول؟", answer: "ابدأ من دليل تعلم التداول المجاني. للدخول إلى الدروس وحفظ التقدم يلزم حساب وبريد إلكتروني مؤكد." },
-    { question: "تعلّمت سابقًا وبدي أشتغل على التطبيق، من وين أبدأ؟", answer: "استكشف ICT Mentorship مع مارك مباشرة. الصفحة بتوضح المنهج والرسوم وحالة استقبال الاستفسارات، وفيها شرحه الأصلي. ما لازم تكمّل الدورة المجانية حتى تتعرّف على البرنامج أو تستفسر." },
+    { question: "تعلّمت سابقًا وبدي أشتغل على التطبيق، من وين أبدأ؟", answer: "سجّل الدخول لاستكشاف ICT Mentorship مع مارك. الصفحة بتوضح المنهج والرسوم وحالة استقبال الاستفسارات، وفيها شرحه الأصلي. ما لازم تكمّل الدورة المجانية حتى تتعرّف على البرنامج أو تستفسر." },
     { question: "من أين أبدأ إذا أردت USDT مقابل ILS؟", answer: "ابدأ من دليل USDT/ILS العام، ثم سجّل الدخول لاستخدام وظائف السوق وفق صلاحيات حسابك ومتطلبات المنصة." },
   ] : [
     { question: "What is Alpha Traders Academy & Exchange?", answer: "It combines structured trading education with public discovery information for a P2P USDT/ILS marketplace workflow." },
     { question: "Where should I start if I want to learn trading?", answer: "Start with the free trading education guide. Lesson access and saved progress require an account with a verified email." },
-    { question: "I have studied before and want help applying it. Where should I start?", answer: "Explore ICT Mentorship with Mark directly. The page explains the curriculum, tuition and enquiry availability, with his original recording. Completing the free course is not required to explore the programme or enquire." },
+    { question: "I have studied before and want help applying it. Where should I start?", answer: "Sign in to explore ICT Mentorship with Mark. The page explains the curriculum, tuition and enquiry availability, with his original recording. Completing the free course is not required to explore the programme or enquire." },
     { question: "Where should I start if I want USDT for ILS?", answer: "Start with the public USDT/ILS guide, then sign in to use marketplace functions according to your account permissions and platform requirements." },
   ];
   const faqSchema = buildFaqSchema({ locale: isAr ? "ar" : "en", path: "/start", faqs });
@@ -50,8 +52,21 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
       <PublicDiscoveryBreadcrumbs locale={isAr ? "ar" : "en"} items={breadcrumbSchema.itemListElement} />
       <div className="space-y-4">
         <p className="section-label">Alpha Traders Academy & Exchange</p>
-        <h1 className="page-title">{isAr ? "ابدأ من المسار المناسب لك" : "Start with the right Alpha Traders path"}</h1>
-        <p className="page-subtitle">{currencyText(isAr ? "ابدأ بالأساسيات مجانًا، أو تعرّف على ICT Mentorship مع مارك إذا عندك خبرة وبدك تشتغل على التطبيق. ولشراء أو بيع USDT مقابل الشيكل، استكشف دليل Alpha Exchange." : "Start with the foundations for free, or explore ICT Mentorship with Mark if you have experience and want to work on applying it. For buying or selling USDT with Israeli shekels, explore the Alpha Exchange guide.")}</p>
+        <h1 className="page-title">{isAr ? "من أين تريد أن تبدأ؟" : "What would you like to learn?"}</h1>
+        <p className="page-subtitle">{isAr ? "استكشف الأدلة المجانية قبل تسجيل الدخول. لا تحتاج إلى إيداع أو محفظة." : "Read the free guides before signing in. No deposit or wallet required."}</p>
+        <div className="grid grid-cols-2 gap-3 text-center text-sm font-semibold sm:grid-cols-4">
+          {[
+            ["/crypto-for-beginners", isAr ? "أساسيات العملات" : "Crypto basics"],
+            ["/learn-trading-free", isAr ? "دورة التداول" : "Free course"],
+            ["/buy-usdt-israel", isAr ? "شراء USDT" : "Buy USDT guide"],
+            ["/sell-usdt-israel", isAr ? "بيع USDT" : "Sell USDT guide"],
+          ].map(([href, label]) => <Link key={href} href={href} className="flex min-h-14 items-center justify-center rounded-xl border border-[#E6C672]/40 bg-[#E6C672]/5 p-2 text-[#F4DF9B] hover:bg-[#E6C672]/15">{label}</Link>)}
+        </div>
+        <div dir="rtl" lang="he" className="flex flex-wrap gap-x-5 text-sm text-[#E6C672] underline underline-offset-4">
+          <NextLink prefetch={false} href="/he/crypto-for-beginners" className="py-3">קריפטו למתחילים</NextLink>
+          <NextLink prefetch={false} href="/he/buy-usdt-israel" className="py-3">קניית USDT</NextLink>
+          <NextLink prefetch={false} href="/he/sell-usdt-israel" className="py-3">מכירת USDT</NextLink>
+        </div>
       </div>
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-3xl border border-[#C9A227]/30 bg-[#0B0B0B]/90 p-6">
@@ -67,11 +82,16 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
           <Link href="/buy-usdt-israel" className={buttonVariants({ variant: "secondary", className: "mt-5" })}>{currencyText(isAr ? "دليل USDT / ILS" : "USDT / ILS Guide")}</Link>
         </div>
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-3 text-[#E6C672] underline underline-offset-4">
-        <Link href="/sell-usdt-israel">{isAr ? "بيع USDT مقابل الشيكل" : "Sell USDT for shekels"}</Link>
-        <Link href="/crypto-for-beginners">{isAr ? "العملات الرقمية للمبتدئين" : "Crypto for beginners"}</Link>
-        <NextLink prefetch={false} lang="he" dir="rtl" href="/he/crypto-for-beginners">מדריכים בעברית</NextLink>
-      </div>
+      <section className="space-y-3 rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-5 sm:p-6">
+        <h2 className="text-xl font-semibold">{isAr ? "تابع مارك وشارك الأدلة" : "Follow Mark and share the guides"}</h2>
+        <div className="flex flex-wrap gap-x-5 text-[#E6C672] underline underline-offset-4">
+          <a href={BRAND_OFFICIAL_SOCIALS[0]} rel="noopener noreferrer" target="_blank" dir="ltr" className="py-2">Instagram · @mark_jozen</a>
+          <a href={BRAND_OFFICIAL_SOCIALS[1]} rel="noopener noreferrer" target="_blank" dir="ltr" className="py-2">TikTok · @mark_jozen</a>
+          <Link className="py-2" href="/community">{isAr ? "المجتمع" : "Community"}</Link>
+        </div>
+        <p className="text-sm leading-6 text-gray-300">{isAr ? "استخدم الحسابات للتعلّم فقط. لا ترسل أموالًا أو بيانات محفظتك عبر الرسائل الخاصة. أبقِ الصفقة وأدلتها داخل غرفة التداول الرسمية." : "Use social channels for learning. Never send money or wallet secrets by private message. Keep trade communication and evidence in the official Trade Room."}</p>
+        <GuideShare locale={isAr ? "ar" : "en"} slug="start" title={isAr ? "أدلة Alpha Traders المجانية" : "Free guides from Alpha Traders"} />
+      </section>
       <LearningNextStep locale={locale} />
       <div className="grid gap-4 md:grid-cols-3">
         {[

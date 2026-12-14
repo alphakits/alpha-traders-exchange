@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 import createNextIntlPlugin from "next-intl/plugin";
 import { isProductionSecurityRuntime } from "./src/lib/runtime-safety";
 import { buildPublicBrandAssetHeaders, buildPublicCourseDocumentHeaders, buildSecurityHeaders, buildTradeRoomLocationHeaders } from "./src/lib/security-headers";
@@ -9,6 +10,9 @@ const isDev = process.env.NODE_ENV !== "production";
 const securityHeaders = buildSecurityHeaders({ isProduction: isProductionSecurityRuntime() });
 
 const nextConfig: NextConfig = {
+  // Keep the installed Next defaults. These additional link preview clients
+  // also need the metadata in the initial document head.
+  htmlLimitedBots: new RegExp(`${HTML_LIMITED_BOT_UA_RE.source}|TelegramBot|meta-externalagent|meta-externalfetcher|TikTokSpider`, "i"),
   serverExternalPackages: ["discord.js"],
   transpilePackages: ["@alpha-traders/contracts", "@alpha-traders/design-tokens"],
   // Keep development artifacts separate from production build artifacts.

@@ -63,6 +63,7 @@ const freeCourseEntry = load("src/components/academy/free-course-entry.tsx", {
 });
 const page = (name) => load(`src/app/[locale]/${name}/page.tsx`, {
   "next/link": { default: "test-link" },
+  "@/lib/brand": { BRAND_OFFICIAL_SOCIALS: ["https://www.instagram.com/mark_jozen/", "https://www.tiktok.com/@mark_jozen"] },
   "@/components/seo/quote-comparison": { QuoteComparison: "quote-comparison" },
   "@/components/seo/guide-share": { GuideShare: "guide-share" },
   "lucide-react": { Headphones: "test-icon" },

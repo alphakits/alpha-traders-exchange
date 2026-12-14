@@ -7,7 +7,7 @@ const HOUR = 3600000;
 const deadline = Date.parse("2026-12-13T10:00:00Z");
 const sha = "a".repeat(40);
 const source = { vpn: VPN4, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 };
-const feed = vi.fn(async (url: string, _args?: RequestInit): Promise<Response> => {
+const feed = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => {
   if (url.includes("/commits?")) return Response.json([{ sha, commit: { committer: { date: new Date(source.date).toISOString() } } }]);
   if (!url.startsWith("https://raw.githubusercontent.com/") || !url.includes("/" + sha + "/")) throw Error("Unexpected source");
   if (url.endsWith("/meta.json")) return Response.json({ generated: source.date / 1000, status: source.status,

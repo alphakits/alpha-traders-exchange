@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Copy, MessageCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Copy, MessageCircle, Share2 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import type { GuideLocale, GuideSlug } from "@/lib/israel-guides";
 
@@ -11,12 +11,29 @@ const labels = {
   en: ["Share guide on WhatsApp", "Copy link", "Link copied", "Select and copy the link below"],
 };
 
-export function GuideShare({locale, slug, title}: {locale: GuideLocale; slug: GuideSlug; title: string}) {
+type ShareProps = { title: string } & (
+  | { locale: GuideLocale; slug: GuideSlug }
+  | { locale: "ar" | "en"; slug: "start" }
+);
+
+export function GuideShare({locale, slug, title}: ShareProps) {
+  const [canShare, setCanShare] = useState(false);
+  useEffect(() => { setCanShare(typeof navigator.share === "function"); }, []);
   const [feedback, setFeedback] = useState<"copied" | "manual" | null>(null);
   const [share, copy, copied, manual] = labels[locale];
   // Only share the fixed public address. Never include the visitor's query,
   // account, calculator values or private preview host.
   const url = `https://www.alphatraders.co.il/${locale}/${slug}`;
+  async function shareUrl() {
+    setFeedback(null);
+    try {
+      await navigator.share({ title, url });
+    } catch (error) {
+      // Cancelling the system share sheet is intentional. Never send or
+      // automatically copy a link on dismissal.
+      if (!(error && typeof error === "object" && "name" in error && error.name === "AbortError")) setFeedback("manual");
+    }
+  }
   async function copyUrl() {
     try {
       await navigator.clipboard.writeText(url);
@@ -31,6 +48,9 @@ export function GuideShare({locale, slug, title}: {locale: GuideLocale; slug: Gu
         href={`https://wa.me/?text=${encodeURIComponent(title + "\n" + url)}`}>
         <MessageCircle size={17} aria-hidden />{share}
       </a>
+      {canShare && <button type="button" className={buttonVariants({ variant: "secondary" })} onClick={shareUrl}>
+        <Share2 size={16} aria-hidden />{locale === "he" ? "אפשרויות שיתוף" : locale === "ar" ? "خيارات المشاركة" : "More share options"}
+      </button>}
       <button type="button" className={buttonVariants({ variant: "secondary" })} onClick={copyUrl}>
         <Copy size={16} aria-hidden />{copy}
       </button>

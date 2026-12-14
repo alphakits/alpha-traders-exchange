@@ -29,8 +29,11 @@ export function buildPageMetadata({
   ogImage?: string;
 }): Metadata {
   const canonical = `${siteUrl}/${locale}${path}`;
-  const image = ogImage ?? DEFAULT_OG_IMAGE;
   const hasHebrew = isHebrewGuide(`/he${path}`);
+  const card = hasHebrew || (locale !== "he" && ["", "/start", "/learn-trading-free"].includes(path));
+  const image = ogImage ?? (card
+    ? `${siteUrl}/images/social/v1/${locale}${path || "/start"}.jpg`
+    : DEFAULT_OG_IMAGE);
   const socialLocale = locale === "he" ? "he_IL" : locale === "ar" ? "ar_IL" : "en_US";
   return {
     title,
@@ -64,7 +67,8 @@ export function buildPageMetadata({
       images: [
         {
           url: image,
-          ...(ogImage ? { width: 1200, height: 630 } : { width: 1535, height: 1024 }),
+          ...(ogImage || card ? { width: 1200, height: 630 } : { width: 1535, height: 1024 }),
+          ...(!ogImage && card ? {type: "image/jpeg"} : {}),
           alt: title,
         },
       ],
@@ -73,7 +77,7 @@ export function buildPageMetadata({
       card: "summary_large_image",
       title,
       description,
-      images: [image],
+      images: [{url: image, alt: title}],
     },
   };
 }
