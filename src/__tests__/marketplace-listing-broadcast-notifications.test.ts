@@ -215,7 +215,7 @@ describe("marketplace listing publication broadcasts", () => {
   it("requires WhatsApp proof for sellers submitting a new listing", async () => {
     vi.stubEnv("ALPHA_EXCHANGE_MARKETPLACE_WHATSAPP_VERIFICATION_REQUIRED", "true");
     try {
-      const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
+      const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
       await expect(createMarketplaceListing(input)).rejects.toMatchObject({ code: "WHATSAPP_VERIFICATION_REQUIRED" });
       const seller = globalThis.__alphaExchangeMemorySnapshot!.users.find(user => user.id === LISTING_CREATOR_ID)!;
       const phone = "+972500000001", verifiedAt = new Date().toISOString();
@@ -230,7 +230,7 @@ describe("marketplace listing publication broadcasts", () => {
     const unsubscribe = subscribeRealtimeEvents(event => events.push(event));
     vi.spyOn(AlphaExchangeRepository.prototype, "saveListingCreationSnapshotTargeted").mockRejectedValue(new Error("listing transaction rejected"));
     try {
-      await expect(createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID })).rejects.toThrow("listing transaction rejected");
+      await expect(createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID })).rejects.toThrow("listing transaction rejected");
       expect(events.filter(event => ["notification.created", "notification.updated", "listing.created", "reputation.updated"].includes(event.type))).toEqual([]);
       expect(sendMarketplaceEmailMock).not.toHaveBeenCalled();
       const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
@@ -240,7 +240,7 @@ describe("marketplace listing publication broadcasts", () => {
   });
 
   it("retains distinct seller and buyer publication notices for two listings created within the deduplication window", async () => {
-    const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
+    const input = { sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20" as const, paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID };
     const first = await createMarketplaceListing(input);
     const second = await createMarketplaceListing({ ...input, price: "3.21" });
     const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
@@ -253,7 +253,7 @@ describe("marketplace listing publication broadcasts", () => {
 
   it("filters opted-in publication alerts without changing generic alerts or creating purchases", async () => {
     await updateMarketplacePriceAlert(BUYER_ID, { enabled: true, maxPrice: "3.10", minUsdt: "200", paymentMethod: "Bank Transfer" });
-    const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
+    const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
     const persisted = globalThis.__alphaExchangeMemorySnapshot as unknown as AlphaExchangeDb;
     expect(persisted.notifications.filter(item => item.userId === BUYER_ID && item.relatedListingId === listing.id)).toHaveLength(0);
     expect(persisted.notifications.some(item => item.userId === DUAL_ROLE_BUYER_ID && item.title === "🟢 New USDT Listing Available")).toBe(true);
@@ -271,7 +271,7 @@ describe("marketplace listing publication broadcasts", () => {
     const listing = await createMarketplaceListing({
       sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700",
       price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Face-to-Face (Meet in Person)"],
-      minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID,
+      minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID,
     });
     const read = await getNotificationsForUser({ userId: BUYER_ID });
     expect(read.notifications.some(item => item.relatedListingId === listing.id)).toBe(false);
@@ -283,7 +283,7 @@ describe("marketplace listing publication broadcasts", () => {
 
   it("publishes a matching price alert at creation and keeps the account preference private", async () => {
     await updateMarketplacePriceAlert(BUYER_ID, { enabled: true, maxPrice: "3.50", minUsdt: "200", paymentMethod: "Bank Transfer" });
-    const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "50", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
+    const listing = await createMarketplaceListing({ sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "700", responseTime: "5 min", acceptedCommissionPolicy: true, actorUserId: LISTING_CREATOR_ID });
     const result = await getNotificationsForUser({ userId: BUYER_ID });
     const alert = result.notifications.find(item => item.id.startsWith("price-alert-"));
     expect(alert?.relatedListingId).toBe(listing.id);
@@ -401,7 +401,7 @@ describe("marketplace listing publication broadcasts", () => {
       id: "legacy-pending", sellerId: LISTING_CREATOR_ID, sellerDisplayName: "Listing Creator",
       photos: [], originalAmount: "700", availableAmount: "700", price: "3.20", currency: "ILS", network: "TRC20",
       paymentMethods: ["Face-to-Face (Meet in Person)"], paymentMethod: "Face-to-Face (Meet in Person)",
-      minimumTrade: "50", maximumTrade: "700", notes: "", sellerDescription: "", responseTime: "5 min",
+      minimumTrade: "200", maximumTrade: "700", notes: "", sellerDescription: "", responseTime: "5 min",
       status: "draft", approvalStatus: "pending", createdAt: now, updatedAt: now,
     } satisfies AlphaExchangeDb["marketplaceListings"][number];
     db.marketplaceListings.push(listing);
@@ -437,7 +437,7 @@ describe("marketplace listing publication broadcasts", () => {
         network: "TRC20",
         paymentMethods: ["Bank Transfer"],
         bankName: "Bank Hapoalim",
-        minimumTrade: "50",
+        minimumTrade: "200",
         maximumTrade: "700",
         responseTime: "5 min",
         acceptedCommissionPolicy: true,
@@ -457,7 +457,7 @@ describe("marketplace listing publication broadcasts", () => {
         network: "TRC20",
         paymentMethods: ["Bank Transfer"],
         bankName: "Bank Hapoalim",
-        minimumTrade: "50",
+        minimumTrade: "200",
         maximumTrade: "500",
         responseTime: "5 min",
         acceptedCommissionPolicy: true,
@@ -486,7 +486,7 @@ describe("marketplace listing publication broadcasts", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -515,7 +515,7 @@ describe("marketplace listing publication broadcasts", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -554,7 +554,7 @@ describe("marketplace listing publication broadcasts", () => {
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Face-to-Face (Meet in Person)"],
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "500",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -564,7 +564,7 @@ describe("marketplace listing publication broadcasts", () => {
     const created = await createPurchaseRequest({
       buyerId: BUYER_ID,
       listingId: listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Eligible Buyer",
       buyerReceivingWalletAddress: WALLET_REFERENCE,
       paymentMethod: "Face-to-Face (Meet in Person)",
@@ -610,7 +610,7 @@ describe("marketplace listing publication broadcasts", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "700",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,
@@ -693,7 +693,7 @@ describe("marketplace listing publication broadcasts", () => {
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankName: "Bank Hapoalim",
-      minimumTrade: "50",
+      minimumTrade: "200",
       maximumTrade: "450",
       responseTime: "5 min",
       acceptedCommissionPolicy: true,

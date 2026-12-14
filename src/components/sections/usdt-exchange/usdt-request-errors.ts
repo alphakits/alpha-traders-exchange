@@ -1,3 +1,5 @@
+import { MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
+
 /** Client-owned wording for the bounded Buy Requests API error contract. */
 const messages: Record<string, readonly [string, string]> = {
   UNAUTHENTICATED: ["Sign in again to continue with your request.", "سجّل الدخول مجددًا للمتابعة بطلبك."],
@@ -22,6 +24,7 @@ const messages: Record<string, readonly [string, string]> = {
   TRADE_EXISTS: ["This accepted request is locked. Continue in its Trade Room.", "هذا الطلب المقبول مقفل. تابع في غرفة الصفقة الخاصة به."],
   QUOTE_UNAVAILABLE: ["A fresh price reference is required. Refresh before continuing.", "يلزم مرجع سعر حديث. حدّث السعر قبل المتابعة."],
   PRICE_OUTSIDE_BAND: ["The price is outside the current allowed range. Refresh the reference and review the price.", "السعر خارج النطاق المسموح حاليًا. حدّث السعر المرجعي وراجع سعرك."],
+  MINIMUM_REQUEST_AMOUNT: [`Request at least ${MINIMUM_LISTING_USDT} USDT.`, `اطلب ${MINIMUM_LISTING_USDT} USDT على الأقل.`],
   AMOUNT_INVALID: ["The payment total must be at least ₪0.01.", "يجب ألا يقل إجمالي الدفع عن ₪0.01."],
   USD_AMOUNT_INVALID: ["The payment total must be at least USD 0.01.", "يجب ألا يقل إجمالي الدفع عن USD 0.01."],
   USD_PRICE_INVALID: ["Enter a positive USD price with up to two decimal places.", "أدخل سعرًا موجبًا بالدولار بمنزلتين عشريتين كحد أقصى."],
@@ -39,7 +42,8 @@ const messages: Record<string, readonly [string, string]> = {
   OFFER_CHANGED: ["This response is no longer available. Refresh and choose a current response.", "لم يعد هذا الرد متاحًا. حدّث الصفحة واختر ردًا حاليًا."],
   TERMS_CHANGED: ["Review the current amount, price, payment method and network before continuing.", "راجع الكمية والسعر وطريقة الدفع والشبكة الحالية قبل المتابعة."],
   LISTING_CHANGED: ["The seller changed this listing. Ask for an updated response.", "غيّر البائع هذا العرض. اطلب ردًا محدثًا."],
-  ACTIVE_TRADE_EXISTS: ["Finish your active trade before opening another one.", "أكمل صفقتك النشطة قبل فتح صفقة أخرى."],
+  PURCHASE_REQUEST_ALREADY_SUBMITTED: ["You already have an open request or trade with this seller. Finish or cancel it first.", "لديك طلب أو صفقة مفتوحة مع هذا البائع. أكملها أو ألغها أولًا."],
+  ACTIVE_TRADE_EXISTS: ["You can have up to 3 open requests or trades with different sellers. Finish or cancel one first.", "يمكنك فتح 3 طلبات أو صفقات مع بائعين مختلفين كحد أقصى. أكمل أحدها أو ألغِه أولًا."],
   PENDING_BUYER_FEEDBACK: ["Complete the required feedback for your previous trade before continuing.", "أكمل التقييم المطلوب لصفقتك السابقة قبل المتابعة."],
   SELLER_COMMISSION_DUE: ["Outstanding seller fees must be settled before continuing.", "يجب تسوية رسوم البائع المستحقة قبل المتابعة."],
 };

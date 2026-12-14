@@ -7,6 +7,19 @@ import { TradeRequestGroups, TradesWorkspace } from "./trades-workspace";
 const request = (id: string, status: PurchaseRequest["status"], buyerId = "buyer") => ({ id, tradeId: id, status, buyerId, sellerId: "seller", buyerName: "Buyer", usdtAmount: "1500", paymentMethod: "Face-to-Face", createdAt: "2026-09-23T09:00:00Z", updatedAt: "2026-09-23T09:00:00Z" } as PurchaseRequest);
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("Trades workspace", () => {
+  it("opens the purchases link on the buyer side for a seller with three different sellers", async () => {
+    const purchases = ["a", "b", "c"].map((id, index) => ({
+      ...request(id, index === 0 ? "pending" : "accepted", "seller"), sellerId: "other-" + id,
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ requests: [request("sale", "pending"), ...purchases] }))));
+    render(<TradesWorkspace userId="seller" sellerAccess initialBuyerView locale="en" />);
+    expect(screen.getByRole("button", { name: "My purchases" }).getAttribute("aria-pressed")).toBe("true");
+    const active = await screen.findByRole("region", { name: /Active requests/ });
+    expect(within(active).getAllByRole("article")).toHaveLength(3);
+    expect(screen.getByRole("link", { name: "Browse sellers" }).getAttribute("href")).toBe("/usdt-exchange#marketplace");
+    expect(screen.queryByRole("link", { name: "Review request" })).toBeNull();
+  });
+
   it.each(["en", "ar"] as const)("renders pending requests before completed history with correct next-action links (%s)", locale => {
     render(<TradeRequestGroups requests={[request("finished", "completed"), request("new-request", "pending"), request("other", "pending", "someone-else")]} userId="buyer" side="buyer" locale={locale} />);
     const regions = screen.getAllByRole("region");

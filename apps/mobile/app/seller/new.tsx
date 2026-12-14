@@ -6,7 +6,7 @@ import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import * as Crypto from "expo-crypto";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MobileSellerListingCreateRequest, MobileSellerListingUpdateRequest, MobileSupportedNetwork } from "@alpha-traders/contracts";
-import { getListingBankSelectionLimit, sellerFeeResponsibilityNotice, isFxPairUsable, maximumIlsListingPrice, listingMaximumTracksAvailableAmount } from "@alpha-traders/contracts";
+import { MINIMUM_LISTING_USDT, effectiveListingMinimum, getCardlessCashAmountOptions, normalizeListingPrice, getListingBankSelectionLimit, sellerFeeResponsibilityNotice, isFxPairUsable, maximumIlsListingPrice, listingMaximumTracksAvailableAmount } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
 import {
   createMobileSellerListing,
@@ -82,7 +82,7 @@ export default function NewSellerListingScreen() {
   const [availableAmount, setAvailableAmount] = useState("");
   const [price, setPrice] = useState("");
   const [priceEdited, setPriceEdited] = useState(false);
-  const [minimumTrade, setMinimumTrade] = useState("");
+  const [minimumTrade, setMinimumTrade] = useState(String(MINIMUM_LISTING_USDT));
   const [maximumTrade, setMaximumTrade] = useState("");
   const [maximumTradeFollowsAmount, setMaximumTradeFollowsAmount] = useState(true);
   const [network, setNetwork] = useState<MobileSupportedNetwork>("TRC20");
@@ -119,7 +119,7 @@ export default function NewSellerListingScreen() {
     setAvailableAmount(formatFinancialNumber(listing.availableAmount, { maximumFractionDigits: 6 }));
     setPrice(priceForUsdInput(listing.price, listing.currency, usdIlsRate));
     setPriceEdited(false);
-    setMinimumTrade(formatFinancialNumber(listing.minimumTrade, { maximumFractionDigits: 6 }));
+    setMinimumTrade(formatFinancialNumber(effectiveListingMinimum(listing.minimumTrade) ?? listing.minimumTrade, { maximumFractionDigits: 6 }));
     setMaximumTrade(formatFinancialNumber(listing.maximumTrade, { maximumFractionDigits: 6 }));
     setMaximumTradeFollowsAmount(listingMaximumTracksAvailableAmount(listing));
     setNetwork(listing.network);
@@ -155,6 +155,15 @@ export default function NewSellerListingScreen() {
     acceptedCommissionPolicy: acceptedCommission,
   }), [acceptedCommission, availableAmount, bankAccountId, banks, maximumTrade, minimumTrade, network, paymentMethods, price, requiresBankSelection, requiresPayoutAccount, responseTime, sellerDescription, usdIlsRate, isEditing, priceEdited, listingQuery.data?.listing]);
   const maximumListingPrice = marketReferenceAvailable ? maximumIlsListingPrice(usdIlsRate) : 0;
+
+  const atmUnavailable = useMemo(() => {
+    if (!payload.paymentMethods.includes("Cardless ATM Withdrawal")) return false;
+    const rate = normalizeListingPrice(payload.price);
+    const cap = Math.min(Number(payload.maximumTrade), Number(payload.availableAmount));
+    if (!rate || !(cap > 0) || Number(payload.minimumTrade) > cap) return false;
+    return getCardlessCashAmountOptions(rate, payload.minimumTrade, cap, true, true).length === 0;
+  }, [payload]);
+  const atmOnlyBlocked = atmUnavailable && paymentMethods.length === 1;
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -241,10 +250,15 @@ export default function NewSellerListingScreen() {
       setError(isAr ? "أدخل كمية USDT وسعرًا صالحين." : "Enter a valid USDT amount and price.");
       return;
     }
+    if (amount < MINIMUM_LISTING_USDT || minimum < MINIMUM_LISTING_USDT || maximum < MINIMUM_LISTING_USDT) {
+      setError(isAr ? `الحد الأدنى للعرض وللصفقة هو ${MINIMUM_LISTING_USDT} USDT.` : `Listings and trades must be at least ${MINIMUM_LISTING_USDT} USDT.`);
+      return;
+    }
     if (!Number.isFinite(minimum) || minimum < 0 || !Number.isFinite(maximum) || maximum <= 0 || maximum < minimum || maximum > amount) {
       setError(isAr ? "تحقق من الحد الأدنى والأقصى للصفقة." : "Check the minimum and maximum trade amounts.");
       return;
     }
+    if (atmOnlyBlocked) return;
     if (!paymentMethods.length) {
       setError(isAr ? "اختر طريقة دفع واحدة على الأقل." : "Choose at least one payment method.");
       return;
@@ -331,7 +345,7 @@ export default function NewSellerListingScreen() {
         <View style={[styles.doubleRow, isRTL && styles.rowReverse]}>
           <View style={styles.flexField}>
             <Text monetary style={[styles.label, isRTL && styles.rtlText]}>{isAr ? "أدنى صفقة *" : "Minimum trade *"}</Text>
-            <MoneyInput keyboardType="decimal-pad" onChangeText={(value) => { setMinimumTrade(cleanNumber(value)); setError(""); }} placeholder="100" placeholderTextColor={colors.textMuted} selectionColor={colors.gold} style={[styles.input, isRTL && styles.rtlInput]} value={minimumTrade} />
+            <MoneyInput keyboardType="decimal-pad" onChangeText={(value) => { setMinimumTrade(cleanNumber(value)); setError(""); }} placeholder={String(MINIMUM_LISTING_USDT)} placeholderTextColor={colors.textMuted} selectionColor={colors.gold} style={[styles.input, isRTL && styles.rtlInput]} value={minimumTrade} />
           </View>
           <View style={styles.flexField}>
             <Text monetary style={[styles.label, isRTL && styles.rtlText]}>{isAr ? "أقصى صفقة *" : "Maximum trade *"}</Text>
@@ -343,6 +357,13 @@ export default function NewSellerListingScreen() {
             }} placeholder="1,000" placeholderTextColor={colors.textMuted} selectionColor={colors.gold} style={[styles.input, isRTL && styles.rtlInput]} value={maximumTrade} />
           </View>
         </View>
+        {atmUnavailable ? (
+          <Text accessibilityRole="alert" style={[styles.warning, isRTL && styles.rtlText]}>
+            {atmOnlyBlocked
+              ? (isAr ? "لا يوجد مبلغ سحب بمضاعفات 100 شيكل يناسب حدودك بعد عمولة المشتري 1%. عدّل الحدود أو أضف طريقة دفع أخرى." : "No ₪100 withdrawal step fits your limits after the 1% buyer fee. Adjust the limits or add another payment method.")
+              : (isAr ? "لا يوجد مبلغ سحب يناسب حدودك بهذا السعر بعد عمولة المشتري 1%. تبقى طرق الدفع الأخرى متاحة." : "No ATM withdrawal fits your limits at this price after the 1% buyer fee. Other payment methods remain available.")}
+          </Text>
+        ) : null}
         {requiresBankSelection ? (
           <View style={styles.subsection}>
             <Text style={[styles.label, isRTL && styles.rtlText]}>{isAr ? `البنوك المدعومة (حتى ${bankLimit}) *` : `Supported banks (up to ${bankLimit}) *`}</Text>
@@ -418,7 +439,7 @@ export default function NewSellerListingScreen() {
         )}
         {error ? <Text accessibilityRole="alert" style={[styles.error, isRTL && styles.rtlText]}>{error}</Text> : null}
         <Text style={[styles.reference, isRTL && styles.rtlText]}>{marketReferenceAvailable ? `USD / ILS: ₪${usdIlsRate.toFixed(5)}` : (isAr ? "بانتظار سعر USD/ILS محدّث" : "Waiting for a fresh USD/ILS quote")}</Text>
-        <GoldButton disabled={!marketReferenceAvailable || (isEditing && !listingQuery.data)} loading={mutation.isPending} onPress={validateAndSubmit}>
+        <GoldButton disabled={atmOnlyBlocked || !marketReferenceAvailable || (isEditing && !listingQuery.data)} loading={mutation.isPending} onPress={validateAndSubmit}>
           {isEditing ? (isAr ? "حفظ التعديلات" : "Save changes") : (isAr ? "نشر العرض" : "Publish listing")}
         </GoldButton>
         {isEditing ? (

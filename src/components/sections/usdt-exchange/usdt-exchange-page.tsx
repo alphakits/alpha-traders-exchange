@@ -6,6 +6,7 @@ import { buyerCounterofferTimelineLabel } from "@/lib/trade-proposal-notice";
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { dismissConfirmedBrowserNotifications } from "@/lib/browser-notification-dismissal";
+import { ListingTradeLimits } from "./listing-trade-limits";
 import { listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
 import { buildTradeRoomDestination } from "@/lib/trade-room-destination";
 import { useWiseAccounts } from "./wise-account-select";
@@ -19,14 +20,14 @@ import { workspaceTradeNextStep } from "@/lib/workspace-next-step";
 import { isListingCommissionRequiredMessage, listingCommissionRequiredMessage } from "@/lib/listing-commission-policy";
 import { MarketplacePriceAlertPanel } from "@/components/sections/usdt-exchange/marketplace-price-alert-panel";
 import { MarketplaceToolPanel } from "@/components/sections/usdt-exchange/marketplace-tool-panel";
-import { getInterfaceAccess, marketplaceFeeTerms, sellerFeeResponsibilityNotice, formatCommissionAmount, formatListingCardUsdt, formatListingTradeLimit } from "@alpha-traders/contracts";
+import { getInterfaceAccess, marketplaceFeeTerms, sellerFeeResponsibilityNotice, formatCommissionAmount, formatListingCardUsdt } from "@alpha-traders/contracts";
 import { calculateFiatAmount, calculateTradeBuyerFiatFee, calculateTradePaymentTotal } from "@alpha-traders/contracts";
 
 
 import { brandText, currencyText as sharedCurrencyText } from "@/components/ui/currency-text";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useActionDialog } from "@/components/ui/use-action-dialog";
-import { isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, calculateCardlessUsdtAmount, getPurchaseMinimumTrade, cardlessPaymentAmountNotice, type CardlessVerificationKind } from "@alpha-traders/contracts";
+import { isCardlessWithdrawalBank, parseCardlessWithdrawalDetails, validateCardlessIlsAmount, calculateCardlessUsdtAmount, getPurchaseMinimumTrade, effectiveListingMinimum, cardlessPaymentAmountNotice, type CardlessVerificationKind } from "@alpha-traders/contracts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -80,7 +81,7 @@ import { commissionPaymentDestination, getCommissionPaymentNotificationDestinati
 import { groupOwnTrades } from "@/lib/trades-workspace";
 import { adminActiveTradesDestination } from "@/lib/action-destinations";
 import { runClientRequest } from "@/lib/client-request-deadline";
-import { confirmedListingPublication, confirmedSellerListing, sellerListingEditChanges, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
+import { confirmedListingPublication, confirmedSellerListing, DEFAULT_LISTING_MINIMUM, listingHasTradableRange, sellerListingEditChanges, sellerListingRangeIssue, sellerListingHasTradeLock } from "@/lib/seller-listing-client";
 import { getCommissionWorkspaceAction, sortDashboardActivityNewestFirst } from "@/lib/dashboard-workspace";
 import {
   getExplicitNonTradeRoomNotificationDestination,
@@ -97,15 +98,16 @@ import { sortNotificationsNewestFirst } from "@/lib/notification-sort";
 import { formatNotificationRelativeTime } from "@/lib/notification-time";
 import { containsArabicText, localizeActivityCopy, localizeNotificationActionLabel, localizeNotificationCopy } from "@/lib/notification-localization";
 import { calculateSellerMarketplaceInsights } from "@/lib/marketplace-insights";
-import { isRequestableMarketplaceListing } from "@/lib/requestable-listing";
+import { BuyerRequestNotice, BuyerRequestSummary } from "./buyer-request-access";
+import { getBuyerRequestConflict, isOpenBuyerRequest, isRequestableMarketplaceListing } from "@/lib/requestable-listing";
 import { compareMarketplaceSellers } from "@/lib/marketplace-seller-order";
 import { cn } from "@/lib/utils";
 import { getOfficialOwnerWhatsAppUrl } from "@/lib/official-contact";
-import { purchaseBlockDestination, readPurchaseResponse } from "@/lib/purchase-response";
+import { BUYER_TRADES_HREF, buyerRequestBlock, purchaseBlockDestination, readPurchaseResponse, type BuyerRequestBlock } from "@/lib/purchase-response";
 import { navigateAfterSuccess } from "@/lib/client-success-navigation";
 import { isPayoutBankSupported, syncListingBankSelection } from "@/lib/seller-listing-bank-selection";
 import { getPriceOfferBounds, normalizePriceOfferInput, validatePriceOffer } from "@/lib/price-offer";
-import { canonicalizeTradeAmount, normalizeLocalizedDecimalInput, normalizeTradeAmountInput } from "@/lib/trade-amount";
+import { normalizeLocalizedDecimalInput, normalizeTradeAmountInput } from "@/lib/trade-amount";
 import { ISRAEL_TIME_ZONE } from "@/lib/israel-calendar";
 import type { AlphaExchangeActivityLogEntry, AlphaExchangeNotification, AuditAction, ListingStatus, MarketplaceListing, NotificationCategory, PremiumSellerProfileData, PurchaseRequest, SellerApplication, SellerBadge, SellerLevel, SellerStatus, SupportedNetwork, TradeTimelineEntry } from "@/types/alpha-exchange";
 import type { SellerApplicationForm, SellerApplicationMethod } from "@/components/sections/usdt-exchange/seller-application-section";
@@ -1124,6 +1126,7 @@ type ListingCardProps = {
   isOwnerListing: boolean;
   canViewPrivateIdentity?: boolean;
   requiresBuyerSetup?: boolean;
+  buyerBlock?: BuyerRequestBlock;
   isOwnListing: boolean;
   isBuying: boolean;
   onOpen: (listing: MarketplaceListing, priceMode: "listing_price" | "buyer_offer") => void;
@@ -1161,7 +1164,7 @@ function ListingRatingStar({ reviewed }: { reviewed: boolean }) {
   );
 }
 
-export const ListingCard = memo(function ListingCard({ listing, isAr, marketPricePerUsdt, desktopLayout = false, isOwnerListing, canViewPrivateIdentity = false, requiresBuyerSetup = false, isOwnListing, isBuying, onOpen, onManageListing }: ListingCardProps) {
+export const ListingCard = memo(function ListingCard({ listing, isAr, marketPricePerUsdt, desktopLayout = false, isOwnerListing, canViewPrivateIdentity = false, requiresBuyerSetup = false, buyerBlock, isOwnListing, isBuying, onOpen, onManageListing }: ListingCardProps) {
   // Listing card numbers retain their existing precision and whole-amount presentation.
   const currencyText = (value: Parameters<typeof sharedCurrencyText>[0]) => sharedCurrencyText(value, { groupQuantities: true, preserveMoneyPrecision: true });
   const moneyText = (value: string | number) => <span className="currency-money">{formatMoneyNumber(value)}</span>;
@@ -1177,9 +1180,9 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
   const sellerLevel = listing.sellerReputation?.level;
   const sellerRankKey = sellerLevelToneKey(sellerLevel);
   const formattedAvailableAmount = formatListingCardUsdt(listing.availableAmount);
-  const displayedMaximum = formatListingTradeLimit(canonicalizeTradeAmount(listing.availableAmount) ? listingMaximumForAvailableAmount(listing) : "0");
-  const canOffer = !requiresBuyerSetup && !isOwnListing && listing.currency.trim().toUpperCase() === "ILS";
+  const canOffer = !buyerBlock && !requiresBuyerSetup && !isOwnListing && listing.currency.trim().toUpperCase() === "ILS";
   const presence = useLiveUserPresence(listing.sellerId, listing.sellerProfile);
+  if (!listingHasTradableRange(listing)) return null;
   const sellerEmailVerified = listing.sellerProfile?.emailVerified === true || listing.sellerProfile?.isEmailVerified === true;
   const sellerRankBorderColor: Record<string, string> = {
     bronze: "rgba(var(--rank-bronze-rgb),0.62)",
@@ -1216,9 +1219,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
         </div>
       </div>
       <div className="seller-card-info-panel min-w-0 space-y-1.5 rounded-xl border border-white/10 bg-black/25 p-3">
-        {normalizePaymentMethodList(listing.paymentMethods, listing.paymentMethod).some(isCardlessAtmPaymentMethod)
-          ? <p>{currencyText(isAr ? "الحد الأقصى؛ كمية ATM تُحسب من الرمز" : "Maximum; ATM quantity follows the code")}: <span className="text-white">{currencyText(`${displayedMaximum} USDT`)}</span></p>
-          : <p>{isAr ? "حدود الصفقة" : "Trade limits"}: <span className="text-white">{currencyText(`${formatListingTradeLimit(listing.minimumTrade)} – ${displayedMaximum} USDT`)}</span></p>}
+        {desktopLayout ? <ListingTradeLimits listing={listing} isAr={isAr} /> : null}
         <p>
           {isAr ? "مسار الصفقة" : "Trade flow"}:{" "}
           <span className="seller-escrow-emphasis">
@@ -1407,6 +1408,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
             <p className="text-[11px] text-[#9CA3AF]">{score.label}</p>
           </div>
         </div>
+        {!desktopLayout ? <ListingTradeLimits listing={listing} isAr={isAr} /> : null}
         {desktopLayout ? tradeDetails : (
           <details className="compact-listing__disclosure">
             <summary className="list-none">
@@ -1440,7 +1442,7 @@ export const ListingCard = memo(function ListingCard({ listing, isAr, marketPric
               </span>
               {desktopLayout && <ArrowRight className="h-4 w-4" />}
             </Button>
-          ) : (
+          ) : buyerBlock ? <BuyerRequestNotice isAr={isAr} block={buyerBlock} /> : (
             <Button variant="exchange"
               className="seller-marketplace-action w-full justify-between rounded-2xl px-5 text-sm font-semibold"
               disabled={isBuying || (!requiresBuyerSetup && Boolean(requestBlockReason))}
@@ -1538,7 +1540,8 @@ export function UsdtExchangePage({
   const { confirmAction, actionDialog } = useActionDialog(isAr, `${sessionUser?.id ?? "signed-out"}:${canonicalSession?.isResolving ?? false}`, "exchange");
   const interfaceAccess = getInterfaceAccess(sessionUser);
   const buyRequestsHref = buyRequestsDestination(sessionUser, usdtRequestsEnabled);
-  const [listings, setListings] = useState<MarketplaceListing[]>([]);
+  const [marketListings, setListings] = useState<MarketplaceListing[]>([]);
+  const listings = useMemo(() => marketListings.filter(listingHasTradableRange), [marketListings]);
   // The server-backed session is authoritative for seller-application eligibility.
   // The initial value is only a bootstrap snapshot and can have stale roles.
   const isSessionResolving = canonicalSession?.isResolving ?? false;
@@ -1570,6 +1573,24 @@ export function UsdtExchangePage({
   const sellerProfileAbortControllerRef = useRef<AbortController | null>(null);
   const [sellerApplication, setSellerApplication] = useState<SellerApplication | null>(null);
   const [myRequests, setMyRequests] = useState<PurchaseRequest[]>([]);
+  const buyerRequests = useMemo(() => myRequests.filter((request) => request.buyerId === sessionUser?.id), [myRequests, sessionUser?.id]);
+  const openPurchases = useMemo(() => buyerRequests.filter(isOpenBuyerRequest), [buyerRequests]);
+  const [serverBuyerBlock, setServerBuyerBlock] = useState<BuyerRequestBlock | null>(null);
+  const buyerBlocks = useMemo(() => {
+    const bySeller = new Map<string, BuyerRequestBlock>();
+    if (!sessionUser?.id || !interfaceAccess.trading || !openPurchases.length) return bySeller;
+    for (const { sellerId } of listings) {
+      if (bySeller.has(sellerId)) continue;
+      const conflict = getBuyerRequestConflict(openPurchases, sessionUser.id, sellerId);
+      if (!conflict) continue;
+      const block = conflict.reason === "same_seller"
+        ? buyerRequestBlock("PURCHASE_REQUEST_ALREADY_SUBMITTED", { purchaseRequestId: conflict.request.id })
+        : buyerRequestBlock("ACTIVE_TRADE_EXISTS", {});
+      if (block) bySeller.set(sellerId, block);
+    }
+    return bySeller;
+  }, [interfaceAccess.trading, listings, openPurchases, sessionUser?.id]);
+  const selectedBuyerBlock = serverBuyerBlock ?? (selectedListing ? buyerBlocks.get(selectedListing.sellerId) : undefined);
   const sellerActionContextRef = useRef({ userId: sessionUser?.id, requests: myRequests });
   useLayoutEffect(() => {
     sellerActionContextRef.current = { userId: sessionUser?.id, requests: myRequests };
@@ -1615,7 +1636,7 @@ export function UsdtExchangePage({
     paymentMethods: ["Bank Transfer"],
     bankAccountId: "",
     bankName: "",
-    minimumTrade: "0",
+    minimumTrade: DEFAULT_LISTING_MINIMUM,
     maximumTrade: "",
     sellerDescription: "",
     changeReason: "",
@@ -1681,7 +1702,7 @@ export function UsdtExchangePage({
     paymentMethods: [...getDefaultListingPaymentMethods(initialSessionUser?.preferredPaymentMethods)] as string[],
     bankAccountId: "",
     bankName: "",
-    minimumTrade: "0",
+    minimumTrade: DEFAULT_LISTING_MINIMUM,
     maximumTrade: "",
     sellerDescription: "",
   });
@@ -1695,7 +1716,7 @@ export function UsdtExchangePage({
         if (!request || request.isMine || payload.actorId !== demandPrefillActorId || request.state !== "open" || !payload.canRespond || controller.signal.aborted) return;
         demandPrefilled.current = `${demandPrefillActorId}:${demandListingIntent}`;
         setListingCreateForm(previous => ({ ...previous, availableAmount: request.amount, maximumTrade: request.amount,
-          minimumTrade: "0", price: request.price, currency: request.currency ?? "ILS", bankTransferProvider: request.bankTransferProvider ?? "israeli_bank", wiseAccountId: "", bankAccountId: "", bankName: "", network: request.network, paymentMethods: [request.paymentMethod] }));
+          minimumTrade: DEFAULT_LISTING_MINIMUM, price: request.price, currency: request.currency ?? "ILS", bankTransferProvider: request.bankTransferProvider ?? "israeli_bank", wiseAccountId: "", bankAccountId: "", bankName: "", network: request.network, paymentMethods: [request.paymentMethod] }));
         revealPageSection("create-listing");
       }).catch(() => undefined);
     return () => controller.abort();
@@ -1770,6 +1791,7 @@ export function UsdtExchangePage({
     selectedListingIntentRef.current = null;
     sellerProfileAbortControllerRef.current?.abort();
     setSelectedListing(null);
+    setServerBuyerBlock(null);
     setSellerProfileData(null);
     setStatusMessage(null);
     setShowVerificationCta(false);
@@ -1788,14 +1810,14 @@ export function UsdtExchangePage({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (removalListing) setRemovalListing(null);
-      else if (selectedListing) closeListingModal();
+      else if (selectedListing && !isSubmittingPurchase) closeListingModal();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedListing, removalListing, closeListingModal]);
+  }, [selectedListing, removalListing, isSubmittingPurchase, closeListingModal]);
 
   const goToVerificationGate = useCallback(() => {
     setIsRedirectingToVerification(true);
@@ -1958,6 +1980,7 @@ export function UsdtExchangePage({
     purchaseRequestsEpochRef.current += 1;
     purchaseRequestsSnapshotRef.current = null;
     setMyRequests([]);
+    setServerBuyerBlock(null);
     setPurchaseRequestsState("loading");
     return () => {
       purchaseRequestsEpochRef.current += 1;
@@ -2735,7 +2758,7 @@ export function UsdtExchangePage({
           // Read the latest intent so a late response cannot close a newer choice.
           const selectedId = selectedListingIntentRef.current;
           if (selectedId && !purchaseRequestInFlightRef.current
-            && !payload.listings.some((listing) => listing.id === selectedId)) {
+            && !payload.listings.some((listing) => listing.id === selectedId && listingHasTradableRange(listing))) {
             closeListingModal();
             setStatusMessage(isAr ? "هذا العرض لم يعد متاحًا." : "This listing is no longer available.");
           }
@@ -3023,7 +3046,7 @@ export function UsdtExchangePage({
     setFaceToFaceSafetyAcknowledged(false);
     setBuyerInfo((prev) => ({
       ...prev,
-      usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
+      usdtAmount: effectiveListingMinimum(listing.minimumTrade) ?? DEFAULT_LISTING_MINIMUM,
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
   }, [interfaceAccess.trading, isAr, isLoadingListings, listings, selectedListing, sessionUser, setStatusMessage, updateListingSelectionQuery]);
@@ -3288,7 +3311,7 @@ export function UsdtExchangePage({
     updateListingSelectionQuery(listing.id);
     setBuyerInfo((prev) => ({
       ...prev,
-      usdtAmount: normalizeTradeAmountInput(listing.minimumTrade || listing.availableAmount),
+      usdtAmount: effectiveListingMinimum(listing.minimumTrade) ?? DEFAULT_LISTING_MINIMUM,
       receivingWalletAddress: "", receivingNetwork: listing.network, cardlessBankName: "", cardlessWithdrawalCode: "", cardlessVerificationKind: "id_number", cardlessVerificationValue: "", cardlessIlsAmount: "",
     }));
   }, [requireAuth, interfaceAccess.trading, isSessionResolving, locale, setStatusMessage, updateListingSelectionQuery]);
@@ -3348,7 +3371,8 @@ export function UsdtExchangePage({
   }
 
   async function submitPurchaseRequest(cardlessReleaseOnAcceptance: boolean) {
-    if (!selectedListing) return;
+    if (!selectedListing || selectedBuyerBlock) return;
+    const epoch = purchaseRequestsEpochRef.current;
     if (selectedListing.bankTransferProvider === "wise" && (!wise.enabled || !wise.reviewedAccounts.some(account => account.id === buyerInfo.buyerWiseAccountId))) {
       setStatusMessage(isAr ? "اختر حساب Wise الشخصي الذي تمت مراجعة ملكيته لإرسال USD." : "Select your ownership-reviewed personal Wise account for sending USD.");
       return;
@@ -3366,7 +3390,7 @@ export function UsdtExchangePage({
       return;
     }
     const requestedAmount = toNumber(tradeAmount);
-    const minTrade = getPurchaseMinimumTrade(selectedListing.minimumTrade, isCardlessAtmPaymentMethod(selectedListingPaymentMethod));
+    const minTrade = getPurchaseMinimumTrade(selectedListing.minimumTrade || DEFAULT_LISTING_MINIMUM);
     const availableTrade = toNumber(selectedListing.availableAmount);
     const configuredMaxTrade = toNumber(selectedListing.maximumTrade) || availableTrade;
     const maxTrade = Math.min(configuredMaxTrade, availableTrade);
@@ -3431,6 +3455,7 @@ export function UsdtExchangePage({
         const payload = await readPurchaseResponse(response);
         return { response, payload };
       });
+      if (epoch !== purchaseRequestsEpochRef.current) return;
       if (!response.ok) {
         const requestId = response.headers.get("x-request-id");
         if (requestId) {
@@ -3460,6 +3485,14 @@ export function UsdtExchangePage({
             prev.map((r) => r.id === blockingId ? { ...r, buyerConfirmationArchivedAt: new Date().toISOString() } : r),
           );
         }
+        const buyerBlock = buyerRequestBlock(errorCode, errorDetails);
+        if (buyerBlock) {
+          // A concurrent request can win after this dialog opened. Offer a choice
+          // instead of navigating the buyer into an unrelated room.
+          setServerBuyerBlock(buyerBlock);
+          void refreshMyPurchaseRequests({ force: true });
+          return;
+        }
         const blockingDestination = purchaseBlockDestination(errorCode, errorDetails);
         if (blockingDestination) {
           closeListingModal();
@@ -3479,7 +3512,9 @@ export function UsdtExchangePage({
       }
       const data = payload as { purchase?: PurchaseRequest; destination?: string };
       if (data.purchase) {
-        setMyRequests((prev) => [data.purchase as PurchaseRequest, ...prev]);
+        const purchase = data.purchase;
+        purchaseRequestsSnapshotRef.current = null;
+        setMyRequests((prev) => [purchase, ...prev.filter((request) => request.id !== purchase.id)]);
         setPurchaseSubmitted(true);
         setShowVerificationCta(false);
         setIsRedirectingToVerification(false);
@@ -3541,7 +3576,6 @@ export function UsdtExchangePage({
     && !isSellerWorkspaceUser
     && !isAdminSession,
   );
-  const buyerRequests = useMemo(() => myRequests.filter((request) => request.buyerId === sessionUser?.id), [myRequests, sessionUser?.id]);
   const archivedConfirmationTrade = buyerRequests.find((request) => request.status === "usdt_sent"
     && !isCashTradePaymentMethod(request.paymentMethod)
     && request.buyerConfirmationArchivedAt);
@@ -3561,12 +3595,10 @@ export function UsdtExchangePage({
   const maxAllowedListingPrice = marketReferenceAvailable ? maximumIlsListingPrice(marketPricePerUsdt) : 0;
   const listingCreatePrice = toNumber(listingCreateForm.price);
   const listingCreateAmount = toNumber(listingCreateForm.availableAmount);
-  const listingCreateMinTrade = toNumber(listingCreateForm.minimumTrade);
-  const listingCreateMaxTrade = toNumber(listingCreateForm.maximumTrade || listingCreateForm.availableAmount);
   const listingCreateIsWise = listingCreateForm.bankTransferProvider === "wise";
   const listingCreatePriceInvalid = !listingCreateIsWise && marketReferenceAvailable && listingCreatePrice > maxAllowedListingPrice;
   const listingCreatePriceValid = (listingCreateIsWise || marketReferenceAvailable) && listingCreatePrice > 0 && !listingCreatePriceInvalid;
-  const listingCreateTradeRangeInvalid = listingCreateMaxTrade <= 0 || listingCreateMaxTrade > listingCreateAmount || listingCreateMaxTrade < listingCreateMinTrade;
+  const listingCreateTradeRangeInvalid = !listingCreateAmount || Boolean(sellerListingRangeIssue(listingCreateForm, isAr));
   const listingCreateSelectedMethods = normalizePaymentMethodList(listingCreateForm.paymentMethods, undefined);
   const listingCreateSelectedBanks = parseIsraeliBankSelection(listingCreateForm.bankName);
   const listingCreateRequiresBank = !listingCreateIsWise && requiresBankSelection(listingCreateSelectedMethods);
@@ -3620,14 +3652,12 @@ export function UsdtExchangePage({
       : "border-white/10 bg-black/20 text-[#D1D5DB]";
   const listingEditPrice = toNumber(listingEditForm.price);
   const listingEditAmount = toNumber(listingEditForm.availableAmount);
-  const listingEditMinTrade = toNumber(listingEditForm.minimumTrade);
-  const listingEditMaxTrade = toNumber(listingEditForm.maximumTrade || listingEditForm.availableAmount);
   const listingEditCurrency = listingEditForm.currency.trim().toUpperCase();
   const listingEditChanges = listingEditOriginal ? sellerListingEditChanges(listingEditOriginal, listingEditForm) : {};
   const listingEditChangesPrice = "price" in listingEditChanges || "currency" in listingEditChanges;
   const listingEditPriceInvalid = listingEditChangesPrice && marketReferenceAvailable && listingEditCurrency === "ILS" && listingEditPrice > maxAllowedListingPrice;
   const listingEditPriceValid = (listingEditCurrency !== "ILS" || marketReferenceAvailable) && listingEditPrice > 0 && !listingEditPriceInvalid;
-  const listingEditTradeRangeInvalid = listingEditMaxTrade <= 0 || listingEditMaxTrade > listingEditAmount || listingEditMaxTrade < listingEditMinTrade;
+  const listingEditTradeRangeInvalid = !listingEditAmount || Boolean(sellerListingRangeIssue(listingEditForm, isAr));
   const listingEditSelectedMethods = normalizePaymentMethodList(listingEditForm.paymentMethods, undefined);
   const listingEditSelectedBanks = parseIsraeliBankSelection(listingEditForm.bankName);
   const listingEditIsWise = listingEditForm.bankTransferProvider === "wise";
@@ -3651,7 +3681,7 @@ export function UsdtExchangePage({
     ? listingEditRequiresReason(listingEditOriginal, {
         availableAmount: listingEditForm.availableAmount,
         price: listingEditForm.price,
-        minimumTrade: listingEditForm.minimumTrade,
+        minimumTrade: listingEditForm.minimumTrade || DEFAULT_LISTING_MINIMUM,
         maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
       })
     : false;
@@ -3665,14 +3695,14 @@ export function UsdtExchangePage({
   const selectedListingPaymentMethods = selectedListing ? normalizePaymentMethodList(selectedListing.paymentMethods, selectedListing.paymentMethod) : [];
   const selectedListingPaymentMethod = normalizeMarketplacePaymentMethod(selectedPurchasePaymentMethod) ?? selectedListingPaymentMethods[0] ?? null;
   const buyerTradeAmount = toNumber(buyerInfo.usdtAmount);
-  const selectedMinTrade = selectedListing ? getPurchaseMinimumTrade(selectedListing.minimumTrade, isCardlessAtmPaymentMethod(selectedListingPaymentMethod)) : 0;
+  const selectedMinTrade = selectedListing ? getPurchaseMinimumTrade(selectedListing.minimumTrade || DEFAULT_LISTING_MINIMUM) : 0;
   const selectedMaxTrade = selectedListing
     ? Math.min(
         toNumber(selectedListing.maximumTrade) || toNumber(selectedListing.availableAmount),
         toNumber(selectedListing.availableAmount),
       )
     : 0;
-  const buyerTradeAmountInvalid = !!selectedListing && (buyerTradeAmount < selectedMinTrade || buyerTradeAmount > selectedMaxTrade);
+  const buyerTradeAmountInvalid = !!selectedListing && (!Number.isFinite(buyerTradeAmount) || buyerTradeAmount <= 0 || buyerTradeAmount < selectedMinTrade || buyerTradeAmount > selectedMaxTrade);
   const buyerWalletValidationError = selectedListing
     ? localizeWalletValidationError(getWalletAddressValidationError(buyerInfo.receivingNetwork, buyerInfo.receivingWalletAddress), buyerInfo.receivingNetwork, isAr)
     : null;
@@ -4070,7 +4100,14 @@ export function UsdtExchangePage({
               onClick: () => router.push(`/trade-room/${pendingBuyerReviewTrade.id}`),
             }
           : null,
-        latestOpenBuyerTrade
+        activeBuyerRequests.length > 1
+          ? {
+              title: isAr ? "مشتريات مفتوحة" : "Open purchases",
+              body: isAr ? "اختر طلب الشراء أو الصفقة التي تريد متابعتها." : "Choose the request or trade you want to continue.",
+              action: isAr ? "عرض مشترياتي" : "View my purchases",
+              onClick: () => router.push(BUYER_TRADES_HREF),
+            }
+          : latestOpenBuyerTrade
           ? {
               title: isAr ? "صفقة نشطة" : "Active trade",
               body: workspaceTradeNextStep(latestOpenBuyerTrade, "buyer", isAr),
@@ -4136,7 +4173,9 @@ export function UsdtExchangePage({
         return;
       }
       setStatusMessage(null);
-      if (active.length > 1 && desktopWorkspaceNavigation) {
+      if (active.length > 1 && desktopWorkspaceNavigation) return;
+      if (active.length > 1 && !isSellerWorkspaceUser) {
+        router.push(BUYER_TRADES_HREF);
         return;
       }
       handleOpenTradeRoom(active[0].id, active[0]);
@@ -4691,8 +4730,17 @@ export function UsdtExchangePage({
     return !["completed", "cancelled", "closed"].includes(listing.status);
   }
 
+  function listingReadyToPublish(listing: MarketplaceListing) {
+    if (listingHasTradableRange(listing)) return true;
+    setSellerWorkspaceMessage(isAr
+      ? `عدّل الكمية المتاحة وحدود الصفقة للسماح بصفقة لا تقل عن ${DEFAULT_LISTING_MINIMUM} USDT قبل النشر.`
+      : `Edit the available amount and trade limits to allow a trade of at least ${DEFAULT_LISTING_MINIMUM} USDT before publishing.`);
+    return false;
+  }
+
   async function handleSellerListingStatus(listing: MarketplaceListing, nextStatus: "active" | "paused") {
     if (!listingCanChange(listing)) return;
+    if (nextStatus === "active" && !listingReadyToPublish(listing)) return;
     if (nextStatus === "active" && listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
@@ -4785,7 +4833,7 @@ export function UsdtExchangePage({
   }
 
   async function handleSellerListingDuplicate(listing: MarketplaceListing) {
-    if (listing.sellerId !== sessionUser?.id) return;
+    if (listing.sellerId !== sessionUser?.id || !listingReadyToPublish(listing)) return;
     if (listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
@@ -4796,7 +4844,7 @@ export function UsdtExchangePage({
       currency: listing.currency ?? "ILS", network: listing.network,
       paymentMethods: listing.paymentMethods ?? [listing.paymentMethod ?? ""], bankAccountId: listing.bankAccountId,
       ...(listing.bankTransferProvider === "wise" ? { bankTransferProvider: "wise", wiseAccountId: listing.wiseAccountId } : {}),
-      bankName: listing.bankName ?? "", minimumTrade: listing.minimumTrade ?? "0",
+      bankName: listing.bankName ?? "", minimumTrade: effectiveListingMinimum(listing.minimumTrade) ?? DEFAULT_LISTING_MINIMUM,
       maximumTrade: listingMaximumForAvailableAmount(listing), sellerDescription: listing.sellerDescription ?? "",
       acceptedCommissionPolicy: true,
     };
@@ -4812,7 +4860,7 @@ export function UsdtExchangePage({
   }
 
   async function handleSellerListingRenew(listing: MarketplaceListing) {
-    if (!listingCanChange(listing) || listing.status === "draft") return;
+    if (!listingCanChange(listing) || listing.status === "draft" || !listingReadyToPublish(listing)) return;
     if (listingBlockedByCommission) {
       setSellerWorkspaceMessage(listingCommissionRequiredMessage(isAr));
       backgroundRefreshSellerWorkspace();
@@ -4834,6 +4882,7 @@ export function UsdtExchangePage({
   async function handleSellerListingCreateSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!sessionUser || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current) return;
+    if (listingCreateTradeRangeInvalid) return;
     if (listingCreationBlocked) { setListingCreateResult({ tone: "error", message: listingCreationBlockedReason }); return; }
     setListingCreateResult(null);
     const body = {
@@ -4843,7 +4892,7 @@ export function UsdtExchangePage({
       paymentMethods: listingCreateSelectedMethods,
       bankAccountId: listingCreateRequiresBankAccount ? listingCreateForm.bankAccountId || undefined : undefined,
       bankName: listingCreateRequiresBank ? serializeIsraeliBankSelection(listingCreateSelectedBanks) : undefined,
-      minimumTrade: listingCreateForm.minimumTrade, maximumTrade: listingCreateForm.maximumTrade || listingCreateForm.availableAmount,
+      minimumTrade: listingCreateForm.minimumTrade || DEFAULT_LISTING_MINIMUM, maximumTrade: listingCreateForm.maximumTrade || listingCreateForm.availableAmount,
       sellerDescription: listingCreateForm.sellerDescription, responseTime: DEFAULT_RESPONSE_TIME,
       acceptedCommissionPolicy: listingCommissionAgreement,
     };
@@ -4856,7 +4905,7 @@ export function UsdtExchangePage({
         setListingCreateForm((prev) => ({
           ...prev, availableAmount: "", price: "", currency: "ILS", bankTransferProvider: "israeli_bank", wiseAccountId: "",
           paymentMethods: getDefaultListingPaymentMethods(sessionUser.preferredPaymentMethods), bankAccountId: "", bankName: "",
-          minimumTrade: "0", maximumTrade: "", sellerDescription: "",
+          minimumTrade: DEFAULT_LISTING_MINIMUM, maximumTrade: "", sellerDescription: "",
         }));
         setListingCommissionAgreement(false);
         setListingCreateResult({ tone: "success", message: listingPublicationMessage(payload.listing!, isAr) });
@@ -4866,12 +4915,12 @@ export function UsdtExchangePage({
 
   async function handleSellerListingEditSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingListingId || !listingEditOriginal || !sessionUser || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current) return;
+    if (listingEditTradeRangeInvalid || !editingListingId || !listingEditOriginal || !sessionUser || listingMutationInFlightRef.current || listingMutationNeedsRefreshRef.current) return;
     const listing = myListings.find(candidate => candidate.id === editingListingId);
     if (!listing || !listingCanChange(listing)) return;
     const requiresReason = listingEditRequiresReason(listingEditOriginal, {
       availableAmount: listingEditForm.availableAmount, price: listingEditForm.price,
-      minimumTrade: listingEditForm.minimumTrade, maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
+      minimumTrade: listingEditForm.minimumTrade || DEFAULT_LISTING_MINIMUM, maximumTrade: listingEditForm.maximumTrade || listingEditForm.availableAmount,
     });
     if (requiresReason) {
       const reasonResult = validateListingChangeReason({ reason: listingEditForm.changeReason, explanation: listingEditForm.changeExplanation });
@@ -5858,7 +5907,10 @@ export function UsdtExchangePage({
           <p className="mt-2 text-sm leading-6 text-gray-300">{currencyText(demandListingIntent ? (isAr ? "بعد نشر عرضك، عد إلى طلب الشراء لإرسال سعرك." : "After publishing your listing, return to the buy request to send your price.") : interfaceAccess.canSell ? (isAr ? "تصفح طلبات المشترين وأرسل سعرك من عرضك المعتمد." : "Browse buyer requests and send your price from an approved listing.") : (isAr ? "انشر المبلغ المطلوب وراجع ردود البائعين المعتمدين." : "Post the amount you need and review responses from approved sellers."))}</p>
         </div> : null}
         {sessionUser && hasBuyerRole ? <MarketplacePriceAlertPanel key={sessionUser.id} userId={sessionUser.id} isAr={isAr} /> : null}
-        <div id="buyer-marketplace-listings" tabIndex={desktopBuyerNavigation ? -1 : undefined} className={cn("mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2 min-[1440px]:grid-cols-3", desktopBuyerNavigation && "scroll-mt-24")}>
+        {!isDashboardWorkspace && interfaceAccess.trading && purchaseRequestsState === "ready" ? (
+          <BuyerRequestSummary count={openPurchases.length} isAr={isAr} />
+        ) : null}
+        <div id="buyer-marketplace-listings" tabIndex={-1} className={cn("mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2 min-[1440px]:grid-cols-3", desktopBuyerNavigation && "scroll-mt-24")}>
           {isLoadingListings
             ? Array.from({ length: 4 }).map((_, index) => (
                 <Card key={`skeleton-${index}`} className="border-white/10 bg-[#0B0B0B]/90">
@@ -5881,6 +5933,7 @@ export function UsdtExchangePage({
                   isOwnerListing={listing.sellerProfile?.isOwner === true}
                   canViewPrivateIdentity={isOwnerViewer}
                   requiresBuyerSetup={!interfaceAccess.trading}
+                  buyerBlock={buyerBlocks.get(listing.sellerId)}
                   isOwnListing={Boolean((isApprovedSeller || isAdminSession) && sessionUser?.id === listing.sellerId)}
                   isBuying={false}
                   onOpen={openListingModal}
@@ -6327,6 +6380,7 @@ export function UsdtExchangePage({
           estimatedBuyerFee={estimatedBuyerFee}
           estimatedTotal={estimatedTotal}
           purchaseSubmitted={purchaseSubmitted}
+          buyerBlock={selectedBuyerBlock}
           buyerInfo={buyerInfo}
           onBuyerDetailsChange={(details) => setBuyerInfo((prev) => ({ ...prev, ...details }))}
           selectedPaymentMethods={selectedListingPaymentMethods}

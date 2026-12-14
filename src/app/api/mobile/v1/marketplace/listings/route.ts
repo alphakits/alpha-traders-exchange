@@ -6,6 +6,7 @@ import type {
   MobileSupportedNetwork,
 } from "@alpha-traders/contracts";
 import { getMarketplaceListings } from "@/lib/alpha-exchange-store";
+import { mobileMarketplaceActions } from "@/lib/mobile-marketplace-actions";
 import { requireMobileApiUser } from "@/lib/mobile-api-auth";
 import {
   createMobileRequestId,
@@ -96,11 +97,7 @@ function toMobileListing(listing: MarketplaceListing, viewerUserId?: string): Mo
     expiresAt: listing.expiresAt,
     createdAt: listing.createdAt,
     updatedAt: listing.updatedAt,
-    actions: {
-      canViewSellerProfile: true,
-      canBuyNow: !isCurrentUser,
-      canMakeOffer: !isCurrentUser && listing.currency.trim().toUpperCase() === "ILS",
-    },
+    actions: mobileMarketplaceActions(listing, viewerUserId),
   };
 }
 
@@ -141,7 +138,8 @@ export async function GET(request: NextRequest) {
     }
     const visibleListings = (await getMarketplaceListings(undefined, undefined, viewerUserId))
       .filter((listing) => listing.bankTransferProvider !== "wise")
-      .filter((listing) => listing.status === "active" && listing.approvalStatus !== "rejected")
+      .filter((listing) => ["active", "matched", "in_trade"].includes(listing.status)
+        && (listing.approvalStatus === undefined || listing.approvalStatus === "approved"))
       .filter((listing) => !listingId || listing.id === listingId)
       .map((listing) => toMobileListing(listing, viewerUserId));
     const facets = {

@@ -406,3 +406,81 @@ describe("counter-offer recovery and clear actions", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("seller trade limits", () => {
+  it.each([
+    ["Bank Transfer", "Correct USDT amount", "499.999999", "500", "1000.000001"],
+    ["Face-to-Face (Meet in Person)", "Correct USDT amount", "499.999999", "500", "1000.000001"],
+    ["Cardless ATM Withdrawal", "New withdrawal amount (ILS)", "1400", "1500", "3100"],
+  ])("blocks invalid corrections before submission for %s", (paymentMethod, label, below, exact, above) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<TradeTermsPanel request={{ ...base, status: "accepted", priceMode: "listing_price", paymentMethod }}
+      minimumTrade="500" maximumCounterUsdt="1,000" actorId="seller" isAr={false} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Adjust Amount" }));
+    const input = screen.getByLabelText(label);
+    const submit = screen.getByRole("button", { name: "Propose corrected amount" }) as HTMLButtonElement;
+    for (const value of [below, above]) {
+      fireEvent.change(input, { target: { value } });
+      expect(submit.disabled).toBe(true);
+      fireEvent.submit(submit.form!);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: exact } });
+    expect(submit.disabled).toBe(false);
+  });
+
+  it("filters both ends of the ATM counter range after the buyer fee", () => {
+    const request = { ...base, paymentMethod: "Cardless ATM Withdrawal", feePolicyVersion: "buyer_seller_1pct_v1" as const };
+    render(<TradeTermsPanel request={request} minimumTrade="500" maximumCounterUsdt="535" actorId="seller" isAr={false} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Make a counter-offer" }));
+    fireEvent.change(screen.getByLabelText("Counter price in ILS per USDT"), { target: { value: "3.20" } });
+    const select = screen.getByRole("combobox", { name: "ATM cash amount for counter-offer" }) as HTMLSelectElement;
+    expect(Array.from(select.options, option => option.value)).toEqual(["", "1700"]);
+    const send = screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.change(select, { target: { value: "1700" } });
+    expect(send.disabled).toBe(false);
+  });
+
+  it("blocks only counter acceptance while the seller is full and recovers when a slot opens", () => {
+    const request = { ...base, termsProposal: { id: "counter", kind: "counter_offer" as const, status: "pending" as const,
+      usdtAmount: "250", pricePerUsdt: "3.10", fiatAmount: "775.00", createdAt: base.updatedAt } };
+    const props = { request, isAr: false, onUpdated: vi.fn() };
+    const issue = "The seller has reached the active trade limit.";
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { rerender } = render(<TradeTermsPanel {...props} actorId="buyer" sellerCapacityIssue={issue} />);
+    const accept = screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    fireEvent.click(accept);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.getByText(/active trade limit/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Decline proposal" }) as HTMLButtonElement).disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="buyer" sellerCapacityIssue={null} />);
+    expect(accept.disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="seller" sellerCapacityIssue={issue} />);
+    expect((screen.getByRole("button", { name: "Withdraw proposal" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("allows confirming an amount correction without consuming another seller slot", () => {
+    const request = { ...base, priceMode: "listing_price" as const, termsProposal: { id: "correction", kind: "amount_correction" as const,
+      status: "pending" as const, usdtAmount: "200", pricePerUsdt: "3.00", fiatAmount: "600.00", createdAt: base.updatedAt } };
+    render(<TradeTermsPanel request={request} actorId="buyer" isAr={false} onUpdated={vi.fn()} sellerCapacityIssue="Seller full" />);
+    expect((screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("locks acceptance after a limit change and preserves decline and withdrawal", () => {
+    const request = { ...base, termsProposal: { id: "counter", kind: "counter_offer" as const, status: "pending" as const,
+      usdtAmount: "499.999999", pricePerUsdt: "3.10", fiatAmount: "1550.00", createdAt: base.updatedAt } };
+    const props = { request, isAr: false, onUpdated: vi.fn() };
+    const { rerender } = render(<TradeTermsPanel {...props} actorId="buyer" minimumTrade="400" />);
+    const accept = screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="buyer" minimumTrade="500" />);
+    expect(accept.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Decline proposal" }) as HTMLButtonElement).disabled).toBe(false);
+    rerender(<TradeTermsPanel {...props} actorId="seller" minimumTrade="500" />);
+    expect((screen.getByRole("button", { name: "Withdraw proposal" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});

@@ -24,6 +24,7 @@ import { isPublicOwnerIdentity } from "@/lib/public-account-identity";
 import { ALPHA_EXCHANGE_OWNER_EMAIL } from "@/lib/alpha-exchange-identity";
 import { compactSnapshotIdentities, setSnapshotIdentityDirectory, type SnapshotIdentity } from "@/lib/alpha-exchange-identity-directory";
 import { listingCommissionRequiredMessage } from "@/lib/listing-commission-policy";
+import { subtractTradeAmounts } from "@/lib/trade-amount";
 import { decodeWiseStorage, serializeWiseStorageJson, WiseStorageError } from "@/lib/wise-storage-crypto";
 import type {
   AlphaExchangeDb,
@@ -3280,7 +3281,8 @@ export class AlphaExchangeRepository {
           users: cloneSnapshot(source.users.filter((user) => relevantUserIds.has(user.id))),
           sellerApplications: cloneSnapshot(source.sellerApplications.filter((application) => relevantUserIds.has(application.userId))),
           marketplaceListings: cloneSnapshot(source.marketplaceListings.filter((listing) => candidateSellerIds.has(listing.sellerId))),
-          purchaseRequests: cloneSnapshot(withLegacySellerReviews(source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)), source.sellerReviews)),
+          purchaseRequests: cloneSnapshot(withLegacySellerReviews(source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)
+            || (request.buyerId === viewerId && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status))), source.sellerReviews)),
           commissionRecords: cloneSnapshot(source.commissionRecords.filter((record) => candidateSellerIds.has(record.sellerId))),
           auditLogs: cloneSnapshot(source.auditLogs.filter((entry) => candidateSellerIds.has(entry.targetUserId ?? ""))),
           trustSnapshots: cloneSnapshot(source.trustSnapshots.filter((snapshot) => candidateSellerIds.has(snapshot.sellerId))),
@@ -3324,6 +3326,7 @@ export class AlphaExchangeRepository {
            select jsonb_agg(request.payload order by request.sort_index asc)
            from alpha_exchange.purchase_requests request
            where request.seller_id in (select seller_id from candidate_seller_ids)
+              or (request.buyer_id = $1 and request.status in ('pending','accepted','payment_sent','funds_received','usdt_release_pending','usdt_sent'))
          ), '[]'::jsonb) as purchase_requests,
          coalesce((
            select jsonb_agg(commission.payload order by commission.sort_index asc)
@@ -3909,6 +3912,8 @@ export class AlphaExchangeRepository {
     type TradeRoomSnapshotRow = {
       request_payload: PurchaseRequest;
       listing_payload: MarketplaceListing | null;
+      sibling_reserved_amounts: string[];
+      seller_active_count: number;
       viewer_payload: AlphaExchangeUser | null;
       buyer_payload: AlphaExchangeUser | null;
       seller_payload: AlphaExchangeUser | null;
@@ -3924,6 +3929,18 @@ export class AlphaExchangeRepository {
       `select
          request.payload as request_payload,
          listing.payload as listing_payload,
+         array(
+           select coalesce(sibling.payload->>'usdtAmount', '')
+             from alpha_exchange.purchase_requests sibling
+            where sibling.listing_id = request.listing_id and sibling.id <> request.id
+              and (sibling.status in ('accepted', 'payment_sent', 'funds_received', 'usdt_release_pending', 'usdt_sent')
+                or (sibling.status = 'pending' and coalesce(sibling.payload->>'usdtDemandId', '') <> ''))
+         ) as sibling_reserved_amounts,
+         (select count(*)::int from alpha_exchange.purchase_requests active_trade
+           where active_trade.seller_id = request.seller_id
+             and (active_trade.status in ('accepted', 'payment_sent', 'funds_received', 'usdt_release_pending', 'usdt_sent')
+               or (active_trade.status = 'pending' and coalesce(active_trade.payload->>'usdtDemandId', '') <> ''))
+         ) as seller_active_count,
          viewer.payload as viewer_payload,
          buyer.payload as buyer_payload,
          seller.payload as seller_payload,
@@ -3966,7 +3983,15 @@ export class AlphaExchangeRepository {
     const snapshot = emptySnapshotCollections();
     if (row.identity_directory) setSnapshotIdentityDirectory(snapshot, row.identity_directory);
     snapshot.purchaseRequests = [row.request_payload];
-    snapshot.marketplaceListings = row.listing_payload ? [row.listing_payload] : [];
+    // Mirror isDemandReservedTrade without loading other buyers' records. The
+    // current trade may reuse its own reservation when proposing new terms.
+    if (row.listing_payload) {
+      let availableAmount = row.listing_payload.availableAmount;
+      for (const reserved of row.sibling_reserved_amounts ?? []) {
+        availableAmount = subtractTradeAmounts(availableAmount, reserved) ?? "0";
+      }
+      snapshot.marketplaceListings = [{ ...row.listing_payload, availableAmount, sellerActiveTradeCount: row.seller_active_count }];
+    }
     snapshot.users = [row.buyer_payload, row.seller_payload, row.viewer_payload]
       .filter((user): user is AlphaExchangeUser => Boolean(user))
       .filter((user, index, users) => users.findIndex((candidate) => candidate.id === user.id) === index);

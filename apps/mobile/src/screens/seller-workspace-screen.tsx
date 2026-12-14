@@ -18,6 +18,8 @@ import {
   type InfiniteData,
 } from "@tanstack/react-query";
 import {
+  canonicalizeNonNegativeTradeAmount,
+  effectiveListingMinimum,
   formatListingCardUsdt,
   formatListingTradeLimit,
   type MobileSellerAvailabilityStatus,
@@ -192,9 +194,15 @@ export function SellerWorkspaceScreen() {
           />
         )}
         renderItem={({ item }) => {
+          const editable = !["matched", "in_trade", "completed", "cancelled", "closed"].includes(item.status);
+          const minimum = editable ? effectiveListingMinimum(item.minimumTrade) ?? item.minimumTrade : item.minimumTrade;
+          const belowMinimum = editable && Math.min(
+            Number(canonicalizeNonNegativeTradeAmount(item.availableAmount)),
+            Number(canonicalizeNonNegativeTradeAmount(item.maximumTrade)),
+          ) < Number(minimum);
           const actionLabel = item.actions.canPause
             ? t("pauseListing")
-            : item.actions.canResume
+            : item.actions.canResume && !belowMinimum
               ? t("resumeListing")
               : null;
           const isMutating = listingMutation.isPending
@@ -228,7 +236,13 @@ export function SellerWorkspaceScreen() {
                 {item.network} · {item.paymentMethods.join(" · ")}
               </Text>
               <Text monetary style={[styles.detail, isRTL && styles.rtlText]}>
-                {t("minimum")}: {formatListingTradeLimit(item.minimumTrade)} · {t("maximum")}: {formatListingTradeLimit(item.maximumTrade)} USDT
+                {belowMinimum ? (
+                  isRTL
+                    ? `عدّل الرصيد أو الحد الأقصى ليبلغ الحد الأدنى البالغ ${formatListingTradeLimit(minimum)} USDT.`
+                    : `Edit the balance or maximum to meet the ${formatListingTradeLimit(minimum)} USDT minimum.`
+                ) : (
+                  <>{t("minimum")}: {formatListingTradeLimit(minimum)} · {t("maximum")}: {formatListingTradeLimit(item.maximumTrade)} USDT</>
+                )}
               </Text>
               {item.approvalStatus && item.approvalStatus !== "approved" ? (
                 <Text style={[styles.detail, isRTL && styles.rtlText]}>
@@ -245,7 +259,7 @@ export function SellerWorkspaceScreen() {
                   {actionLabel}
                 </GoldButton>
               ) : null}
-              {item.status !== "matched" && item.status !== "in_trade" && item.status !== "completed" && item.status !== "cancelled" && item.status !== "closed" ? (
+              {editable ? (
                 <GoldButton
                   disabled={listingMutation.isPending || availabilityMutation.isPending}
                   onPress={() => router.push({ pathname: "/seller/new", params: { listingId: item.id } })}

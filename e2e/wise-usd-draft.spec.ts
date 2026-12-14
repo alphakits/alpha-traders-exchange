@@ -83,7 +83,7 @@ test("personal Wise USD accounts and Buy Request complete locally with private p
     }
     const created = await ok(await seller.post("/api/alpha-exchange/listings", { data: {
       availableAmount: "10000", price: "1.00", currency: "USD", network: "TRC20", paymentMethods: ["Bank Transfer"],
-      bankTransferProvider: "wise", wiseAccountId: sellerAccount, minimumTrade: "100", maximumTrade: "10000",
+      bankTransferProvider: "wise", wiseAccountId: sellerAccount, minimumTrade: "200", maximumTrade: "10000",
       responseTime: "5 min", expirationHours: 24, acceptedCommissionPolicy: true,
     } }));
     const listingId = created.listing.id as string;

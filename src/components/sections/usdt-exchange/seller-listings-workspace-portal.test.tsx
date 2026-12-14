@@ -40,6 +40,14 @@ function createProps(isMobileViewport: boolean): SellerListingsWorkspacePortalPr
 }
 
 describe("seller listing controls", () => {
+  it.each([["0", "200"], ["120", "200"], ["625.000001", "625.000001"]])("opens a %s minimum for editing at %s", (minimumTrade, expected) => {
+    const props = createProps(false);
+    const current = { ...listing, minimumTrade };
+    render(<SellerListingsWorkspacePortal {...props} myListings={[current]} sortedDashboardListings={[current]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(props.setListingEditForm).toHaveBeenCalledWith(expect.objectContaining({ minimumTrade: expected }));
+  });
+
   it("adds a third accepted bank and lets the seller replace that choice", () => {
     const props = createProps(true);
     function Editor() {
@@ -85,7 +93,12 @@ describe("seller listing controls", () => {
     fireEvent.change(maximum, { target: { value: "700" } });
     for (const value of ["", "7", "70", "700", "7000"]) fireEvent.change(amount, { target: { value } });
     expect(maximum.value).toBe("700");
-    expect((screen.getByPlaceholderText("Minimum Trade") as HTMLInputElement).value).toBe("200");
+    const minimum = screen.getByPlaceholderText("Minimum Trade") as HTMLInputElement;
+    expect(minimum.value).toBe("200");
+    fireEvent.change(minimum, { target: { value: "199.999999" } });
+    expect(document.getElementById("edit-minimum-help")?.textContent).toContain("Set the minimum trade to 200 USDT or more.");
+    expect((minimum.form!.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(fireEvent.submit(minimum.form!)).toBe(false);
   });
   it.each([true, false])("opens management and prepares valid partial-sale edit limits (mobile=%s)", (mobile) => {
     const props = createProps(mobile);

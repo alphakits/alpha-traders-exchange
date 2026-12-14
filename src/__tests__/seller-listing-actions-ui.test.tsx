@@ -22,7 +22,7 @@ const seller = {
 const listing = {
   id: "listing-ui", sellerId: seller.id, sellerDisplayName: "AT-1", status: "active",
   approvalStatus: "approved", availableAmount: "1000", originalAmount: "1000", price: "3.10",
-  currency: "ILS", network: "TRC20", minimumTrade: "100", maximumTrade: "1000",
+  currency: "ILS", network: "TRC20", minimumTrade: "200", maximumTrade: "1000",
   paymentMethod: "Face-to-Face (Meet in Person)", paymentMethods: ["Face-to-Face (Meet in Person)"],
   sellerDescription: "Original description", createdAt: "2026-11-30T00:00:00Z", updatedAt: "2026-11-30T00:00:00Z",
   expiresAt: "2027-12-01T00:00:00Z", photos: [],

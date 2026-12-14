@@ -1,3 +1,4 @@
+import { MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
 import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
@@ -87,7 +88,7 @@ export async function POST(request: NextRequest) {
     if (bankTransferProvider !== undefined && bankTransferProvider !== "wise" && bankTransferProvider !== "israeli_bank") throw new Error("Invalid bank transfer provider.");
     const wiseAccountId = typeof body.wiseAccountId === "string" ? body.wiseAccountId.trim() : undefined;
     const bankSelection = parseIsraeliBankSelection(String(body.bankName ?? ""));
-    const rawMinimumTrade = String(body.minimumTrade ?? "0").trim();
+    const rawMinimumTrade = String(body.minimumTrade ?? MINIMUM_LISTING_USDT).trim();
     const rawMaximumTrade = String(body.maximumTrade ?? rawAvailableAmount).trim();
     const minimumTrade = canonicalizeNonNegativeTradeAmount(rawMinimumTrade) ?? "";
     const maximumTrade = canonicalizeTradeAmount(rawMaximumTrade) ?? "";
@@ -135,6 +136,11 @@ export async function POST(request: NextRequest) {
     }
     if (!minimumTrade) {
       return NextResponse.json({ error: "Minimum trade must be a valid non-negative USDT amount with no more than six decimal places." }, { status: 400 });
+    }
+    if ((minimumTrade !== undefined && Number(minimumTrade) < MINIMUM_LISTING_USDT)
+      || (availableAmount !== undefined && Number(availableAmount) < MINIMUM_LISTING_USDT)
+      || (maximumTrade !== undefined && Number(maximumTrade) < MINIMUM_LISTING_USDT)) {
+      return NextResponse.json({ error: `Listing amounts and trade limits must be at least ${MINIMUM_LISTING_USDT} USDT.` }, { status: 400 });
     }
     if (!maximumTrade || toNumber(maximumTrade) > toNumber(availableAmount)) {
       return NextResponse.json({ error: "Maximum trade must be greater than zero and less than or equal to available amount." }, { status: 400 });

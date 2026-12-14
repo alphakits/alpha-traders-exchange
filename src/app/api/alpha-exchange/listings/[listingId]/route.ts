@@ -1,3 +1,4 @@
+import { MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { canPublishListings, deleteMarketplaceListingForSeller, getMarketplaceListingById, renewMarketplaceListing, updateMarketplaceListingForSeller } from "@/lib/alpha-exchange-store";
@@ -176,6 +177,11 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     if (minimumTrade !== undefined && !minimumTrade) {
       return NextResponse.json({ error: "Minimum trade must be a valid non-negative USDT amount with no more than six decimal places." }, { status: 400 });
+    }
+    if ((minimumTrade !== undefined && Number(minimumTrade) < MINIMUM_LISTING_USDT)
+      || (availableAmount !== undefined && Number(availableAmount) < MINIMUM_LISTING_USDT)
+      || (maximumTrade !== undefined && Number(maximumTrade) < MINIMUM_LISTING_USDT)) {
+      return NextResponse.json({ error: `Listing amounts and trade limits must be at least ${MINIMUM_LISTING_USDT} USDT.` }, { status: 400 });
     }
     if (maximumTrade !== undefined && !maximumTrade) {
       return NextResponse.json({ error: "Maximum trade must be greater than zero." }, { status: 400 });

@@ -1,7 +1,7 @@
 import { useState, type ComponentProps } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PurchaseRequest, TradeEvidenceFile } from "@/types/alpha-exchange";
+import type { MarketplaceListing, PurchaseRequest, TradeEvidenceFile } from "@/types/alpha-exchange";
 
 vi.mock("@/i18n/navigation", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
@@ -35,7 +35,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     isAr: false, locale: "en", sellerExpandedTradeId: "trade-1", setSellerExpandedTradeId: vi.fn(),
     getTradeQueuePresentation, shortTradeRef, shortListingRef, safeText, toNumber,
-    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(),
+    paymentMethodLabel, paymentMethodEmoji, paymentMethodTradeInstruction, myListingsById: new Map(), sellerRequests: [],
     handleOpenTradeRoom: vi.fn(), handlePrefetchTradeRoom: vi.fn(), handleSellerRequestAction: vi.fn(), requestActionKey: null,
     sellerWorkspaceSummary: null, reviewPayableCommissions: vi.fn(), sellerSafetyAcknowledgements: {}, setSellerSafetyAcknowledgements: vi.fn(),
     sellerEvidenceFiles: {}, setSellerEvidenceFiles: vi.fn(), evidenceUploading: {}, uploadTradeEvidenceFile: vi.fn(),
@@ -67,7 +67,7 @@ describe("compact seller trade requests", () => {
     ["ar", "listing_price", "Bank Leumi", "بنك السحب", "بنك لئومي", "قبول"],
     ["ar", "buyer_offer", "Bank Hapoalim", "بنك السحب", "بنك هبوعليم", "قبول عرض السعر"],
   ] as const)("shows the selected ATM bank before accepting a %s %s request", (locale, priceMode, bankName, label, bank, acceptLabel) => {
-    const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Cardless ATM Withdrawal", priceMode, bankName });
+    const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "400", fiatAmount: "1400", paymentMethod: "Cardless ATM Withdrawal", priceMode, bankName });
     const props = workspace({ locale, isAr: locale === "ar", sellerExpandedTradeId: null });
     const { rerender } = render(<SellerTradeRequestCard request={request} workspace={props} />);
     const bankValue = screen.getByText(bank, { exact: true });
@@ -144,6 +144,12 @@ describe("compact seller trade requests", () => {
     expect(props.handleSellerRequestAction).toHaveBeenCalledWith("trade-1", nextStatus);
   });
 
+  it.each(["accepted", "payment_sent", "funds_received"] as const)("hides seller proof before release at %s", status => {
+    render(<SellerTradeRequestCard request={trade({ status, completedAt: undefined })} workspace={workspace()} />);
+    expect(screen.queryByRole("button", { name: "Upload Evidence" })).toBeNull();
+    expect(screen.queryByLabelText("Seller evidence file")).toBeNull();
+  });
+
   it("keeps the seller-evidence requirement and upload available for an active bank trade", () => {
     const file = new File(["evidence"], "seller.png", { type: "image/png" });
     const props = workspace({ sellerEvidenceFiles: { "trade-1": file } });
@@ -160,7 +166,7 @@ describe("compact seller trade requests", () => {
   });
 
   it("preserves face-to-face acknowledgement and commission restrictions before accepting", () => {
-    const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Face-to-Face (Meet in Person)" });
+    const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "200", fiatAmount: "700", paymentMethod: "Face-to-Face (Meet in Person)" });
     const props = workspace();
     const { rerender } = render(<SellerTradeRequestCard request={request} workspace={props} />);
     expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(true);
@@ -190,4 +196,55 @@ describe("compact seller trade requests", () => {
     expect(screen.getByText("بيانات الصفقة", { selector: "summary" })).toBeTruthy();
     expect(screen.getByText("مكتملة")).toBeTruthy();
   });
+});
+
+it.each([
+  ["499.999999", "2,000", true], ["500", "2,000", false], ["1,000", "2,000", false],
+  ["1000.000001", "2,000", true], ["600", "599", true], ["500", "0", true],
+] as const)("checks the request for %s USDT against %s available without disabling decline", (usdtAmount, availableAmount, blocked) => {
+  const request = trade({ status: "pending", completedAt: undefined, paymentMethod: "Cardless ATM Withdrawal", usdtAmount });
+  const listing = { availableAmount, minimumTrade: "500", maximumTrade: "1,000" } as MarketplaceListing;
+  const props = workspace({ myListingsById: new Map([[request.listingId, listing]]) });
+  render(<SellerTradeRequestCard request={request} workspace={props} />);
+  const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+  expect(accept.disabled).toBe(blocked);
+  if (blocked) {
+    fireEvent.click(accept);
+    expect(props.handleSellerRequestAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
+  }
+});
+
+it.each(["0", "125"])("applies the 200 floor to a legacy minimum of %s without blocking decline", minimumTrade => {
+  const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "199.999999" });
+  const listing = { availableAmount: "500", minimumTrade, maximumTrade: "500" } as MarketplaceListing;
+  const props = workspace({ myListingsById: new Map([[request.listingId, listing]]) });
+  const view = render(<SellerTradeRequestCard request={request} workspace={props} />);
+  expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toContain("200 USDT");
+  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  expect(props.handleSellerRequestAction).toHaveBeenCalledWith(request.id, "declined");
+  view.rerender(<SellerTradeRequestCard request={{ ...request, usdtAmount: "200" }} workspace={props} />);
+  expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("subtracts sibling reservations, keeps the request's own slot and releases cancelled stock", () => {
+  const request = trade({ status: "pending", completedAt: undefined, usdtAmount: "500", usdtDemandId: "match-1" });
+  const listing = { availableAmount: "1,000", minimumTrade: "500", maximumTrade: "900" } as MarketplaceListing;
+  const sibling = trade({ id: "sibling", status: "accepted", completedAt: undefined, usdtAmount: "500.000001" });
+  const other = trade({ id: "other", listingId: "listing-2", status: "payment_sent", completedAt: undefined });
+  const card = (others: PurchaseRequest[]) => <SellerTradeRequestCard request={request} workspace={workspace({
+    myListingsById: new Map([[request.listingId, listing]]), sellerRequests: [request, ...others],
+  })} />;
+  const { rerender } = render(card([sibling, other]));
+  const disabled = () => (screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled;
+  expect(disabled()).toBe(true);
+  expect((screen.getByRole("button", { name: "Decline" }) as HTMLButtonElement).disabled).toBe(false);
+  rerender(card([{ ...sibling, usdtAmount: "500" }, other]));
+  expect(disabled()).toBe(false);
+  rerender(card([{ ...sibling, status: "cancelled" }, other]));
+  expect(disabled()).toBe(false);
+  rerender(card([other, { ...other, id: "second" }, { ...other, id: "third" }]));
+  expect(disabled()).toBe(true);
 });

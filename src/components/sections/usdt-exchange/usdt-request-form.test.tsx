@@ -199,7 +199,8 @@ describe("buyer USDT request form", () => {
     [{ price: "10000" }, "positive price"],
     [{ price: "2.94" }, "between ₪2.95 and ₪3.65"],
     [{ price: "3.66" }, "between ₪2.95 and ₪3.65"],
-    [{ amount: "0.000001" }, "at least ₪0.01"],
+    [{ amount: "0.000001" }, "at least 200.00 USDT"],
+    [{ amount: "199.999999" }, "at least 200.00 USDT"],
     [{ paymentMethod: "Face-to-Face (Meet in Person)", city: "City123" }, "meeting city"],
     [{ paymentMethod: "Face-to-Face (Meet in Person)", city: ".." }, "meeting city"],
   ] as Array<[Partial<DemandTerms>, string]>)("explains invalid request terms %j", (changes, explanation) => {
@@ -222,6 +223,26 @@ describe("buyer USDT request form", () => {
     fireEvent.change(screen.getByLabelText("Payment method"), { target: { value: "Bank Transfer" } });
     expect(screen.queryByLabelText("Meeting city")).toBeNull();
     expect(JSON.parse(screen.getByTestId("terms").textContent!).city).toBe("");
+  });
+
+  it("allows exactly 200 USDT and filters ATM options when a price change moves the selected cash below the minimum", () => {
+    const onSubmit = vi.fn();
+    render(<Harness initialTerms={{ ...initial, amount: "200" }} onSubmit={onSubmit} />);
+    expect(submitButton().disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Payment method"), { target: { value: "Cardless ATM Withdrawal" } });
+    const cash = screen.getByLabelText("ATM cash total incl. 1% fee (ILS)") as HTMLSelectElement;
+    expect(Array.from(cash.options, o => o.value)).not.toContain("600");
+    fireEvent.change(cash, { target: { value: "700" } });
+    expect(submitButton().disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Requested price per USDT (ILS)"), { target: { value: "3.50" } });
+    expect(cash.value).toBe("");
+    expect(Array.from(cash.options, o => o.value)).not.toContain("700");
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.submit(form());
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(cash, { target: { value: "800" } });
+    fireEvent.submit(form());
+    expect(onSubmit).toHaveBeenCalledOnce();
   });
 
   it("calculates ATM USDT from the cash total including the fee", () => {

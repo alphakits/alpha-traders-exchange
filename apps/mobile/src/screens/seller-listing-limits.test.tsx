@@ -47,7 +47,7 @@ describe("native seller quantity limits", () => {
     const { amount, maximum } = inputs();
     fireEvent.change(amount, { target: { value: "2000" } });
     expect(maximum.value).toBe("2,000");
-    expect((screen.getByPlaceholderText("100") as HTMLInputElement).value).toBe("200");
+    expect((screen.getByPlaceholderText("200") as HTMLInputElement).value).toBe("200");
   });
   it("keeps the full maximum through clearing and incremental typing", () => {
     render(<NewSellerListingScreen />);

@@ -171,10 +171,13 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const code = mobileTradeErrorCode(error);
     if (code) {
-      const failure = error as { code?: string; details?: Record<string, unknown> };
+      const failure = error as { code?: string; details?: Record<string, unknown>; purchaseRequestId?: string };
       const message = failure.code === "CARDLESS_PAYMENT_AMOUNT_MISMATCH" && typeof failure.details?.requiredTotal === "string"
         ? cardlessPaymentAmountNotice(failure.details.enteredAmount, failure.details.requiredTotal, locale) ?? undefined : undefined;
-      return mobileError(code, requestId, locale, mobileTradeErrorStatus(code), { message });
+      const purchaseRequestId = code === "PURCHASE_REQUEST_ALREADY_SUBMITTED"
+        && typeof failure.purchaseRequestId === "string" && RESOURCE_ID_PATTERN.test(failure.purchaseRequestId)
+        ? failure.purchaseRequestId : undefined;
+      return mobileError(code, requestId, locale, mobileTradeErrorStatus(code), { message, purchaseRequestId });
     }
     logEvent("error", {
       event: "mobile_trade_create",

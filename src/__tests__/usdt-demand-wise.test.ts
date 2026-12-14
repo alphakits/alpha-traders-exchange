@@ -85,6 +85,10 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("USD Wise buy-request terms", () => {
+  it("enforces the same minimum for Wise USD requests", () => {
+    expect(() => publish({ ...wiseTerms(), amount: "199.999999" })).toThrow(/200 USDT/);
+    expect(publish({ ...wiseTerms(), amount: "200" }).amount).toBe("200");
+  });
   it("creates explicit USD terms and does not apply the unrelated ILS price band", () => {
     const demand = publish();
     expect(demand).toMatchObject({ currency: "USD", bankTransferProvider: "wise", price: "1.01", city: "" });

@@ -125,6 +125,23 @@ describe("pending demand inventory reservations", () => {
     await updatePurchaseRequestStatus({ requestId: remaining.id, nextStatus: "cancelled", actorUserId: remaining.buyerId, actorRole: "buyer" });
     expect((await stored()).marketplaceListings[0]).toMatchObject({ status: "active", availableAmount: "10000" });
   });
+  it("rechecks the buyer at commit when an offer on another listing from this seller wins the race", async () => {
+    const snapshot = globalThis.__alphaExchangeMemorySnapshot!;
+    snapshot.marketplaceListings.push({ ...snapshot.marketplaceListings[0], id: "another-listing" });
+    const input = await prepare(); const paused = gate(); const entered = gate();
+    hooks.market = async () => { hooks.market = undefined; entered.resolve(); await paused.promise; };
+    const matching = createPurchaseRequest(input);
+    await entered.promise;
+    try {
+      await createPurchaseRequest({ ...input, listingId: "another-listing", usdtDemandId: undefined, usdtDemandOfferId: undefined,
+        usdtDemandRevision: undefined, priceMode: "buyer_offer", offeredPrice: "3.10" });
+    } finally { paused.resolve(); }
+    await expect(matching).rejects.toMatchObject({ code: "PURCHASE_REQUEST_ALREADY_SUBMITTED" });
+    const final = await stored();
+    expect(final.purchaseRequests).toMatchObject([{ listingId: "another-listing", priceMode: "buyer_offer" }]);
+    expect(final.usdtDemands).toMatchObject([{ state: "open", offers: [{ state: "open" }] }]);
+    expect(final.marketplaceListings.find(l => l.id === input.listingId)?.activeTradeRequestId).toBeUndefined();
+  });
   it("rejects a match if a seller inventory edit wins the race", async () => {
     const input = await prepare(); const paused = gate(); const entered = gate();
     hooks.market = async () => { entered.resolve(); await paused.promise; };

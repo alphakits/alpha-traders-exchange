@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import type { MobileSellerProfile } from "@alpha-traders/contracts";
 import { getMarketplaceListings, getPremiumSellerProfile } from "@/lib/alpha-exchange-store";
+import { mobileMarketplaceActions } from "@/lib/mobile-marketplace-actions";
 import { requireMobileApiUser } from "@/lib/mobile-api-auth";
 import {
   createMobileRequestId,
@@ -11,7 +12,7 @@ import {
   readMobileBearerToken,
   resolveMobileLocale,
 } from "@/lib/mobile-api";
-import type { PremiumSellerProfileData } from "@/types/alpha-exchange";
+import type { MarketplaceListing, PremiumSellerProfileData } from "@/types/alpha-exchange";
 import { safeMobileMediaUrl } from "@/lib/mobile-safe-media-url";
 import { getVisibleSellerReviews, publicReviewBuyerId } from "@/lib/reviews";
 
@@ -22,11 +23,12 @@ type RouteContext = {
 const LISTING_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 function toMobileSellerProfile(
-  listing: { id: string; currency: string; sellerId: string },
+  listing: MarketplaceListing,
   profile: PremiumSellerProfileData,
   viewerUserId?: string,
 ): MobileSellerProfile {
   const isCurrentUser = Boolean(viewerUserId && listing.sellerId === viewerUserId);
+  const { canBuyNow, canMakeOffer, buyerRequestConflict } = mobileMarketplaceActions(listing, viewerUserId);
   return {
     listingId: listing.id,
     displayName: profile.profile.publicTradingName || profile.profile.sellerName,
@@ -47,8 +49,9 @@ function toMobileSellerProfile(
     isFoundingMember: profile.profile.isFoundingMember === true,
     isFoundingSeller: profile.profile.isFoundingSeller === true,
     isFeaturedSeller: profile.profile.isFeaturedSeller === true,
-    canBuyNow: !isCurrentUser,
-    canMakeOffer: !isCurrentUser && listing.currency.trim().toUpperCase() === "ILS",
+    canBuyNow,
+    canMakeOffer,
+    buyerRequestConflict,
     level: profile.sellerLevel,
     trustScore: profile.trustScore,
     completedTrades: profile.completedTrades,

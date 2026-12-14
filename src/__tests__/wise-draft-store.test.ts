@@ -25,7 +25,7 @@ function reviewedAccount(userId: string): WiseUsdAccount {
     accountFingerprint: getWiseUsdAccountFingerprint(value),
   } };
 }
-const purchaseInput = () => ({ buyerId: "buyer", actorUserId: "buyer", listingId: "listing-seller", usdtAmount: "100",
+const purchaseInput = () => ({ buyerId: "buyer", actorUserId: "buyer", listingId: "listing-seller", usdtAmount: "200",
   buyerName: "Private buyer", buyerReceivingWalletAddress: DEMAND_TEST_WALLET, receivingNetwork: "TRC20",
   paymentMethod: "Bank Transfer", bankTransferProvider: "wise" as const, currency: "USD" as const,
   buyerWiseAccountId: "wise-buyer", feePolicyVersion: "buyer_seller_1pct_v1" as const });
@@ -176,7 +176,7 @@ describe("Wise USD listing and trade boundaries", () => {
   });
   it("freezes both accounts, strips snapshots, and permits private participant disclosure only", async () => {
     const { request } = await createPurchaseRequest(purchaseInput());
-    expect(request.currency).toBe("USD"); expect(request.fiatAmount).toBe("101.00");
+    expect(request.currency).toBe("USD"); expect(request.fiatAmount).toBe("202.00");
     expect(request.sellerWiseAccountSnapshot?.accountNumber).toBe("00123456789");
     expect(request.buyerWiseAccountSnapshot?.accountNumber).toBe("00123456789");
     for (const [id, role] of [["buyer", "buyer"], ["seller", "approved_seller"], ["reviewer", "admin"]] as const) {
@@ -215,8 +215,8 @@ describe("Wise USD listing and trade boundaries", () => {
     expect(accepted).toBeDefined(); expect(current().purchaseRequests.find(trade => trade.id === request.id)?.status).toBe("accepted");
   });
   it.each([
-    { threshold: "100.5", alerts: 0 },
-    { threshold: "99", alerts: 1 },
+    { threshold: "200.5", alerts: 0 },
+    { threshold: "199", alerts: 1 },
   ])("preserves the USD lifecycle and applies a $threshold USDT large-trade threshold", async ({ threshold, alerts }) => {
     vi.stubEnv("ALPHA_EXCHANGE_LARGE_TRADE_THRESHOLD", threshold);
     const owner = demandTestUser("owner");
@@ -241,15 +241,15 @@ describe("Wise USD listing and trade boundaries", () => {
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_release_pending" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "usdt_sent" });
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "completed", completionMode: "seller" });
-    expect(current().purchaseRequests.find(trade => trade.id === request.id)).toMatchObject({ status: "review_open", currency: "USD", fiatAmount: "101.00" });
-    expect(current().marketplaceListings[0].availableAmount).toBe("9900");
+    expect(current().purchaseRequests.find(trade => trade.id === request.id)).toMatchObject({ status: "review_open", currency: "USD", fiatAmount: "202.00" });
+    expect(current().marketplaceListings[0].availableAmount).toBe("9800");
     expect(current().commissionRecords.filter(commission => commission.purchaseRequestId === request.id)).toHaveLength(1);
-    expect(current().commissionRecords.find(commission => commission.purchaseRequestId === request.id)).toMatchObject({ grossCurrency: "USD", grossAmount: 101, commissionAmount: 2 });
+    expect(current().commissionRecords.find(commission => commission.purchaseRequestId === request.id)).toMatchObject({ grossCurrency: "USD", grossAmount: 202, commissionAmount: 4 });
     const largeTradeAlerts = current().notifications.filter(notification => notification.title === "Large-value trade completed");
     expect(largeTradeAlerts).toHaveLength(alerts);
-    if (alerts) expect(largeTradeAlerts[0].message).toContain(`USD 101.00 (threshold ${threshold} USDT)`);
+    if (alerts) expect(largeTradeAlerts[0].message).toContain(`USD 202.00 (threshold ${threshold} USDT)`);
     await updatePurchaseRequestStatus({ ...seller, nextStatus: "completed", completionMode: "seller" });
-    expect(current().marketplaceListings[0].availableAmount).toBe("9900");
+    expect(current().marketplaceListings[0].availableAmount).toBe("9800");
     expect(current().commissionRecords.filter(commission => commission.purchaseRequestId === request.id)).toHaveLength(1);
   });
   it("keeps committed trade detail access when the new-Wise gate is disabled", async () => {

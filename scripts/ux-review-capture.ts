@@ -50,7 +50,7 @@ async function main() {
     await expect(continueButton).toBeDisabled();
     await form.locator('#create-available').fill('1000');
     await form.locator('#create-price').fill('3.10');
-    await form.locator('#create-min-trade').fill('100');
+    await form.locator('#create-min-trade').fill('200');
     await form.locator('#create-max-trade').fill('1000');
     await expect(continueButton).toBeEnabled();
     await noOverflow(page, `${locale} amount`);
@@ -121,7 +121,7 @@ async function main() {
     await expect(listing).toBeVisible({timeout: 60000});
     await listing.getByRole('button', {name: /Buy USDT from/}).click();
     const dialog = page.getByRole('dialog', {name: 'Buy USDT', exact: true});
-    await dialog.locator('#buyer-usdt-amount').fill('125');
+    await dialog.locator('#buyer-usdt-amount').fill('250');
     await dialog.locator('#buyer-receiving-wallet').fill('TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE');
     if (await dialog.getByRole('checkbox').count()) await dialog.getByRole('checkbox').check();
     await expect(dialog.getByRole('button', {name: 'Quick Buy'})).toHaveCount(0);

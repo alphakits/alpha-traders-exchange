@@ -17,7 +17,7 @@ export function demandTestUser(id: string, seller = false): AlphaExchangeUser {
 export function demandTestListing(sellerId: string, paymentMethod = "Bank Transfer"): MarketplaceListing {
   const now = new Date().toISOString();
   return { id: `listing-${sellerId}`, sellerId, sellerDisplayName: sellerId, photos: [], originalAmount: "10000", availableAmount: "10000", price: "3.20", currency: "ILS", network: "TRC20",
-    paymentMethod, paymentMethods: [paymentMethod], bankAccountId: `bank-${sellerId}`, bankName: "Bank Hapoalim", minimumTrade: "100", maximumTrade: "10000",
+    paymentMethod, paymentMethods: [paymentMethod], bankAccountId: `bank-${sellerId}`, bankName: "Bank Hapoalim", minimumTrade: "200", maximumTrade: "10000",
     sellerDescription: "Offline fixture", responseTime: "5 min", status: "active", approvalStatus: "approved", createdAt: now, updatedAt: now,
     expiresAt: new Date(Date.now() + 48 * 3600_000).toISOString() };
 }

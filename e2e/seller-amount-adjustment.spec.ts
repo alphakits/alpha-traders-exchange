@@ -71,7 +71,7 @@ async function fixture(api: APIRequestContext, method: string) {
     notificationPreferences: { inApp: true, email: false, sms: false },
   }));
   db.users.push(...users);
-  db.marketplaceListings.push({ id: listingId, sellerId, sellerDisplayName: "Demo Seller", originalAmount: "1500", availableAmount: "1500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: [method], paymentMethod: method, minimumTrade: "50", maximumTrade: "1500", status: "active", approvalStatus: "approved", createdAt: now, updatedAt: now });
+  db.marketplaceListings.push({ id: listingId, sellerId, sellerDisplayName: "Demo Seller", originalAmount: "1500", availableAmount: "1500", price: "3.20", currency: "ILS", network: "TRC20", paymentMethods: [method], paymentMethod: method, minimumTrade: "200", maximumTrade: "1500", status: "active", approvalStatus: "approved", createdAt: now, updatedAt: now });
   db.purchaseRequests.push({ id, tradeId: `${id}-trade`, listingId, sellerId, buyerId, buyerName: "Demo Buyer", usdtAmount: method === methods[2] ? "618.811881" : "600", fiatAmount: method === methods[2] ? "2000.00" : "1939.20", pricePerUsdt: "3.20", listingPriceAtRequest: "3.20", feePolicyVersion: "buyer_seller_1pct_v1", currency: "ILS", network: "TRC20", paymentMethod: method, sellerBankAccountId: method === methods[0] ? "demo-bank-account" : undefined, sellerBankAccountSnapshot: method === methods[0] ? { accountHolderName: "Demo Seller", bankName: "Bank Leumi", branchNumber: "123", accountNumber: "12345678", accountLast4: "5678" } : undefined, bankName: method === methods[2] ? "Bank Leumi" : undefined, buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", status: "pending", sellerSafetyAcknowledged: true, priceMode: "listing_price", createdAt: now, updatedAt: now, timeline: [], messages: [] });
   const saved = await api.put("/api/testing/alpha-exchange-state", { headers, data: db });
   expect(saved.ok()).toBeTruthy();
@@ -157,17 +157,17 @@ for (const method of methods) {
       await adjust.click();
       await expect(adjust).toHaveAttribute("aria-expanded", "true");
       await expect(sellerPage.locator("#trade-amount-editor")).toBeVisible();
-      await sellerPage.getByLabel(method === methods[2] ? "New withdrawal amount (ILS)" : "Correct USDT amount", { exact: true }).fill(method === methods[2] ? "500" : "150");
-      const newAmount = method === methods[2] ? "154.70297" : "150";
+      await sellerPage.getByLabel(method === methods[2] ? "New withdrawal amount (ILS)" : "Correct USDT amount", { exact: true }).fill(method === methods[2] ? "700" : "200");
+      const newAmount = method === methods[2] ? "216.584158" : "200";
       await expect(sellerPage.getByTestId("trade-adjustment-preview")).toContainText(method === methods[2] ? `${newAmount} USDT` : `${newAmount}.00 USDT`);
-      if (method === methods[1]) await sellerPage.screenshot({ path: info.outputPath("adjust-600-to-150.png") });
+      if (method === methods[1]) await sellerPage.screenshot({ path: info.outputPath("adjust-600-to-200.png") });
       await sellerPage.getByRole("button", { name: "Propose corrected amount", exact: true }).click();
       await expect(sellerPage.getByRole("button", { name: "Withdraw proposal", exact: true })).toBeVisible();
       await expect(buyerPage.getByRole("button", { name: "Accept these terms", exact: true })).toBeVisible({ timeout: 20_000 });
       await buyerPage.getByRole("button", { name: "Accept these terms", exact: true }).click();
       await expect(sellerPage.getByTestId("trade-room-summary")).toContainText(newAmount, { timeout: 20_000 });
       await expect(buyerPage.getByTestId("trade-room-summary")).toContainText(newAmount);
-      const newTotal = method === methods[2] ? "500.00" : "484.80";
+      const newTotal = method === methods[2] ? "700.00" : "646.40";
       await expect(sellerPage.getByTestId("trade-room-summary")).toContainText(newTotal);
       await expect(buyerPage.getByTestId("trade-room-summary")).toContainText(newTotal);
       // Focused rooms omit the public market footer and active-trade header.
@@ -199,7 +199,7 @@ for (const method of methods) {
       const limited = limitState.purchaseRequests.find((r:{id:string}) => r.id === f.id);
       expect(limited.amountAdjustmentCount).toBe(2);
       for (const action of ["propose_amount", "propose_ils_amount", "counter_offer", "recalculate_cardless_amount"]) {
-        const denied = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, {data:{action,value:"100",ilsAmount:"100",amountAdjustmentCount:0,expectedUpdatedAt:limited.updatedAt}});
+        const denied = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, {data:{action,value:"900",ilsAmount:"900",amountAdjustmentCount:0,expectedUpdatedAt:limited.updatedAt}});
         expect(denied.ok()).toBe(false);
       }
       await expect(sellerPage.getByRole("button", { name: "Adjust Amount", exact: true })).toBeDisabled();
@@ -209,7 +209,7 @@ for (const method of methods) {
       const before = await readDb(request);
       const locked = before.purchaseRequests.find((r: {id: string}) => r.id === f.id);
       for (const action of ["propose_amount", "propose_ils_amount", "recalculate_cardless_amount"]) {
-        const denied = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, {data:{action,value:"100",ilsAmount:"100",expectedUpdatedAt:locked.updatedAt}});
+        const denied = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, {data:{action,value:"900",ilsAmount:"900",expectedUpdatedAt:locked.updatedAt}});
         expect(denied.ok()).toBe(false);
       }
       const duplicateApproval = await buyer.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, {data:{action:"accept_amount",proposalId:locked.termsProposal.id}});
@@ -223,6 +223,7 @@ for (const method of methods) {
       } else if (method === methods[2]) {
         await buyerPage.locator("#cardless-withdrawal-code").fill("923814");
         await buyerPage.locator("#cardless-verification-value").fill("123456789");
+        await buyerPage.getByLabel("3. Cash amount of this withdrawal code (ILS)", { exact: true }).fill("700");
         await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "Send & Confirm Withdrawal Details", exact: true }));
       } else await clickConfirmedTradeAction(buyerPage, buyerPage.getByRole("button", { name: "I Handed Over the Cash", exact: true }));
       await expect(sellerPage.getByRole("button", { name: "Adjust Amount", exact: true })).toBeDisabled();
@@ -266,8 +267,8 @@ for (const method of methods) {
       const repeat = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${f.id}`, { data: { action: "complete_trade", usdtSentConfirmed: true } });
       expect(repeat.ok(), await repeat.text()).toBeTruthy();
       const after = await readDb(request);
-      expect(after.marketplaceListings.find((l: {id: string}) => l.id === f.listingId).availableAmount).toBe(method === methods[2] ? "1345.29703" : "1350");
-      expect(after.commissionRecords.filter((c: {purchaseRequestId: string}) => c.purchaseRequestId === f.id)).toEqual([expect.objectContaining({ commissionAmount: method === methods[2] ? 3.1 : 3, sellerFeeAmount: method === methods[2] ? 1.55 : 1.5, buyerFeeCollectedAmount: method === methods[2] ? 1.55 : 1.5, grossAmount: method === methods[2] ? 500 : 484.8 })]);
+      expect(after.marketplaceListings.find((l: {id: string}) => l.id === f.listingId).availableAmount).toBe(method === methods[2] ? "1283.415842" : "1300");
+      expect(after.commissionRecords.filter((c: {purchaseRequestId: string}) => c.purchaseRequestId === f.id)).toEqual([expect.objectContaining({ commissionAmount: method === methods[2] ? 4.34 : 4, sellerFeeAmount: method === methods[2] ? 2.17 : 2, buyerFeeCollectedAmount: method === methods[2] ? 2.17 : 2, grossAmount: method === methods[2] ? 700 : 646.4 })]);
       expect(errorAudit.errors).toEqual([]);
     } finally {
       try { await info.attach("browser-error-audit", { body: JSON.stringify(errorAudit.report(), null, 2), contentType: "application/json" }); }

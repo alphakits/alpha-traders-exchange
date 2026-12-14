@@ -150,9 +150,19 @@ describe("getMarketplacePulse", () => {
   it("aggregates active listings, USDT available and trending network", async () => {
     const pulse = await getMarketplacePulse();
     expect(pulse.activeListings).toBe(3);
-    expect(pulse.totalUsdtAvailable).toBe(1750);
+    expect(pulse.totalUsdtAvailable).toBe(1450);
     expect(pulse.trendingNetwork).toBe("TRC20");
     expect(pulse.popularPaymentMethod).toBeTruthy();
+  });
+
+  it("excludes balances below the minimum and sellers with three active trades", async () => {
+    const db = seedDb();
+    db.marketplaceListings[1].availableAmount = "199.999999";
+    db.marketplaceListings[0].minimumTrade = "701";
+    expect(await getMarketplacePulse(db)).toMatchObject({ activeListings: 1, totalUsdtAvailable: 250 });
+    db.marketplaceListings[0].minimumTrade = "200";
+    db.purchaseRequests.push(...["second", "third"].map(id => ({ ...db.purchaseRequests[0], id, usdtAmount: "200" })));
+    expect(await getMarketplacePulse(db)).toMatchObject({ activeListings: 1, totalUsdtAvailable: 250 });
   });
 
   it("exposes a privacy-safe last completed trade (network + time only, no amounts/names)", async () => {

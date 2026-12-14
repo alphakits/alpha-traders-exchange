@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
+import type { MobileBuyerRequestConflict } from "@alpha-traders/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 
-const fixture = vi.hoisted(() => ({ focused: true, maximum: "500", locale: "en", userId: "synthetic-buyer", reads: vi.fn(), methods: ["Bank Transfer"], create: vi.fn(), replace: vi.fn(), submit: undefined as undefined | (() => void) }));
+const fixture = vi.hoisted(() => ({ focused: true, canBuy: true, conflict: undefined as MobileBuyerRequestConflict | undefined, maximum: "500", locale: "en", userId: "synthetic-buyer", reads: vi.fn(), methods: ["Bank Transfer"], create: vi.fn(), replace: vi.fn(), submit: undefined as undefined | (() => void) }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -26,17 +27,18 @@ vi.mock("../api/mobile-api", () => ({
   createMobileTrade: fixture.create, MobileApiError: class extends Error {},
   getMobileMarketplaceListing: async (listingId: string) => {
     fixture.reads();
-    return { listings: [{ id: listingId, availableAmount: fixture.maximum, maximumTrade: fixture.maximum, minimumTrade: "200", currency: "USD", price: "1", network: "BEP20", paymentMethods: fixture.methods, seller: { isCurrentUser: false, displayName: "AT-SYNTHETIC" } }] };
+    return { listings: [{ id: listingId, availableAmount: fixture.maximum, maximumTrade: fixture.maximum, minimumTrade: "200", currency: "USD", price: "1", network: "BEP20", paymentMethods: fixture.methods, actions: { canBuyNow: fixture.canBuy, canMakeOffer: false, buyerRequestConflict: fixture.conflict }, seller: { isCurrentUser: false, displayName: "AT-SYNTHETIC" } }] };
   },
 }));
 
 import { TradeFormScreen } from "./trade-form-screen";
+import { MobileApiError } from "../api/mobile-api";
 
 let client: QueryClient;
 beforeEach(() => {
-  vi.useFakeTimers(); fixture.focused = true; fixture.maximum = "500"; fixture.reads.mockClear();
+  vi.useFakeTimers(); fixture.focused = true; fixture.canBuy = true; fixture.maximum = "500"; fixture.reads.mockClear();
   fixture.methods = ["Bank Transfer"]; fixture.create.mockReset(); fixture.replace.mockReset(); fixture.submit = undefined;
-  fixture.locale = "en"; fixture.userId = "synthetic-buyer";
+  fixture.locale = "en"; fixture.userId = "synthetic-buyer"; fixture.conflict = undefined;
   focusManager.setFocused(true);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 });
@@ -49,6 +51,69 @@ async function fillValidBuyerForm() {
   fireEvent.change(screen.getByLabelText("receivingWallet · BEP20"), { target: { value: `0x${"1".repeat(40)}` } });
   expect((screen.getByRole("button", { name: "submitBuy" }) as HTMLButtonElement).disabled).toBe(false);
 }
+
+it.each(["buy", "offer"] as const)("links to an existing seller request on a direct %s link", async mode => {
+  fixture.conflict = { reason: "same_seller", requestId: "existing-request" };
+  render(<QueryClientProvider client={client}><TradeFormScreen listingId="different-listing" mode={mode} /></QueryClientProvider>);
+  await advance(1);
+  expect(screen.getByText(/one request per seller/)).toBeTruthy();
+  expect(screen.queryByLabelText("tradeAmount")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "openTrade" }));
+  expect(fixture.replace).toHaveBeenCalledWith({ pathname: "/trade/[requestId]", params: { requestId: "existing-request" } });
+  expect(fixture.create).not.toHaveBeenCalled();
+});
+
+it("blocks queued buys at three requests, links to My Trades and restores the draft once a slot opens", async () => {
+  fixture.locale = "ar";
+  render(<QueryClientProvider client={client}><TradeFormScreen listingId="listing-4" mode="buy" /></QueryClientProvider>);
+  await fillValidBuyerForm();
+  const queued = fixture.submit!;
+  fixture.conflict = { reason: "limit" };
+  await advance(15_001);
+  expect(screen.getByText(/3 طلبات/)).toBeTruthy();
+  act(() => queued());
+  expect(fixture.create).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "myTrades" }));
+  expect(fixture.replace).toHaveBeenCalledWith("/(tabs)/trades");
+  fixture.conflict = undefined;
+  await advance(15_001);
+  expect((screen.getByLabelText("tradeAmount") as HTMLInputElement).value).toBe("300");
+  expect((screen.getByRole("button", { name: "submitBuy" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it.each(["PURCHASE_REQUEST_ALREADY_SUBMITTED", "ACTIVE_TRADE_EXISTS"] as const)("handles %s from a concurrent request", async code => {
+  fixture.create.mockRejectedValueOnce(Object.assign(new MobileApiError("Conflict", code, 409), {
+    code, purchaseRequestId: "existing-request",
+  }));
+  render(<QueryClientProvider client={client}><TradeFormScreen listingId="listing-4" mode="buy" /></QueryClientProvider>);
+  await fillValidBuyerForm();
+  const press = fixture.submit!;
+  await act(async () => { press(); });
+  await advance(1);
+  const sameSeller = code === "PURCHASE_REQUEST_ALREADY_SUBMITTED";
+  fireEvent.click(screen.getByRole("button", { name: sameSeller ? "openTrade" : "myTrades" }));
+  expect(fixture.replace).toHaveBeenCalledWith(sameSeller
+    ? { pathname: "/trade/[requestId]", params: { requestId: "existing-request" } }
+    : "/(tabs)/trades");
+  act(() => press());
+  expect(fixture.create).toHaveBeenCalledTimes(1);
+});
+
+it("blocks a queued buy when the seller reaches capacity and restores the draft when a slot opens", async () => {
+  render(<QueryClientProvider client={client}><TradeFormScreen listingId="synthetic-listing" mode="buy" /></QueryClientProvider>);
+  await fillValidBuyerForm();
+  const queued = fixture.submit!;
+  fixture.canBuy = false;
+  await advance(15_001);
+  expect(screen.getByText("currentListingUnavailable")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "submitBuy" })).toBeNull();
+  act(() => queued());
+  expect(fixture.create).not.toHaveBeenCalled();
+  fixture.canBuy = true;
+  await advance(15_001);
+  expect((screen.getByLabelText("tradeAmount") as HTMLInputElement).value).toBe("300");
+  expect((screen.getByRole("button", { name: "submitBuy" }) as HTMLButtonElement).disabled).toBe(false);
+});
 
 it.each(["en", "ar"])("blocks a removed payment method while preserving the buyer's amount and wallet in %s", async (locale) => {
   fixture.locale = locale;
