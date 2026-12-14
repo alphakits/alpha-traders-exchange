@@ -242,6 +242,7 @@ import {
 import { isNewListingBroadcastNotification, listingNotificationViewDestination, NEW_LISTING_NOTIFICATION_REASON } from "@/lib/listing-notification";
 import { demandNotificationDestination } from "@/lib/usdt-demand-notification";
 import { COMMISSION_PAYMENT_DUE_NOTIFICATION_REASON, commissionPaymentDestination, getCommissionPaymentNotificationDestination } from "@/lib/commission-payment-destination";
+import { commissionNoticeProjector } from "@/lib/commission-notification-visibility";
 import { normalizePreferredLocale } from "@/lib/preferred-locale";
 import { getPriceOfferBounds, normalizeListingPrice, validatePriceOffer } from "@/lib/price-offer";
 import { calculateTradePaymentTotal, calculateBuyerCommissionAmount, calculateSellerCommissionAmount, calculateSellerTotalAlphaDue, calculateLegacySellerCommissionAmount, calculateLegacySellerTotalAlphaDue, COMMISSION_CALCULATION_VERSION, formatCommissionAmount, sumCommissionAmounts, MARKETPLACE_FEE_CUTOVER_VERSION, canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan, subtractTradeAmounts } from "@/lib/trade-amount";
@@ -10115,9 +10116,13 @@ export async function updateMarketplaceListingForSeller(input: {
     input.changeExplanation,
     ...(input.photos ?? []),
   );
-  // Status retries may return without writing. Read canonical state first so a
-  // different instance's status/authority change cannot be hidden by a cache hit.
-  const db = await readDb(concurrencyRetryCount > 0 || input.status !== undefined ? { bypassCache: true } : undefined);
+  // A checkout can settle on another instance. Recheck a cached commission
+  // block before rejecting a restock, renewal or resubmission.
+  const fresh = concurrencyRetryCount > 0 || input.status !== undefined;
+  let db = await readDb(fresh ? { bypassCache: true } : undefined);
+  if (!fresh && getSellerPendingCommissionCount(db, input.sellerId) > 0) {
+    db = await readDb({ bypassCache: true });
+  }
   const index = db.marketplaceListings.findIndex((listing) => listing.id === input.listingId);
   if (index === -1) throw new Error("Listing not found.");
   const current = db.marketplaceListings[index];
@@ -10444,7 +10449,7 @@ export async function renewMarketplaceListing(input: {
   expirationHours?: number | string;
   reason?: string;
 }, concurrencyRetryCount = 0): Promise<MarketplaceListing> {
-  const db = await readDb(concurrencyRetryCount > 0 ? { bypassCache: true } : undefined);
+  const db = await readDb(input.sellerId || concurrencyRetryCount > 0 ? { bypassCache: true } : undefined);
   const index = db.marketplaceListings.findIndex((listing) => listing.id === input.listingId);
   if (index === -1) throw new Error("Listing not found.");
   const listing = db.marketplaceListings[index];
@@ -19210,6 +19215,7 @@ export async function getNotificationsForUser(input: {
   const db = await readDbForNotificationUser(input.userId, input.includeActivity !== false);
   const recipientNotifications = db.notifications.filter((notification) => notification.userId === input.userId);
   const ownerRepresentatives = ownerNotificationRepresentatives(recipientNotifications);
+  const projectNotice = commissionNoticeProjector(db.commissionRecords, input.userId);
   const textFormatter = createNotificationTextFormatter(db);
 
   // Build the display-number lookup ONCE for the entire function so that every
@@ -19234,6 +19240,8 @@ export async function getNotificationsForUser(input: {
       const episode = ownerNotificationEpisode(notification);
       return !episode || ownerRepresentatives.get(episode)?.id === notification.id;
     })
+    .map(projectNotice)
+    .filter((row): row is AlphaExchangeNotification => row !== null)
     .map((notification) => enrichNotification(db, notification, sharedDisplayLookup, textFormatter))
     .filter((notification) => {
       if (category && notification.category !== category) return false;
