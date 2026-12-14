@@ -1,3 +1,4 @@
+import { FREE_COURSE_SLUG, getCoursePreview, PublicCourseOutline } from "@/components/academy/public-course-outline";
 import { GuestIntro } from "@/components/sections/home/guest-intro";
 import { brandText, currencyText } from "@/components/ui/currency-text";
 import Image from "next/image";
@@ -28,6 +29,8 @@ export async function HomePage({
   const academyHref = isAuthenticated ? "/academy" : `/login?redirectTo=${encodeURIComponent(`/${locale}/academy`)}`;
   const exchangeHref = isAuthenticated ? "/usdt-exchange" : `/login?redirectTo=${encodeURIComponent(`/${locale}/usdt-exchange`)}`;
   const latestLessons = lessons.slice(0, 2);
+  const preview = isAuthenticated ? null : getCoursePreview(locale);
+  const otherCourses = preview ? courses.filter(course => course.slug !== FREE_COURSE_SLUG) : courses;
   const primaryCourse = courses[0];
   const primaryCourseValue = primaryCourse ? courseSource.courseBySlug[primaryCourse.slug as keyof typeof courseSource.courseBySlug] : null;
   const learningCards = courseSource.homepage.learnCards;
@@ -125,6 +128,12 @@ export async function HomePage({
           )}
         </div>
       </section>
+
+      {preview && (
+        <div className="section-container">
+          <PublicCourseOutline locale={locale} course={preview} home />
+        </div>
+      )}
 
       <TrustBar />
 
@@ -452,14 +461,14 @@ export async function HomePage({
         </Card>
       </section>
 
-      <section className="section-container grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {(!preview || otherCourses.length > 0) && <section className="section-container grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {courses.length === 0 ? (
           <Card className="col-span-full">
             <CardContent className="py-6 text-sm text-[#9CA3AF]">
               {locale === "ar" ? "لا توجد مسارات متاحة حاليًا. تحقق مرة أخرى قريبًا." : "No learning tracks available right now. Please check back soon."}
             </CardContent>
           </Card>
-        ) : courses.map((course) => (
+        ) : otherCourses.map((course) => (
           <Card key={course.id} className="h-full">
             <CardHeader>
               <CardDescription>{currencyText(formatAcademyLevel(course.level, locale === "ar" ? "ar" : "en"))}</CardDescription>
@@ -480,7 +489,7 @@ export async function HomePage({
             </CardContent>
           </Card>
         ))}
-      </section>
+      </section>}
     </div>
   );
 }

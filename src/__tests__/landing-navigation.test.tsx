@@ -24,6 +24,8 @@ vi.mock("@/components/sections/home/homepage-stats", () => ({ HomepageStats: () 
 vi.mock("@/components/sections/home/founder-preview", () => ({ FounderPreview: () => null }));
 vi.mock("@/components/market/alpha-market-center", () => ({ AlphaMarketCenter: () => null }));
 
+import { FREE_COURSE_SLUG, getCoursePreview } from "@/components/academy/public-course-outline";
+import { getCourseBySlug, getLessonsByCourse } from "@/lib/content";
 import { HomePage } from "@/components/sections/home/home-page";
 
 describe("landing page entry destinations", () => {
@@ -59,10 +61,39 @@ describe("signed-out public discovery", () => {
       expect(hits).toHaveLength(1);
       expect(links.indexOf(hits[0])).toBeLessThan(firstAccount);
     }
+    const freeCourse = hero.querySelector('a[href="/learn-trading-free"]')!;
+    expect(freeCourse.textContent).toContain("Alpha Traders Academy");
+    expect(freeCourse.textContent).toContain(locale === "ar" ? "دورة تداول مجانية" : "Free trading course");
     const hebrew = hero.querySelector('a[href="/he/start"][lang="he"][dir="rtl"][hreflang="he"]');
     expect(hebrew?.textContent).toContain("עברית");
     expect(hero.querySelector("nav")?.textContent).toContain(locale === "ar" ? "بدون تسجيل" : "No sign-in");
     expect(hero.querySelectorAll('a[href*="redirectTo="]')).toHaveLength(2);
+  });
+
+  it.each(["ar", "en"] as const)("shows only public %s course fields in catalog order", async locale => {
+    const view = document.createElement("main");
+    view.innerHTML = renderToStaticMarkup(await HomePage({locale, isAuthenticated: false}));
+    const catalog = getCourseBySlug(FREE_COURSE_SLUG)!;
+    const lessons = getLessonsByCourse(catalog.id);
+    const preview = getCoursePreview(locale)!;
+    expect(Object.keys(preview).sort()).toEqual(["lessons", "minutes", "name"]);
+    expect(preview.lessons).toHaveLength(5);
+    expect(preview.minutes).toBe(245);
+    expect(preview.name).toBe(locale === "ar" ? catalog.titleAr : catalog.title);
+    const outline = view.querySelector("#curriculum")!;
+    expect(outline.querySelector("h2")?.textContent).toBe(preview.name);
+    const items = outline.querySelectorAll("ol li");
+    expect(items).toHaveLength(lessons.length);
+    lessons.forEach((lesson, index) => {
+      const row = preview.lessons[index];
+      expect(Object.keys(row).sort()).toEqual(["minutes", "name"]);
+      expect(row.minutes).toBe(lesson.estimatedDurationMinutes ?? lesson.durationMinutes);
+      expect(items[index].textContent).toContain(row.name);
+      expect(items[index].querySelector("time")?.dateTime).toBe(`PT${row.minutes}M`);
+    });
+    expect([...outline.querySelectorAll("a")].map(link => link.getAttribute("href"))).toEqual([
+      "/learn-trading-free", "/learn-trading-free#practice",
+    ]);
   });
 
   it.each(["ar", "en"] as const)("keeps %s members on the existing account hero", async locale => {
@@ -70,6 +101,7 @@ describe("signed-out public discovery", () => {
     view.innerHTML = renderToStaticMarkup(await HomePage({locale, isAuthenticated: true}));
     const hero = view.querySelector(".alpha-home-hero")!;
     expect(hero.querySelector('a[href="/he/start"],a[href^="/login"],a[href="/start"]')).toBeNull();
+    expect(view.querySelector("#curriculum")).toBeNull();
     expect(hero.querySelector('a[href="/academy"]')).toBeTruthy();
     expect(hero.querySelector('a[href="/usdt-exchange"]')).toBeTruthy();
   });

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import "./check-israel-seo-batch.mjs";
+import { loadCourseOutline } from "./check-israel-seo-batch.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => fs.readFileSync(root + path, "utf8");
@@ -61,6 +61,7 @@ const freeCourseEntry = load("src/components/academy/free-course-entry.tsx", {
   "@/components/auth/canonical-session-provider": { useOptionalCanonicalSession: () => ({ user: null }) },
   "@/i18n/navigation": { Link: "test-link" },
 });
+const courseOutline = loadCourseOutline();
 const page = (name) => load(`src/app/[locale]/${name}/page.tsx`, {
   "next/link": { default: "test-link" },
   "@/lib/brand": { BRAND_OFFICIAL_SOCIALS: ["https://www.instagram.com/mark_jozen/", "https://www.tiktok.com/@mark_jozen"] },
@@ -80,6 +81,8 @@ const page = (name) => load(`src/app/[locale]/${name}/page.tsx`, {
   "@/components/sections/contact/contact-form": { ContactForm: "test-contact-form" },
   "@/components/academy/learning-next-step": learningNextStep,
   "@/components/academy/free-course-entry": freeCourseEntry,
+  "@/components/academy/public-course-outline": courseOutline,
+  "@/components/academy/candle-example": load("src/components/academy/candle-example.tsx"),
   "@/components/academy/learning-share-actions": { LearningShareActions: "test-share-actions" },
 });
 function walk(value, predicate) {

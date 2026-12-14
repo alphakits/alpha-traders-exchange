@@ -77,8 +77,8 @@ export default async function StartPage({ params }: { params: Promise<{ locale: 
         <div className="rounded-3xl border border-[#C9A227]/30 bg-[#0B0B0B]/90 p-6">
           <p className="text-sm font-semibold text-[#C9A227]">Alpha Traders Academy</p>
           <h2 className="mt-2 text-2xl font-semibold">{isAr ? "تعلم التداول مجانًا" : "Learn Trading for Free"}</h2>
-          <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr ? "استكشف أساسيات الشموع والنماذج والدعم والمقاومة وبنية السوق وإدارة المخاطر وعلم النفس." : "Explore candlesticks, chart patterns, support and resistance, market structure, risk management and trading psychology."}</p>
-          <Link href="/learn-trading-free" className={buttonVariants({ className: "mt-5" })}>{isAr ? "استكشف المسار المجاني" : "Explore the Free Path"}</Link>
+          <p className="mt-3 text-sm leading-7 text-[#D1D5DB]">{isAr ? "جرّب قراءة شمعة بدون تسجيل. استكشف دروس الدورة المجانية من خطوط الاتجاه والدعم والمقاومة إلى تطبيق الاستراتيجية على أطر زمنية مختلفة." : "Try a candlestick exercise without signing in. Preview the free course, from trendlines and support levels to using a strategy across time frames."}</p>
+          <Link href="/learn-trading-free" className={buttonVariants({ className: "mt-5" })}>{isAr ? "استكشف الدورة المجانية" : "Explore the Free Course"}</Link>
         </div>
         <div className="rounded-3xl border border-[#6CAEFF]/30 bg-[#0B0B0B]/90 p-6">
           <p className="text-sm font-semibold text-[#93C5FD]">{currencyText("Alpha Exchange · USDT / ILS")}</p>
