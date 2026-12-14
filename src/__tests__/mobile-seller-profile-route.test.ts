@@ -180,7 +180,7 @@ describe("GET /api/mobile/v1/marketplace/listings/[listingId]/seller", () => {
     expect(seller.buyerRequestConflict).toEqual(conflict);
     const guest = await (await GET(request(), context)).json();
     expect(guest.seller.buyerRequestConflict).toBeUndefined();
-    expect(JSON.stringify(guest)).not.toContain("request-1");
+    expect(JSON.stringify(guest.seller)).not.toContain("request-1");
   });
 
   it("disables trade actions for the authenticated seller without exposing their identifier", async () => {

@@ -79,5 +79,6 @@ export type DemandWorkspace = {
   requests: DemandView[];
   listings: Array<{ id: string; price: string; amount: string }>;
   nextCursor: string | null;
+  buyerCapacity?: { used: number; maximum: number };
   publishing?: { nextAllowedAt: string | null; remaining: number; openRequestId?: string | null };
 };

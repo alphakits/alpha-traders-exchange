@@ -481,9 +481,11 @@ describe("canonical trade integration", () => {
     expect(stored.purchaseRequests).toHaveLength(1);
     expect(stored.usdtDemands?.[0]).toMatchObject({ state: "open", offers: [{ state: "open" }] });
     const buyer = readDemandWorkspace(stored, "buyer", demandTestMarket(), { id: d.id });
+    expect(buyer.buyerCapacity).toEqual({ used: 1, maximum: 3 });
     expect(buyer.requests[0].offers[0]).toMatchObject({ available: false, matchBlockCode: "PURCHASE_REQUEST_ALREADY_SUBMITTED" });
     const seller = readDemandWorkspace(stored, "seller", demandTestMarket(), { id: d.id });
     expect(seller.requests[0].offers[0].available).toBe(true);
+    expect(seller).not.toHaveProperty("buyerCapacity");
     expect(JSON.stringify(seller)).not.toContain("matchBlockCode");
     expect(JSON.stringify(buyer)).not.toContain(direct.request.id);
   });
@@ -502,6 +504,7 @@ describe("canonical trade integration", () => {
     expect(view).toMatchObject({ state: "open", offers: [{ available: false, matchBlockCode: "ACTIVE_TRADE_EXISTS" }] });
     await updatePurchaseRequestStatus({ requestId: stored.purchaseRequests[0].id, nextStatus: "cancelled", actorUserId: "buyer", actorRole: "buyer" });
     const reopened = readDemandWorkspace(await (await getAlphaExchangeRepository()).loadSnapshot(), "buyer", demandTestMarket(), { id: d.id });
+    expect(reopened.buyerCapacity).toEqual({ used: 2, maximum: 3 });
     expect(reopened.requests[0].offers[0].available).toBe(true);
     expect(reopened.requests[0].offers[0]).not.toHaveProperty("matchBlockCode");
     await expect(createPurchaseRequest(input)).resolves.toMatchObject({ request: { sellerId: "seller", status: "pending" } });

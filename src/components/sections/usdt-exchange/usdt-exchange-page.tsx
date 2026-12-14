@@ -1574,14 +1574,14 @@ export function UsdtExchangePage({
   const [sellerApplication, setSellerApplication] = useState<SellerApplication | null>(null);
   const [myRequests, setMyRequests] = useState<PurchaseRequest[]>([]);
   const buyerRequests = useMemo(() => myRequests.filter((request) => request.buyerId === sessionUser?.id), [myRequests, sessionUser?.id]);
-  const openBuyerRequests = useMemo(() => buyerRequests.filter(isOpenBuyerRequest), [buyerRequests]);
+  const openPurchases = useMemo(() => buyerRequests.filter(isOpenBuyerRequest), [buyerRequests]);
   const [serverBuyerBlock, setServerBuyerBlock] = useState<BuyerRequestBlock | null>(null);
   const buyerBlocks = useMemo(() => {
     const bySeller = new Map<string, BuyerRequestBlock>();
-    if (!sessionUser?.id || !interfaceAccess.trading || !openBuyerRequests.length) return bySeller;
+    if (!sessionUser?.id || !interfaceAccess.trading || !openPurchases.length) return bySeller;
     for (const { sellerId } of listings) {
       if (bySeller.has(sellerId)) continue;
-      const conflict = getBuyerRequestConflict(openBuyerRequests, sessionUser.id, sellerId);
+      const conflict = getBuyerRequestConflict(openPurchases, sessionUser.id, sellerId);
       if (!conflict) continue;
       const block = conflict.reason === "same_seller"
         ? buyerRequestBlock("PURCHASE_REQUEST_ALREADY_SUBMITTED", { purchaseRequestId: conflict.request.id })
@@ -1589,7 +1589,7 @@ export function UsdtExchangePage({
       if (block) bySeller.set(sellerId, block);
     }
     return bySeller;
-  }, [interfaceAccess.trading, listings, openBuyerRequests, sessionUser?.id]);
+  }, [interfaceAccess.trading, listings, openPurchases, sessionUser?.id]);
   const selectedBuyerBlock = serverBuyerBlock ?? (selectedListing ? buyerBlocks.get(selectedListing.sellerId) : undefined);
   const sellerActionContextRef = useRef({ userId: sessionUser?.id, requests: myRequests });
   useLayoutEffect(() => {
@@ -5908,7 +5908,7 @@ export function UsdtExchangePage({
         </div> : null}
         {sessionUser && hasBuyerRole ? <MarketplacePriceAlertPanel key={sessionUser.id} userId={sessionUser.id} isAr={isAr} /> : null}
         {!isDashboardWorkspace && interfaceAccess.trading && purchaseRequestsState === "ready" ? (
-          <BuyerRequestSummary count={openBuyerRequests.length} isAr={isAr} />
+          <BuyerRequestSummary count={openPurchases.length} isAr={isAr} />
         ) : null}
         <div id="buyer-marketplace-listings" tabIndex={-1} className={cn("mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2 min-[1440px]:grid-cols-3", desktopBuyerNavigation && "scroll-mt-24")}>
           {isLoadingListings

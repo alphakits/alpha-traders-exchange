@@ -65,6 +65,16 @@ describe("USDT request workspace", () => {
     expect(oldCard.textContent).toContain(locale === "ar" ? "رد على شروط طلب سابقة" : "Response to earlier request terms");
     expect(document.getElementById("offer-current-offer")?.textContent).toContain("₪16,412.50");
   });
+  it("distinguishes publication allowance from open trades with sellers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      ...base, publishing: { remaining: 1, nextAllowedAt: null }, buyerCapacity: { used: 2, maximum: 3 },
+    })));
+    render(<UsdtRequestsWorkspace locale="en" actorId="buyer" />);
+    const allowance = await screen.findByRole("region", { name: "Your request allowance" });
+    expect(allowance.textContent).toContain("Publications left");
+    expect(allowance.textContent).toContain("One public post at a time");
+    expect(allowance.textContent).toContain("2 of 3 open requests or trades with sellers. One per seller, including price offers.");
+  });
   it.each(["en", "ar"] as const)("keeps seller conflicts visible and only allows review of eligible responses in %s", async locale => {
     const row: DemandView = { ...demand(), paymentMethod: "Bank Transfer", offers: [
       { id: "blocked", listingId: "listing-one", price: "3.20", revision: 1, state: "open", sellerName: "AT-200", isMine: false, available: false, matchBlockCode: "PURCHASE_REQUEST_ALREADY_SUBMITTED" },

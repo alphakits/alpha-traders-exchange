@@ -5,6 +5,7 @@ import type { MarketSnapshot } from "@/types/market";
 import { hasSellerOperationalAccess } from "@/lib/seller-approval-verification";
 import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { formatIls, formatUsdt } from "@/lib/usdt-demand-format";
+import { isOpenBuyerRequest, MAX_BUYER_ACTIVE_REQUESTS } from "@/lib/requestable-listing";
 import { demandIdentityProjector } from "@/lib/usdt-demand-identity";
 import { isWisePaymentsEnabled, getWisePaymentsMode } from "@/lib/wise-payments-capability";
 import { demandAcceptedMatch, demandExpiresAtMs, demandMatchBlockCode } from "./usdt-demand-policy";
@@ -316,6 +317,9 @@ export function readDemandWorkspace(db: AlphaExchangeDb, userId: string, market:
   }).map(l => ({ id: l.id, price: l.price, amount: demandListingAvailableAmount(db, l) })) : [];
   return { actorId: userId, canRespond: hasSellerOperationalAccess(user), reference: demandReference(market), requests, listings,
     ...(isWisePaymentsEnabled() ? { wiseDraftEnabled: true, wisePaymentsMode: getWisePaymentsMode() as "draft" | "hosted" } : {}),
+    ...(input.scope !== "available" && (!selected || selected.requesterId === userId) ? {
+      buyerCapacity: { used: db.purchaseRequests.filter(r => r.buyerId === userId && isOpenBuyerRequest(r)).length, maximum: MAX_BUYER_ACTIVE_REQUESTS },
+    } : {}),
     publishing: publicationLimits(db, userId, Date.now()).publishing,
     nextCursor: page.length < remaining.length ? page.at(-1)!.id : null };
 }

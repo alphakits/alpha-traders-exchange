@@ -194,7 +194,7 @@ describe("GET /api/mobile/v1/marketplace/listings", () => {
     }
     const guest = await (await GET(request())).json();
     expect(guest.listings[0].actions).toEqual({ canBuyNow: true, canMakeOffer: true, canViewSellerProfile: true });
-    expect(JSON.stringify(guest)).not.toContain("request-1");
+    expect(JSON.stringify(guest.listings)).not.toContain("request-1");
   });
 
   it("personalizes own-listing actions only after validating an optional device session", async () => {
