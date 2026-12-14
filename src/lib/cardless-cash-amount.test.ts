@@ -34,9 +34,9 @@ describe("bank cash withdrawal amounts", () => {
   it("derives USDT from the hundred-step code including the fee without exceeding a fixed listing", () => {
     expect(calculateCardlessUsdtAmount("1300", "3.10", true)).toBe("415.202811");
     expect(calculateTradePaymentTotal("415.202811", "3.10", true)).toBe("1300.00");
-    expect(getPurchaseMinimumTrade("420", true)).toBe(420);
-    expect(getPurchaseMinimumTrade("420", false)).toBe(420);
-    const options = getCardlessCashAmountOptions("3.10", getPurchaseMinimumTrade("420", true), 420, true);
+    expect(getPurchaseMinimumTrade("420")).toBe(420);
+    expect(getPurchaseMinimumTrade("٥٠٠")).toBe(500);
+    const options = getCardlessCashAmountOptions("3.10", getPurchaseMinimumTrade("420"), 420, true);
     expect(options).toEqual([]);
     expect(getCardlessCashAmountOptions("3.10", "415.202811", "420", true)).toEqual([{ ilsAmount: "1300", usdtAmount: "415.202811" }]);
     expect(validateCardlessIlsAmount("1300", "1315.02")).toBeNull();

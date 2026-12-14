@@ -1,4 +1,5 @@
 "use client";
+import { sellerAtmRangeNotice } from "@/lib/listing-trade-limits";
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
 import { listingMaximumTracksAvailableAmount, type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
@@ -450,7 +451,9 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
   const bankSelectionLimit = getListingBankSelectionLimit(listingCreateSelectedMethods);
   const amountStepReady = listingCreateAmount > 0 && listingCreatePrice > 0
     && !listingCreatePriceInvalid && !listingCreateTradeRangeInvalid;
+  const atmNotice = amountStepReady ? sellerAtmRangeNotice(listingCreateForm, listingCreateSelectedMethods, isAr) : null;
   const paymentStepReady = listingCreateSelectedMethods.length > 0
+    && !(atmNotice && listingCreateSelectedMethods.length === 1)
     && (!listingCreateRequiresBank || listingCreateSelectedBanks.length > 0)
     && (!listingCreateRequiresBankAccount || Boolean(listingCreateForm.bankAccountId))
     && !listingCreateBankAccountMismatch
@@ -1223,6 +1226,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <ListingCreateSection hidden={listingStep !== 2} id="create-payment-heading" number={2} icon={<WalletCards className="h-4 w-4" />} title={isAr ? "طرق الدفع" : "Payment methods"}>
                 <div className="min-w-0 space-y-3">
                   <FieldLabel className="text-sm normal-case tracking-normal" required>{isAr ? "طريقة الدفع" : "Payment Method"}</FieldLabel>
+                  {atmNotice ? <p role="status" className="mt-2 text-sm text-amber-200">{currencyText(atmNotice)}</p> : null}
                   <div className="mt-3 grid gap-2 2xl:grid-cols-3">
                     {MARKETPLACE_PAYMENT_METHODS.map((method) => {
                       const selected = listingCreateSelectedMethods.includes(method);

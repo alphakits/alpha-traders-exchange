@@ -3334,7 +3334,7 @@ export function UsdtExchangePage({
       return;
     }
     const requestedAmount = toNumber(tradeAmount);
-    const minTrade = getPurchaseMinimumTrade(selectedListing.minimumTrade, isCardlessAtmPaymentMethod(selectedListingPaymentMethod));
+    const minTrade = getPurchaseMinimumTrade(selectedListing.minimumTrade);
     const availableTrade = toNumber(selectedListing.availableAmount);
     const configuredMaxTrade = toNumber(selectedListing.maximumTrade) || availableTrade;
     const maxTrade = Math.min(configuredMaxTrade, availableTrade);
@@ -3633,7 +3633,7 @@ export function UsdtExchangePage({
   const selectedListingPaymentMethods = selectedListing ? normalizePaymentMethodList(selectedListing.paymentMethods, selectedListing.paymentMethod) : [];
   const selectedListingPaymentMethod = normalizeMarketplacePaymentMethod(selectedPurchasePaymentMethod) ?? selectedListingPaymentMethods[0] ?? null;
   const buyerTradeAmount = toNumber(buyerInfo.usdtAmount);
-  const selectedMinTrade = selectedListing ? getPurchaseMinimumTrade(selectedListing.minimumTrade, isCardlessAtmPaymentMethod(selectedListingPaymentMethod)) : 0;
+  const selectedMinTrade = selectedListing ? getPurchaseMinimumTrade(selectedListing.minimumTrade) : 0;
   const selectedMaxTrade = selectedListing
     ? Math.min(
         toNumber(selectedListing.maximumTrade) || toNumber(selectedListing.availableAmount),

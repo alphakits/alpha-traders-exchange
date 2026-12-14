@@ -6,7 +6,7 @@ import { formatListingCardUsdt } from "@alpha-traders/contracts";
 import { brandText, currencyText, moneyText } from "@/components/ui/currency-text";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { ActionFeedback } from "@/components/ui/action-feedback";
-import { listingMaximumForAvailableAmount, listingMaximumTracksAvailableAmount } from "@/lib/listing-trade-limits";
+import { listingMaximumForAvailableAmount, listingMaximumTracksAvailableAmount, sellerAtmRangeNotice } from "@/lib/listing-trade-limits";
 import { isListingCommissionRequiredMessage } from "@/lib/listing-commission-policy";
 import { sellerListingHasTradeLock } from "@/lib/seller-listing-client";
 import { groupOwnTrades } from "@/lib/trades-workspace";
@@ -185,6 +185,9 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
   } = props;
 
   const bankSelectionLimit = getListingBankSelectionLimit(listingEditSelectedMethods);
+  const atmNotice = !listingEditTradeRangeInvalid && listingEditSelectedMethods?.length
+    ? sellerAtmRangeNotice(listingEditForm, listingEditSelectedMethods, isAr) : null;
+  const noPaymentAmount = Boolean(atmNotice && listingEditSelectedMethods.length === 1);
   return (() => {
           const sellerListingsWorkspace = (
           <Card
@@ -409,7 +412,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                       </Button>
                     </div>
                     {editingListingId === listing.id ? (
-                      <form className="mt-3 grid gap-2 md:grid-cols-4" onSubmit={handleSellerListingEditSubmit}>
+                      <form className="mt-3 grid gap-2 md:grid-cols-4" onSubmit={event => noPaymentAmount ? event.preventDefault() : handleSellerListingEditSubmit(event)}>
                         {props.wiseEnabled || listingEditForm.bankTransferProvider === "wise" ? <div className="space-y-2 md:col-span-4"><label htmlFor="edit-bank-provider" className="block text-sm">{isAr ? "مسار الدفع والعملة" : "Payment route and currency"}</label><select id="edit-bank-provider" value={listingEditForm.bankTransferProvider ?? "israeli_bank"} onChange={event => setListingEditForm(previous => ({ ...previous, bankTransferProvider: event.target.value as "israeli_bank" | "wise", currency: event.target.value === "wise" ? "USD" : "ILS", price: "", paymentMethods: ["Bank Transfer"], wiseAccountId: "", bankAccountId: "", bankName: "" }))} className="min-h-11 w-full rounded-lg border border-white/20 bg-[#111] px-3"><option className="currency-money" value="israeli_bank">{isAr ? "الطرق المحلية · ILS" : "Local payment methods · ILS"}</option><option className="currency-money" value="wise" disabled={!props.wiseEnabled}>{isAr ? "تحويل بنكي ← Wise · USD (مسودة)" : "Bank transfer → Wise · USD (draft)"}</option></select></div> : null}
                         <GroupedDecimalInput className="currency-money" value={listingEditForm.availableAmount} onValueChange={(availableAmount) => {
                           setListingEditForm((prev) => {
@@ -457,6 +460,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                         }} placeholder={isAr ? "الحد الأقصى للصفقة" : "Maximum Trade"} />
                         <div className="md:col-span-2 rounded-2xl border border-white/10 bg-black/20 p-3">
                           <p className="text-xs uppercase tracking-[0.12em] text-[#9CA3AF]">{isAr ? "طريقة الدفع" : "Payment Method"} *</p>
+                          {atmNotice ? <p role="status" className="mt-2 text-sm text-amber-200">{currencyText(atmNotice)}</p> : null}
                           <div className="mt-2 grid gap-2 md:grid-cols-3">
                             {MARKETPLACE_PAYMENT_METHODS.map((method) => {
                               const selected = listingEditSelectedMethods.includes(method);
@@ -623,7 +627,7 @@ export function SellerListingsWorkspacePortal(props: SellerListingsWorkspacePort
                           </div>
                         </div> : <p className="md:col-span-4 text-sm text-[#D1D5DB]">{currencyText(isAr ? "تحقق من السعر بالدولار وحساب الاستلام قبل الحفظ." : "Review the USD price and receiving account before saving.")}</p>}
                         <div className="md:col-span-4 flex gap-2">
-                          <Button variant="exchange" type="submit" size="sm" disabled={isListingEditSubmitDisabled || !listingEditReasonValid || listingBusy || cannotChangeListing}>
+                          <Button variant="exchange" type="submit" size="sm" disabled={noPaymentAmount || isListingEditSubmitDisabled || !listingEditReasonValid || listingBusy || cannotChangeListing}>
                             {listingActionKey === `${listing.id}:save` ? (isAr ? "جارٍ الحفظ..." : "Saving...") : (isAr ? "حفظ" : "Save")}
                           </Button>
                           <Button type="button" size="sm" variant="exchange-secondary" onClick={() => { setEditingListingId(null); setListingEditOriginal(null); }}>{isAr ? "إلغاء" : "Cancel"}</Button>
