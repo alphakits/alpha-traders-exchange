@@ -22,3 +22,53 @@ for (const locale of ["en", "ar", "he"]) {
     });
   }
 }
+
+for (const locale of ["en", "ar"]) {
+  test(`/${locale} offers free guides on the first mobile screen without JavaScript`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto("/" + locale);
+    const hero = page.locator("main .alpha-home-hero");
+    await expect(hero.locator("h1")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const slug of ["start", "learn-trading-free", "trading-journal", "buy-usdt-israel", "sell-usdt-israel", "crypto-for-beginners", "he/start"]) {
+      const path = slug === "he/start" ? "/he/start" : `/${locale}/${slug}`;
+      const anchor = hero.locator(`a[href="${path}"]`);
+      await expect(anchor).toBeInViewport({ ratio: 1 });
+      expect((await anchor.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    }
+  });
+}
+
+for (const [source, target] of [
+  ["/he", "/he/start"],
+  ["/he/usdt-ils", "/he/buy-usdt-israel"],
+  ["/he/p2p-usdt-israel", "/he/buy-usdt-israel"],
+]) {
+  test(`${source} points directly to its public Hebrew destination`, async ({ request }) => {
+    const response = await request.get(source + "?utm_source=friend", { maxRedirects: 0 });
+    expect(response.status()).toBe(308);
+    const url = new URL(response.headers().location, response.url());
+    expect(url.origin).toBe(new URL(response.url()).origin);
+    expect(url.pathname + url.search).toBe(target + "?utm_source=friend");
+  });
+}
+
+for (const locale of ["en", "ar"]) {
+  test(`/${locale} includes canonical and preview metadata in the first HTML head`, async ({ request }) => {
+    for (const agent of ["Googlebot", "bingbot", "WhatsApp/2.0"]) {
+      const response = await request.get(`/${locale}?utm_source=friend`, { headers: { "User-Agent": agent } });
+      expect(response.status()).toBe(200);
+      const html = await response.text();
+      const head = html.match(/<head[^>]*>([\s\S]*?)<\/head>/i)?.[1];
+      expect(head).toBeTruthy();
+      const canonical = head?.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+      expect(canonical).toBeTruthy();
+      const url = new URL(canonical!);
+      expect(url.pathname + url.search).toBe("/" + locale);
+      expect(head).toContain(`property="og:url" content="${canonical}"`);
+      expect(head).toContain(`/images/social/v1/${locale}/start.jpg`);
+      expect(head).toContain(locale === "en" ? "Israel" : "إسرائيل");
+      expect(head).toContain('name="description"');
+    }
+  });
+}
