@@ -48,7 +48,7 @@ export function SellerTradeRequestCard({ request, workspace }: {
   const isPending = request.status === "pending" && !isClosed;
   const isFaceToFace = normalizeMarketplacePaymentMethod(request.paymentMethod) === "Face-to-Face (Meet in Person)";
   const needsSellerEvidence = !isClosed && !isCashTrade && !request.sellerEvidence
-    && ["accepted", "payment_sent", "funds_received", "usdt_release_pending"].includes(request.status);
+    && request.status === "usdt_release_pending";
   const hasEvidence = Boolean(request.buyerEvidence || request.sellerEvidence);
   const hasReview = Boolean(request.buyerReview || request.sellerResponse);
   const commissionBlocked = Boolean(sellerWorkspaceSummary?.pendingCommissionCount);
@@ -162,7 +162,7 @@ export function SellerTradeRequestCard({ request, workspace }: {
           {needsSellerEvidence ? (
             <div className="rounded-xl border border-white/10 bg-black/25 p-3">
               <p className="text-sm font-medium text-white">{isAr ? "رفع إثبات البائع" : "Upload seller evidence"}</p>
-              <p className="mt-1 text-xs text-[#9CA3AF]">{currencyText(isAr ? "مطلوب قبل تحديد USDT كمُرسل." : "Required before marking USDT sent.")}</p>
+              <p className="mt-1 text-xs text-[#9CA3AF]">{currencyText(isAr ? "ارفع الإثبات بعد إرسال كامل USDT فقط. الرفع يسجّل الإرسال تلقائيًا ولا ينفّذ التحويل." : "Upload only after sending all USDT. Uploading marks it as sent automatically and does not transfer funds.")}</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <LocalizedEvidenceFileInput id={`seller-evidence-file-${request.id}`} isAr={isAr} selectedFile={sellerEvidenceFiles[request.id] ?? null}
                   onSelect={(file) => setSellerEvidenceFiles((prev) => ({ ...prev, [request.id]: file }))} />

@@ -51,7 +51,7 @@ export function calculateCardlessUsdtAmount(cash: unknown, price: string, includ
 }
 
 /** Only offer bank cash amounts whose rounded USDT fits the actual listing limits. */
-export function getCardlessCashAmountOptions(price: string, minimumUsdt: string | number, maximumUsdt: string | number, includesBuyerFee = false) {
+export function getCardlessCashAmountOptions(price: string, minimumUsdt: string | number, maximumUsdt: string | number, includesBuyerFee = false, firstOnly = false) {
   const minimum = canonicalizeNonNegativeTradeAmount(minimumUsdt);
   const maximum = canonicalizeTradeAmount(maximumUsdt);
   if (minimum === null || maximum === null) return [];
@@ -67,7 +67,11 @@ export function getCardlessCashAmountOptions(price: string, minimumUsdt: string 
     const usdtAmount = calculateCardlessUsdtAmount(String(cash), price, includesBuyerFee);
     if (usdtAmount === null) continue;
     const amount = micros(usdtAmount);
-    if (amount > BigInt(0) && amount >= min && amount <= max) options.push({ ilsAmount: String(cash), usdtAmount });
+    if (amount > max) break;
+    if (amount > BigInt(0) && amount >= min) {
+      options.push({ ilsAmount: String(cash), usdtAmount });
+      if (firstOnly) break;
+    }
   }
   return options;
 }

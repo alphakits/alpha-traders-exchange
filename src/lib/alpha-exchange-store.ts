@@ -1564,8 +1564,9 @@ function canListingReceiveRequests(listing: MarketplaceListing) {
 }
 
 function assertListingHasTradableBalance(listing: MarketplaceListing) {
-  if (!(Math.min(toNumber(listing.availableAmount), toNumber(listing.maximumTrade || listing.availableAmount)) >= minimumRequestableListingAmount(listing))
-    || !canonicalizeTradeAmount(listing.availableAmount)) {
+  const maximum = canonicalizeTradeAmount(listing.maximumTrade || listing.availableAmount);
+  const available = canonicalizeTradeAmount(listing.availableAmount);
+  if (!available || !maximum || Math.min(Number(available), Number(maximum)) < minimumRequestableListingAmount(listing)) {
     throw new Error("No amount fits these trade limits and payment methods. Check the balance and limits. ATM withdrawals must fit a ₪100 step including the buyer fee.");
   }
 }
@@ -16262,6 +16263,10 @@ async function updatePurchaseRequestStatusAttempt(
           throw new ConcurrentTradeMutationError();
         }
 
+        if (input.nextStatus === "completed" && canonicalListing
+          && isTradeAmountLessThan(listingUnreservedAmount(canonicalSnapshot, canonicalListing, request.id), next.usdtAmount) !== false) {
+          throw new ConcurrentTradeMutationError();
+        }
         if (input.nextStatus === "accepted") {
           assertTradeParticipantsWhatsAppProof(canonicalSnapshot, canonicalRequest.buyerId, canonicalRequest.sellerId, input.actorUserId);
           assertWiseTradeSnapshotCurrent(canonicalSnapshot, canonicalListing, canonicalRequest);
@@ -16294,7 +16299,7 @@ async function updatePurchaseRequestStatusAttempt(
           ));
           if (
             !canonicalListing
-            || toNumber(next.usdtAmount) > toNumber(canonicalListing.availableAmount)
+            || listingAmountIssue(canonicalListing, next.usdtAmount)
             || !canonicalSeller
             || canonicalSeller.disabled === true
             || !canPublishListings(canonicalSeller)

@@ -11,7 +11,7 @@ export function minimumRequestableListingAmount(listing: MarketplaceListing) {
   const minimum = getPurchaseMinimumTrade(listing.minimumTrade, atmOnly);
   if (!atmOnly) return minimum;
   const [first] = getCardlessCashAmountOptions(listing.price, listing.minimumTrade,
-    listing.maximumTrade || listing.availableAmount, true);
+    listing.maximumTrade || listing.availableAmount, true, true);
   return first ? Number(first.usdtAmount) : Number.POSITIVE_INFINITY;
 }
 

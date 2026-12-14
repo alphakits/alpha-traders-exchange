@@ -144,6 +144,12 @@ describe("compact seller trade requests", () => {
     expect(props.handleSellerRequestAction).toHaveBeenCalledWith("trade-1", nextStatus);
   });
 
+  it.each(["accepted", "payment_sent", "funds_received"] as const)("hides seller proof before release at %s", status => {
+    render(<SellerTradeRequestCard request={trade({ status, completedAt: undefined })} workspace={workspace()} />);
+    expect(screen.queryByRole("button", { name: "Upload Evidence" })).toBeNull();
+    expect(screen.queryByLabelText("Seller evidence file")).toBeNull();
+  });
+
   it("keeps the seller-evidence requirement and upload available for an active bank trade", () => {
     const file = new File(["evidence"], "seller.png", { type: "image/png" });
     const props = workspace({ sellerEvidenceFiles: { "trade-1": file } });
