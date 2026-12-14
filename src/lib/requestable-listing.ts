@@ -1,4 +1,4 @@
-import { canonicalizeTradeAmount, getCardlessCashAmountOptions, getPurchaseMinimumTrade } from "@alpha-traders/contracts";
+import { canonicalizeTradeAmount, getCardlessCashAmountOptions, getPurchaseMinimumTrade, normalizeListingPrice } from "@alpha-traders/contracts";
 import { isCardlessAtmPaymentMethod, resolveListingPaymentMethods } from "@/lib/marketplace-payment-methods";
 import type { MarketplaceListing } from "@/types/alpha-exchange";
 
@@ -10,7 +10,7 @@ export function minimumRequestableListingAmount(listing: MarketplaceListing) {
   const atmOnly = methods.length > 0 && methods.every(isCardlessAtmPaymentMethod);
   const minimum = getPurchaseMinimumTrade(listing.minimumTrade, atmOnly);
   if (!atmOnly) return minimum;
-  const [first] = getCardlessCashAmountOptions(listing.price, listing.minimumTrade,
+  const [first] = getCardlessCashAmountOptions(normalizeListingPrice(listing.price) ?? "", listing.minimumTrade,
     listing.maximumTrade || listing.availableAmount, true, true);
   return first ? Number(first.usdtAmount) : Number.POSITIVE_INFINITY;
 }
@@ -27,7 +27,7 @@ export function isRequestableMarketplaceListing(
   const available = Number(canonicalizeTradeAmount(availableAmount));
   const maximum = Number(canonicalizeTradeAmount(listing.maximumTrade || listing.availableAmount));
   const minimum = minimumRequestableListingAmount(listing);
-  if (!Number.isFinite(available) || available <= 0 || !Number.isFinite(maximum)
+  if (!Number.isFinite(available) || available <= 0 || !Number.isFinite(maximum) || maximum <= 0
     || Math.min(available, maximum) < minimum) return false;
   if (listing.expiresAt) {
     const expiry = Date.parse(listing.expiresAt);

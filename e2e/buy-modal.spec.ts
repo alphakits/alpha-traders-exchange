@@ -352,6 +352,15 @@ test.describe("Direct Buy USDT modal", () => {
       await dialog.locator("#cardless-verification-value").fill("25/08/1995");
       await cash.fill("1200");
       await expect(submit).toBeDisabled();
+      const below = await page.request.post("/api/alpha-exchange/purchase-requests", { data: {
+        listingId, usdtAmount: await amount.inputValue(), buyerReceivingWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", receivingNetwork: "TRC20",
+        paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim", feePolicyVersion: "buyer_seller_1pct_v1",
+        cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "1200",
+      } });
+      expect(below.status()).toBe(400);
+      expect(await below.json()).toMatchObject({ code: "PURCHASE_REQUEST_VALIDATION_FAILED" });
+      const rejected = await readRuntimeDb(page.request);
+      expect((rejected.purchaseRequests as Array<Record<string, unknown>>).some(item => item.listingId === listingId)).toBe(false);
       await cash.fill("1300");
       await expect(submit).toBeEnabled();
       await expect(amount).toHaveValue("415.202811");

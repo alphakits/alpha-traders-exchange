@@ -75,13 +75,14 @@ export function confirmedSellerListing(
 export function confirmedListingPublication(
   value: unknown,
   identity: { sellerId: string; differentFromId?: string },
-  submitted: { availableAmount: string; price: string; currency: string; network: string; maximumTrade: string },
+  submitted: { availableAmount: string; price: string; currency: string; network: string; minimumTrade: string; maximumTrade: string },
   replay: boolean,
 ): value is MarketplaceListing {
   // A verified replay returns the current listing, which may have changed since publication.
   if (replay) return confirmedSellerListing(value, identity);
   const { availableAmount, price, currency, network, maximumTrade } = submitted;
-  return confirmedSellerListing(value, { ...identity, status: "active", changes: { availableAmount, price, currency, network, maximumTrade } })
+  const minimumTrade = submitted.minimumTrade.trim() || "0";
+  return confirmedSellerListing(value, { ...identity, status: "active", changes: { availableAmount, price, currency, network, minimumTrade, maximumTrade } })
     && value.approvalStatus === "approved";
 }
 

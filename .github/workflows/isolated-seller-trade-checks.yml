@@ -1,0 +1,49 @@
+name: Isolated seller limit checks
+on:
+  push:
+    branches: ["audit/seller-limits-checks-20261214"]
+permissions:
+  contents: read
+env:
+  NEXT_PUBLIC_SITE_URL: https://www.alphatraders.co.il
+  NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [limits, types, room]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: ./.github/actions/prepare-release-fixtures
+      - run: npm ci
+      - if: matrix.suite == 'limits'
+        run: >-
+          npm test -- --maxWorkers=2 src/lib/cardless-cash-amount.test.ts src/__tests__/face-to-face-trade-completion.test.ts
+          src/__tests__/requestable-listing.test.ts src/__tests__/mobile-seller-workspace-route.test.ts src/__tests__/usdt-demand.test.ts
+          src/components/sections/usdt-exchange/purchase-listing-dialog.test.tsx src/components/sections/usdt-exchange/seller-trade-request-card.test.tsx
+          apps/mobile/src/screens/trade-form-offer-limits.test.tsx apps/mobile/src/components/trade-terms-panel.test.tsx
+          src/components/sections/trade-room/trade-terms-panel.test.tsx src/__tests__/partial-listing-preservation.test.ts
+      - if: matrix.suite == 'types'
+        run: |
+          node node_modules/typescript/bin/tsc --noEmit & web=$!
+          npm run mobile:typecheck & native=$!
+          wait "$web" && wait "$native"
+      - if: matrix.suite == 'room'
+        run: >-
+          npm test -- --maxWorkers=2 src/components/sections/trade-room/trade-room-feedback.test.tsx
+          src/components/sections/trade-room/trade-room-page.test.ts src/__tests__/seller-bank-account-and-trade-guardrails.test.ts
+          src/__tests__/price-offer-lifecycle.test.ts
+      - if: matrix.suite == 'limits' && always()
+        run: >-
+          node node_modules/eslint/bin/eslint.js --max-warnings=0
+          'apps/mobile/src/components/listing-card.tsx' 'apps/mobile/src/components/trade-terms-panel.test.tsx' 'apps/mobile/src/components/trade-terms-panel.tsx' 'apps/mobile/src/screens/trade-detail-screen.tsx' 'apps/mobile/src/screens/trade-form-offer-limits.test.tsx' 'apps/mobile/src/screens/trade-form-screen.tsx' 'e2e/buy-modal.spec.ts' 'e2e/seller-amount-adjustment.spec.ts' 'packages/contracts/src/cardless-withdrawal.ts' 'packages/contracts/src/mobile-v1.ts' 'src/__tests__/face-to-face-trade-completion.test.ts' 'src/__tests__/mobile-seller-workspace-route.test.ts' 'src/__tests__/requestable-listing.test.ts' 'src/app/api/mobile/v1/seller/listings/[listingId]/route.ts' 'src/components/sections/trade-room/trade-room-page.tsx' 'src/components/sections/trade-room/trade-terms-panel.test.tsx' 'src/components/sections/trade-room/trade-terms-panel.tsx' 'src/components/sections/usdt-exchange/purchase-listing-dialog.test.tsx' 'src/components/sections/usdt-exchange/purchase-listing-dialog.tsx' 'src/components/sections/usdt-exchange/seller-listings-workspace-portal.tsx' 'src/components/sections/usdt-exchange/seller-trade-request-card.test.tsx' 'src/components/sections/usdt-exchange/seller-trade-request-card.tsx' 'src/components/sections/usdt-exchange/seller-workspace-section.tsx' 'src/components/sections/usdt-exchange/usdt-exchange-page.tsx' 'src/lib/alpha-exchange-repository.ts' 'src/lib/alpha-exchange-store.ts' 'src/lib/cardless-cash-amount.test.ts' 'src/lib/listing-trade-limits.ts' 'src/lib/mobile-trades.ts' 'src/lib/requestable-listing.ts' 'src/lib/trade-amount.ts' 'src/lib/usdt-demand-policy.ts' 'scripts/check-postgres-concurrency.mjs' 'src/lib/seller-listing-client.ts' 'src/__tests__/usdt-demand.test.ts'

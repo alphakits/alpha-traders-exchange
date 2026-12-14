@@ -214,6 +214,17 @@ describe("seller responses and privacy", () => {
     d.state = "matched"; d.acceptedOfferId = first.id; d.purchaseRequestId = "private-trade";
     expect(readDemandWorkspace(db, "seller-two", demandTestMarket(), { id: d.id }).requests[0].purchaseRequestId).toBeUndefined();
   });
+  it("applies the same seller minimum to a mixed listing responding to a cardless buy request", () => {
+    const terms = demandTestTerms();
+    const demand = createDemand(db, "buyer", { terms: { ...terms, paymentMethod: "Cardless ATM Withdrawal",
+      amount: calculateCardlessUsdtAmount("1000", terms.price, true)! }, operationId: randomUUID() }, demandTestMarket());
+    const listing = db.marketplaceListings[0];
+    listing.paymentMethods = ["Bank Transfer", "Cardless ATM Withdrawal"];
+    listing.minimumTrade = "500";
+    expect(() => assertDemandListing(db, demand, listing)).toThrow(/limits/);
+    listing.minimumTrade = demand.amount;
+    expect(() => assertDemandListing(db, demand, listing)).not.toThrow();
+  });
   it("only allows approved compatible listings and available stock", () => {
     const d = publish(); const listing = db.marketplaceListings[0]; listing.status = "draft"; expect(() => offer(d.id)).toThrow();
     listing.status = "active"; listing.network = "BEP20"; expect(() => offer(d.id)).toThrow();

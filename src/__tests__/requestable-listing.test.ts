@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isRequestableMarketplaceListing } from "@/lib/requestable-listing";
+import { sellerAtmRangeNotice } from "@/lib/listing-trade-limits";
 import { demandTestDb } from "@/test-utils/usdt-demand-fixtures";
 import type { MarketplaceListing } from "@/types/alpha-exchange";
 
@@ -28,6 +29,13 @@ describe("requestable listing counts", () => {
     expect(isRequestableMarketplaceListing(listing({ newRequestBlockReason: "inventory_reserved" }), undefined, now)).toBe(false);
     expect(isRequestableMarketplaceListing(listing({ newRequestBlockReason: "commission_due" }), undefined, now)).toBe(false);
     expect(isRequestableMarketplaceListing(listing({ sellerActiveTradeCount: 3 }), undefined, now)).toBe(false);
+  });
+  it("warns before publication when no code fits the range", () => {
+    const form = { price: "3.60", availableAmount: "3000", minimumTrade: "3000", maximumTrade: "3000" };
+    expect(sellerAtmRangeNotice(form, ["Cardless ATM Withdrawal"], false)).toContain("add another payment method");
+    expect(sellerAtmRangeNotice(form, ["Cardless ATM Withdrawal", "Bank Transfer"], true)).toContain("الأخرى");
+    expect(sellerAtmRangeNotice(form, ["Bank Transfer"], false)).toBeNull();
+    expect(sellerAtmRangeNotice({ ...form, minimumTrade: "500" }, ["Cardless ATM Withdrawal"], false)).toBeNull();
   });
   it("requires a cash step within the seller range for ATM-only listings", () => {
     const atm = listing({ price: "3.20", paymentMethod: "Cardless ATM Withdrawal", paymentMethods: ["Cardless ATM Withdrawal"] });
