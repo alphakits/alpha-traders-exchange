@@ -102,7 +102,8 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
   const [data, setData] = useState<CheckoutState | null>(null);
   const [network, setNetwork] = useState<PaymentNetwork>("TRC20");
   const [amount, setAmount] = useState("");
-  const [notSent, setNotSent] = useState(false);
+  const [confirmedNetwork, setConfirmedNetwork] = useState<PaymentNetwork | null>(null);
+  const notSent = confirmedNetwork === network;
   const [editingCheckoutId, setEditingCheckoutId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -179,7 +180,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
     const current = mutation.current;
     mutation.current = null;
     current?.abort();
-    setAuthorized(false); setData(null); setAmount(""); setNotSent(false); setEditingCheckoutId(null); setCopied(""); setBusy(false); setChecking(false);
+    setAuthorized(false); setData(null); setAmount(""); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied(""); setBusy(false); setChecking(false);
     lastTotalDue.current = null;
     setError(isAr ? "سجّل الدخول بحساب البائع." : "Sign in with your seller account.");
   }, [cancelRead, isAr]);
@@ -206,7 +207,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
       const allowed = value.allowedNewNetworks;
       const checkoutId = value.checkout?.id ?? null;
       if (totalChanged || checkoutId !== lastCheckoutId.current || value.verificationCode || allowed?.length === 0) {
-        setNotSent(false); setEditingCheckoutId(null); setCopied("");
+        setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
       }
       lastCheckoutId.current = checkoutId;
       if (preferenceKey && (checkoutId || !value.pendingCount)) {
@@ -223,7 +224,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
       }
       setAmount((previous) => totalChanged ? commissionAmountInput(value.totalDueUsdt) : previous || commissionAmountInput(value.totalDueUsdt));
     } catch {
-      if (mounted.current && controller.current === current) { setData(null); setNotSent(false); setEditingCheckoutId(null); setCopied(""); setError(isAr ? "تعذر تحديث حالة الدفع. لا ترسل دفعة أخرى؛ أعد المحاولة." : "Payment status is unavailable. Do not send another payment; retry the status check."); }
+      if (mounted.current && controller.current === current) { setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied(""); setError(isAr ? "تعذر تحديث حالة الدفع. لا ترسل دفعة أخرى؛ أعد المحاولة." : "Payment status is unavailable. Do not send another payment; retry the status check."); }
     } finally { if (controller.current === current) { controller.current = null; if (mounted.current) setChecking(false); } }
   }, [deny, isAr, preferenceKey, sellerId]);
   useEffect(() => {
@@ -243,7 +244,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
     };
     const resume = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      setData(null); setNotSent(false); setEditingCheckoutId(null); setCopied("");
+      setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
       balanceChanged();
     };
     window.addEventListener("pageshow", resume);
@@ -265,9 +266,9 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
   }, [cancelRead, deny, refresh]);
   const allowedNetworks: readonly PaymentNetwork[] = data?.allowedNewNetworks ?? ["TRC20", "BEP20"];
   const changingNetwork = Boolean(data?.status === "waiting" && !data.verificationCode && data.checkout && allowedNetworks.some(id => id !== data.checkout?.network) && editingCheckoutId === data.checkout.id && data.canChangeNetwork === true);
-  useEffect(() => { setNotSent(false); }, [network]);
   const chooseNetwork = (next: PaymentNetwork) => {
     if (busy || !allowedNetworks.includes(next)) return;
+    if (next !== network) setConfirmedNetwork(null);
     setNetwork(next);
     if (preferenceKey && !data?.checkout) {
       try { window.localStorage.setItem(preferenceKey, next); } catch { /* Checkout works without storage. */ }
@@ -307,7 +308,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
       if (mounted.current && mutation.current === current && authorizedRef.current) {
         mutation.current = null;
         if (reconcile) {
-          setData(null); setNotSent(false); setEditingCheckoutId(null); setCopied("");
+          setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
           setError(isAr ? "جارٍ التحقق من حالة الدفع. لا ترسل دفعة أخرى." : "Checking the payment status. Do not send another payment.");
           await refresh();
           if (mounted.current && authorizedRef.current && mutationError) setError(mutationError);
@@ -334,7 +335,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
     if (!checkout || busy || !canChooseAnotherNetwork) return;
     setEditingCheckoutId(checkout.id);
     setNetwork(allowedNetworks.includes(checkout.network) ? checkout.network : allowedNetworks[0]!);
-    setNotSent(false);
+    setConfirmedNetwork(null);
     setCopied("");
     setError("");
   };
@@ -412,9 +413,9 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, 
           </span></label>
           {!changingNetwork ? <label className="block text-sm text-slate-200">{currencyText(message("Amount to receive (USDT)", "مبلغ الاستلام (USDT)"))}<GroupedDecimalInput className={controls + " currency-money mt-2"} value={amount} onValueChange={setAmount} maxIntegerDigits={9} maxFractionDigits={6} required disabled={busy} /></label> : null}
         </div>
-        <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-sky-300/30 bg-sky-300/5 px-3 py-2 text-sm text-sky-100"><input type="checkbox" className="h-5 w-5 shrink-0 rounded accent-sky-300" checked={notSent} disabled={busy} onChange={event => setNotSent(event.target.checked)} />{message("I have not sent this payment yet.", "لم أرسل هذه الدفعة بعد.")}</label>
+        <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-sky-300/30 bg-sky-300/5 px-3 py-2 text-sm text-sky-100"><input type="checkbox" className="h-5 w-5 shrink-0 rounded accent-sky-300" checked={notSent} disabled={busy} onChange={event => setConfirmedNetwork(event.target.checked ? network : null)} />{message("I have not sent this payment yet.", "لم أرسل هذه الدفعة بعد.")}</label>
         <button type="submit" className="exchange-action-primary min-h-12 w-full rounded-xl px-5 py-3 font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45" disabled={busy || !notSent || (changingNetwork ? network === checkout?.network : !amount)}>{busy ? message("Preparing…", "جارٍ الإنشاء…") : changingNetwork ? message("Update payment network", "تحديث شبكة الدفع") : message("Get payment instructions", "عرض تعليمات الدفع")}</button>
-        {changingNetwork ? <button type="button" className="exchange-action-secondary min-h-11 w-full rounded-xl border border-white/15 px-4 py-3" disabled={busy} onClick={() => { setEditingCheckoutId(null); setNotSent(false); setError(""); }}>{message("Keep current network", "الإبقاء على الشبكة الحالية")}</button> : null}
+        {changingNetwork ? <button type="button" className="exchange-action-secondary min-h-11 w-full rounded-xl border border-white/15 px-4 py-3" disabled={busy} onClick={() => { setEditingCheckoutId(null); setConfirmedNetwork(null); setError(""); }}>{message("Keep current network", "الإبقاء على الشبكة الحالية")}</button> : null}
       </form> : null}
       {checkout && data.status === "waiting" && !changingNetwork ? <section data-testid="commission-instructions" className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.025]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">

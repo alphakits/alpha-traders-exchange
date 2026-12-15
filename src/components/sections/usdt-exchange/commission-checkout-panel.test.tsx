@@ -670,3 +670,16 @@ it("never restores another seller's instructions or offers a switch during verif
   await screen.findByTestId("commission-payment-progress");
   expect(screen.queryByRole("button", { name: "Change network" })).toBeNull();
 });
+
+it("invalidates consent when the selected network becomes unavailable during a refresh", async () => {
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["BEP20", "ERC20"] }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  expect((screen.getByRole("button", { name: "Get payment instructions" }) as HTMLButtonElement).disabled).toBe(false);
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["ERC20"] }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+  await waitFor(() => expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("ERC20"));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("button", { name: "Get payment instructions" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(0);
+});
