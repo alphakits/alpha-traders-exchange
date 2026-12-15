@@ -78,7 +78,9 @@ beforeEach(async () => {
     META_WHATSAPP_WEBHOOK_VERIFY_TOKEN: "local-test-verify-token",
   })) vi.stubEnv(key, value);
 
-  await db.exec("truncate alpha_exchange.whatsapp_deliveries, alpha_exchange.whatsapp_meta_receipts, alpha_exchange.notifications");
+  await db.exec(`truncate alpha_exchange.whatsapp_deliveries, alpha_exchange.whatsapp_meta_receipts,
+    alpha_exchange.notifications, alpha_exchange.whatsapp_inbound_commands, alpha_exchange.whatsapp_consent_events,
+    alpha_exchange.whatsapp_subscriptions`);
   const query = async (sql: string, params?: unknown[]) => {
     const result = await db.query(sql, params);
     return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
@@ -149,6 +151,50 @@ it("commits STOP before a failed receipt and safely handles the signed retry", a
   const event = await db.query("select count(*)::int as total from alpha_exchange.whatsapp_consent_events where source = 'inbound_stop'");
   expect(event.rows).toEqual([{ total: 1 }]);
   expect(send).not.toHaveBeenCalled();
+});
+
+it("gives a whole-second STOP priority in either order and preserves later consent on replay", async () => {
+  const second = 1796904000;
+  const postStop = (id: string, timestamp: number) => {
+    const body = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [{ id: "123", changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: "456" },
+        messages: [{ id, from: phone.slice(1), timestamp: String(timestamp), type: "text", text: { body: "STOP" } }],
+      } }] }],
+    });
+    return POST(new NextRequest("https://example.test/api/meta/whatsapp/webhook", {
+      method: "POST", body,
+      headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", appSecret).update(body).digest("hex")}` },
+    }));
+  };
+  const optIn = () => updateWhatsAppSubscription({
+    userId: user.id, enabled: true, verifiedPhone: user.verifiedPhone, phoneVerifiedAt: user.phoneVerifiedAt,
+    locale: "en", tradeUpdatesEnabled: true, chatMessagesEnabled: false,
+    consentAccepted: true, consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION,
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await updateWhatsAppSubscription({ userId: user.id, enabled: false });
+    vi.setSystemTime(second * 1000 + 999);
+    await optIn();
+    expect((await postStop("wamid.same", second)).status).toBe(204);
+    expect((await getWhatsAppChannelStatus(user.id)).active).toBe(false);
+    await expect(optIn()).rejects.toThrow("opt-out");
+    vi.setSystemTime((second + 1) * 1000);
+    await optIn();
+    expect((await postStop("wamid.same", second)).status).toBe(204);
+    expect((await postStop("wamid.delayed", second)).status).toBe(204);
+    expect((await getWhatsAppChannelStatus(user.id)).active).toBe(true);
+    const commands = await db.query("select message_id, revoked_count from alpha_exchange.whatsapp_inbound_commands order by message_id");
+    expect(commands.rows).toEqual([
+      { message_id: "wamid.delayed", revoked_count: 0 },
+      { message_id: "wamid.same", revoked_count: 1 },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends only the canonical participant's room or chat button when approved and opted in", async () => {

@@ -201,7 +201,8 @@ class FakeWhatsAppPool {
     if (sql.startsWith("update alpha_exchange.whatsapp_subscriptions") && sql.includes("revocation_reason = 'inbound_stop'")) {
       const occurredAt = new Date(String(params[1])).getTime();
       const consentedAt = new Date(String(this.subscription?.consented_at)).getTime();
-      if (!this.subscription?.active || this.subscription.phone_fingerprint !== params[0] || consentedAt > occurredAt) {
+      const sameProviderSecond = Math.floor(consentedAt / 1000) * 1000 === occurredAt;
+      if (!this.subscription?.active || this.subscription.phone_fingerprint !== params[0] || (consentedAt > occurredAt && !sameProviderSecond)) {
         return { rows: [], rowCount: 0 };
       }
       this.subscription = { ...this.subscription, active: false, revoked_at: this.now, revocation_reason: "inbound_stop" };

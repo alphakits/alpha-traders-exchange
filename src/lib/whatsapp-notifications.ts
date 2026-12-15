@@ -545,12 +545,16 @@ export async function updateWhatsAppSubscription(input: {
         [`whatsapp-consent:${fingerprint}`],
       );
       existing = await selectSubscription(client, userId, { forUpdate: true });
+      // Meta sends whole Unix seconds. A STOP in the same second cannot be
+      // ordered reliably against a millisecond opt-in, so the STOP wins in
+      // either lock order. Preserve the actual timestamp for the audit log.
       const newerOptOut = await client.query(
         `select 1
          from alpha_exchange.whatsapp_inbound_commands
          where phone_fingerprint = $1
            and command_type = 'stop'
-           and occurred_at > $2::timestamptz
+           and (occurred_at >= $2::timestamptz
+                or occurred_at = date_trunc('second', $2::timestamptz))
          limit 1`,
         [fingerprint, actionOccurredAt],
       );
@@ -1605,7 +1609,8 @@ export async function revokeWhatsAppConsentByPhone(input: {
            updated_at = now()
        where phone_fingerprint = $1
          and active = true
-         and consented_at <= $2::timestamptz
+         and (consented_at <= $2::timestamptz
+              or date_trunc('second', consented_at) = $2::timestamptz)
        returning user_id, phone_fingerprint, locale, trade_updates_enabled,
                  chat_messages_enabled, active, consent_version, consent_copy_hash,
                  consented_at, revoked_at, revocation_reason, updated_at`,
