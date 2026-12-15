@@ -88,6 +88,43 @@ describe("first-click section navigation", () => {
     expect(form.scrollIntoView).toHaveBeenCalledWith({ behavior: "instant", block: "start" });
   });
 
+  it.each(["en", "ar"])("focuses the mounted Create Listing form from My Trades before the next frame (%s)", async locale => {
+    pathname = `/${locale}/trades`;
+    window.history.replaceState({}, "", pathname);
+    const ui = () => <><PageSectionNavigation /><CreateListingQuickLink label="Create Listing" className="" /></>;
+    const view = render(ui());
+    await settle();
+    const button = screen.getByRole("button", { name: /Create Listing/ });
+    button.focus();
+    fireEvent.click(button);
+    expect(push).toHaveBeenCalledExactlyOnceWith("/usdt-exchange#create-listing");
+
+    pathname = `/${locale}/usdt-exchange`;
+    window.history.pushState({}, "", `${pathname}#create-listing`);
+    const form = section("create-listing");
+    form.tabIndex = -1;
+    expect(document.activeElement).toBe(button);
+    view.rerender(ui());
+    // Finish the React commit without advancing the animation-frame clock.
+    await Promise.resolve();
+    expect(document.activeElement).toBe(form);
+    expect(form.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: "instant", block: "start" });
+    await settle();
+    expect(form.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the normal frame to restore a direct Create Listing URL", async () => {
+    window.history.replaceState({}, "", "/en/usdt-exchange#create-listing");
+    const form = section("create-listing");
+    render(<PageSectionNavigation />);
+    await Promise.resolve();
+    expect(document.activeElement).toBe(document.body);
+    expect(form.scrollIntoView).not.toHaveBeenCalled();
+    await settle();
+    expect(document.activeElement).toBe(form);
+    expect(form.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: "instant", block: "start" });
+  });
+
   it.each(["pointerdown", "keydown", "wheel", "touchmove", "focusin"])("cancels a route request when a newer %s takes control", async (event) => {
     pathname = "/en/trades";
     window.history.replaceState({}, "", pathname);
@@ -238,9 +275,11 @@ describe("first-click section navigation", () => {
     fireEvent.click(button);
     window.history.pushState({}, "", destination);
     pathname = window.location.pathname;
-    view.rerender(ui());
     const form = section("create-listing");
     section("my-listings-section");
+    view.rerender(ui());
+    expect(document.activeElement).toBe(button);
+    expect(form.scrollIntoView).not.toHaveBeenCalled();
     await settle();
     expect(document.activeElement).toBe(button);
     expect(form.scrollIntoView).not.toHaveBeenCalled();

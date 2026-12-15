@@ -5,6 +5,7 @@ import sharp from "sharp";
 import { OFFLINE_ACCOUNTS, OFFLINE_HEADERS, OFFLINE_PASSWORD, seedOfflineFixture } from "../scripts/usdt-request-offline-fixture.mjs";
 import type { AlphaExchangeDb, PurchaseRequest } from "../src/types/alpha-exchange";
 import type { DemandWorkspace } from "../src/types/usdt-demand";
+import { parseMarketSnapshot } from "../src/lib/crypto-market-data";
 import { calculateCardlessUsdtAmount, calculateTradePaymentTotal } from "@alpha-traders/contracts";
 import { createHardNavigationErrorAudit, marketDestinationFeed } from "./support/hard-navigation-errors";
 
@@ -568,9 +569,26 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await buyerPage.reload(); await expect(buyerPage.getByTestId("trade-room-summary")).toBeVisible();
     await buyerPage.evaluate(() => window.scrollTo(0, 0));
     await buyerPage.screenshot({ path: testInfo.outputPath("trade-room-desktop.png"), fullPage: true });
-    await sellerPage.bringToFront();
-    // The seller must load the same pending purchase and notification preferences.
-    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(`/en/trade-room/${tradeId}`),
+    // The seller's demand page refreshes on focus and while visible. Let it
+    // discover the accepted offer before following the room it actually shows.
+    const demandUrl = new URL(`${root}/${demandId}`, baseURL).href;
+    const [sellerRead] = await Promise.all([
+      sellerPage.waitForRequest(request => request.method() === "GET" && request.url() === demandUrl
+        && request.frame() === sellerPage.mainFrame()),
+      sellerPage.bringToFront(),
+    ]);
+    const sellerResponse = await sellerRead.response();
+    expect(sellerResponse?.status()).toBe(200);
+    expect(await sellerResponse!.json()).toMatchObject({
+      actorId: stored.purchaseRequests[0].sellerId,
+      requests: [{ id: demandId, isMine: false, state: "matched", purchaseRequestId: tradeId,
+        offers: [{ id: expectedOfferId, isMine: true, state: "accepted" }] }],
+    });
+    const roomLink = sellerPage.getByTestId("request-card").getByRole("link", { name: "Open Trade Room", exact: true });
+    await expect(roomLink).toBeVisible();
+    const roomUrl = await roomLink.evaluate(link => (link as HTMLAnchorElement).href);
+    expect(roomUrl).toBe(new URL(`/en/trade-room/${tradeId}`, baseURL).href);
+    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(roomUrl),
       tradeRoomNavigationFeeds(baseURL!, "seller", stored.purchaseRequests[0]));
     await expect(sellerPage.getByTestId("trade-room-summary")).toBeVisible();
     const accepted = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${tradeId}`, { data: { status: "accepted", safetyAcknowledged: true } });
@@ -664,9 +682,16 @@ test("buyer and seller buyer-rank progress uses completed purchases and stays pr
     expect(buyerView.offers[0].seller).toMatchObject({ completedPurchases: null, buyerProgress: null });
     expect(sellerView.requester).toMatchObject({ completedPurchases: null, buyerProgress: null });
     for (const [page, hiddenCard, ownCard] of [[buyerPage, "offer-card", "request-card"], [sellerPage, "request-card", "offer-card"]] as const) {
-      // WebKit reported the departing market poll during this privacy reload.
-      // Require the new main document to load a valid feed on the fixture port.
-      await browserErrorAudit.navigate(page, () => page.reload(), marketDestinationFeed(baseURL!));
+      // Both market requests can be interrupted when the old page is discarded.
+      // Verify fresh, same-origin data from both feeds on the new document.
+      await browserErrorAudit.navigate(page, () => page.reload(), [
+        marketDestinationFeed(baseURL!),
+        {
+          url: new URL("/api/market/prices", baseURL).href,
+          label: "crypto ticker prices",
+          validateBody: body => parseMarketSnapshot(body)?.stale === false,
+        },
+      ]);
       const hiddenIdentity = page.getByTestId(hiddenCard).getByTestId("request-counterparty-identity");
       await expect(hiddenIdentity.getByRole("progressbar")).toHaveCount(0);
       await expect(hiddenIdentity).not.toContainText(/completed purchases?|عملية شراء مكتملة/);
@@ -851,21 +876,16 @@ for (const locale of ["en", "ar"] as const) {
       await expectReadableSelectPaint(sellerPage.getByLabel(ar ? "عرضك" : "Your listing", { exact: true }), info, `${locale}-listing-select-paint`);
       const response = await seller.request.post(`${root}/${demand.id}/offers`, { data: { revision: 1, listingId: "listing-offline-seller", price: "3.35", operationId: randomUUID() } });
       expect(response.ok(), await response.text()).toBe(true);
-      // The retained WebKit trace reports a native market-fetch refusal 18ms
-      // into this hard navigation, before the new document commits. Preserve
-      // that diagnostic and require a healthy destination feed on this
-      // isolated server's port; unrelated or steady-state errors still fail.
-      await browserErrorAudit.navigate(buyerPage, () => buyerPage.goto(`/${locale}/usdt-exchange/requests/${demand.id}`), {
-        url: new URL("/api/market/center", baseURL).href,
-        label: "market feed",
-        validateBody: (body) => {
-          const snapshot = body as { snapshot?: { pairs?: Record<string, { price?: number }> } } | null;
-          return ["btcUsdt", "ethUsdt", "usdtIls"].every(key => {
-            const price = snapshot?.snapshot?.pairs?.[key]?.price;
-            return typeof price === "number" && Number.isFinite(price) && price > 0;
-          });
+      // Both market pollers can be interrupted by WebKit navigation. Require
+      // the new document to fetch and validate each feed on the fixture origin.
+      await browserErrorAudit.navigate(buyerPage, () => buyerPage.goto(`/${locale}/usdt-exchange/requests/${demand.id}`), [
+        marketDestinationFeed(baseURL!),
+        {
+          url: new URL("/api/market/prices", baseURL).href,
+          label: "crypto ticker prices",
+          validateBody: body => parseMarketSnapshot(body)?.stale === false,
         },
-      });
+      ]);
       const review = buyerPage.getByRole("button", { name: ar ? "مراجعة الرد" : "Review response", exact: true });
       await review.focus(); await review.press("Enter");
       const reviewForm = buyerPage.getByRole("form", { name: ar ? "مراجعة الصفقة" : "Trade review" });

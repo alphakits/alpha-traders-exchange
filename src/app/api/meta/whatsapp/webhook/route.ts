@@ -55,7 +55,6 @@ export async function POST(request: NextRequest) {
 
   try {
     const parsed = parseWhatsAppWebhook(payload);
-    const statusUpdates = await applyWhatsAppWebhookStatuses(parsed.deliveryStatuses);
     let revokedSubscriptions = 0;
     // The provider parser emits only recognized STOP/opt-out commands. Other
     // inbound content is deliberately ignored and never becomes Trade Room chat.
@@ -66,6 +65,9 @@ export async function POST(request: NextRequest) {
         occurredAt: optOut.occurredAt,
       });
     }
+    // Commit opt-outs first. A receipt failure will cause a replay of this
+    // batch, and the inbound message ID makes that STOP replay idempotent.
+    const statusUpdates = await applyWhatsAppWebhookStatuses(parsed.deliveryStatuses, "meta");
     logEvent("info", {
       event: "whatsapp_webhook",
       outcome: "success",

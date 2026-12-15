@@ -26,10 +26,11 @@ export async function GET() {
   const provider = getWhatsAppCloudReadiness();
   const authenticationProvider = getWhatsAppAuthenticationReadiness();
   const selectedPhoneVerificationProvider = getPhoneVerificationProvider();
+  const tradeRoomContext = provider.tradeRoomButtonMode === "url_button" ? { requestId: "preview-request" } : undefined;
   const events = Object.keys(WHATSAPP_EVENT_TEMPLATES) as WhatsAppEventType[];
   const operations = await getWhatsAppDeliveryOperationsSummary();
   return NextResponse.json({
-    mode: provider.readyToSend ? "configuration_ready" : "simulation_only",
+    mode: provider.readyToSend && operations.storageAvailable ? "configuration_ready" : "simulation_only",
     readinessScope: "local_configuration_only",
     endToEndVerified: false,
     provider,
@@ -54,7 +55,7 @@ export async function GET() {
       },
     },
     consent: {
-      available: isWhatsAppChannelAvailable(),
+      available: operations.storageAvailable && isWhatsAppChannelAvailable(),
       version: CURRENT_WHATSAPP_CONSENT_VERSION,
     },
     operations,
@@ -63,8 +64,8 @@ export async function GET() {
       name: WHATSAPP_EVENT_TEMPLATES[event].name,
       previews: WHATSAPP_EVENT_TEMPLATES[event].previews,
       simulatedPayloads: {
-        en: buildWhatsAppTemplatePayload({ to: "+15550000000", event, locale: "en" }),
-        ar: buildWhatsAppTemplatePayload({ to: "+15550000000", event, locale: "ar" }),
+        en: buildWhatsAppTemplatePayload({ to: "+15550000000", event, locale: "en", tradeRoomContext }),
+        ar: buildWhatsAppTemplatePayload({ to: "+15550000000", event, locale: "ar", tradeRoomContext }),
       },
     })),
   }, { headers: { "Cache-Control": "no-store" } });

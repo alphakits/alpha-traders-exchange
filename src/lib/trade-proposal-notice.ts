@@ -18,16 +18,23 @@ export function buyerCounterofferTimelineLabel(
   return buyerAccepted ? buyerAcceptedCounteroffer[locale] : null;
 }
 
+export function tradeProposalNoticeIdentity(
+  request: Pick<PurchaseRequest, "id" | "buyerId" | "sellerId">,
+  proposal: Pick<TradeTermsProposal, "id" | "status">,
+) {
+  const sellerActed = proposal.status === "pending" || proposal.status === "withdrawn";
+  const recipientId = sellerActed ? request.buyerId : request.sellerId;
+  const eventKey = `trade-terms:${request.id}:${proposal.id}:${proposal.status}:${recipientId}`;
+  return { recipientId, eventKey };
+}
+
 export function tradeProposalNotice(
   request: Pick<PurchaseRequest, "id" | "buyerId" | "sellerId" | "currency">,
   proposal: TradeTermsProposal,
 ) {
   const counter = proposal.kind === "counter_offer";
   const terms = `${proposal.usdtAmount} USDT · ${request.currency} ${proposal.fiatAmount}`;
-  const sellerActed = proposal.status === "pending" || proposal.status === "withdrawn";
-  const recipientId = sellerActed ? request.buyerId : request.sellerId;
-  const eventKey = `trade-terms:${request.id}:${proposal.id}:${proposal.status}:${recipientId}`;
-  const context = { recipientId, eventKey };
+  const context = tradeProposalNoticeIdentity(request, proposal);
 
   if (proposal.partialDelivery && proposal.status === "pending") return {
     ...context,
