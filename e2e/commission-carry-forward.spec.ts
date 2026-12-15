@@ -79,7 +79,30 @@ for (const locale of ["en", "ar"] as const) {
       const network = page.getByRole("combobox", { name: locale === "en" ? "Network" : "الشبكة", exact: true });
       await expect(network).toHaveCSS("appearance", "none");
       await capture(surface.getByTestId("commission-balance-summary"), `commission-next-${device}-${locale}.png`);
+      // Multiple networks use visible buttons, with a second native selector
+      // revealed on keyboard focus. Exercise both controls without submitting.
+      const options = surface.getByRole("group", { name: locale === "en" ? "Available networks" : "الشبكات المتاحة", exact: true });
+      const tron = options.getByRole("button", { name: "TRC20", exact: true });
+      const bnb = options.getByRole("button", { name: "BEP20", exact: true });
+      await expect(tron).toBeVisible();
+      await expect(bnb).toBeVisible();
+      await tron.click();
+      await expect(tron).toHaveAttribute("aria-pressed", "true");
+      await expect(network).toHaveValue("TRC20");
+      await bnb.click();
+      await expect(tron).toHaveAttribute("aria-pressed", "false");
+      await expect(bnb).toHaveAttribute("aria-pressed", "true");
+      await expect(network).toHaveValue("BEP20");
+      await expect(amountInput).toHaveValue("102");
+      await capture(options, `commission-options-${device}-${locale}.png`);
+      await bnb.press("Tab");
+      await expect(network).toBeFocused();
+      await expect(network).toBeVisible();
       await capture(network, `commission-network-${device}-${locale}.png`);
+      await network.selectOption("TRC20");
+      await expect(tron).toHaveAttribute("aria-pressed", "true");
+      await expect(bnb).toHaveAttribute("aria-pressed", "false");
+      await expect(amountInput).toHaveValue("102");
     });
   }
 }
