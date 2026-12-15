@@ -33,6 +33,14 @@ describe("session-aware free course entry", () => {
     expect(screen.getByText(/Your account is ready/)).toBeTruthy();
   });
 
+  it.each(["en", "ar"] as const)("describes browser-local progress to verified learners in %s", locale => {
+    session.user = { role: "student", roles: ["student"], sellerStatus: "buyer", emailVerified: true };
+    render(<Entry locale={locale} />);
+    const steps = screen.getByRole("list").textContent;
+    expect(steps).toContain(locale === "ar" ? "هذا المتصفّح" : "this browser");
+    expect(steps).not.toContain(locale === "ar" ? "تقدّمك في حسابك" : "progress in your account");
+  });
+
   it("updates course entry immediately after a student signs out", () => {
     session.user = { role: "student", roles: ["student"], sellerStatus: "buyer", emailVerified: true };
     const page = render(<Entry locale="ar" />);

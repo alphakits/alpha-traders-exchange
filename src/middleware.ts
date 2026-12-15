@@ -128,6 +128,8 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
   if (requiresVerifiedEmail && hasSession && !hasVerifiedEmail) {
     const locale = pathname.startsWith("/ar/") ? "ar" : "en";
     const verifyUrl = new URL(`/${locale}/verify-email`, request.url);
+    // Keep the learning destination without exposing a lesson path or query.
+    if (/^\/(ar|en)\/academy(?:\/|$)/.test(pathname)) verifyUrl.searchParams.set("intent", "learn");
     return NextResponse.redirect(verifyUrl);
   }
 

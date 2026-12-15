@@ -15,6 +15,16 @@ const privatePaths = ["dashboard", "dashboard/seller", "dashboard/seller/complia
 privatePaths.push("prop-firms", "prop-firms/topstep", "prop-firms/my-funded-futures", "prop-firms/apex", "prop-firms/ftmo", "prop-firms/fundingpips", "news", "learn-with-mark");
 
 describe("signed-out page access", () => {
+  it.each(["en", "ar"])("retains only the fixed Academy intent at the %s email gate", async locale => {
+    for (const route of ["academy", "academy/course", "profile", "usdt-exchange"]) {
+      const response = await middleware(new NextRequest(`${origin}/${locale}/${route}?other=discard`, {
+        headers: { cookie: `${AUTH_COOKIE_NAME}=test` },
+      }));
+      const suffix = route.startsWith("academy") ? "?intent=learn" : "";
+      expect(response.headers.get("location")).toBe(`${origin}/${locale}/verify-email${suffix}`);
+    }
+  });
+
   it.each(["en", "ar"])("sends guest exchange visitors to %s login and retains marketplace filters", async locale => {
     const path = `/${locale}/usdt-exchange?mode=buy&sort=trust-desc`;
     const response = (await middleware(new NextRequest(`${origin}${path}`)));

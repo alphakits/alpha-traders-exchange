@@ -37,7 +37,7 @@ export function FreeCourseSetupSteps({ locale }: { locale: "ar" | "en" }) {
       ? (isAr ? "2. افتح الأكاديمية من حسابك الحالي." : "2. Open the Academy from your current account.")
       : (isAr ? "2. أنشئ حسابًا باستخدام بريدك الإلكتروني أو سجّل الدخول." : "2. Create an account with your email or sign in.")}</li>
     <li>{user?.emailVerified
-      ? (isAr ? "3. تابع الدروس واحفظ تقدّمك في حسابك." : "3. Continue the lessons and save progress in your account.")
+      ? (isAr ? "3. تابع الدروس. يُحفَظ تقدّمك في هذا المتصفّح." : "3. Continue your lessons. Your progress is saved in this browser.")
       : (isAr ? "3. أكد بريدك الإلكتروني للدخول إلى الدروس وحفظ تقدمك." : "3. Verify your email to access lessons and save progress.")}</li>
     <li>{isAr ? "4. تابع التعلم بالترتيب وركز على إدارة المخاطر قبل التطبيق." : "4. Follow the learning path in order and prioritize risk management before execution."}</li>
   </ol>;

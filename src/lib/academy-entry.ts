@@ -15,3 +15,10 @@ export function isMentorshipEntry(value: unknown): boolean {
 export function mentorshipLoginPath(locale: "en" | "ar") {
   return `/${locale}/login?${new URLSearchParams({ redirectTo: `/${locale}/learn-with-mark` })}`;
 }
+
+/** Initial and replacement verification emails accept only these fixed learning destinations. */
+export function learningVerificationRedirect(locale: "en" | "ar", intent: unknown, loginUrl: string) {
+  if (intent === "learn") return new URL(academyLoginPath(locale), loginUrl).toString();
+  if (intent === "mentorship") return new URL(mentorshipLoginPath(locale), loginUrl).toString();
+  return loginUrl;
+}
