@@ -12,7 +12,7 @@ vi.mock("@/lib/structured-logging", () => ({ logEvent: vi.fn() }));
 
 import { logEvent } from "@/lib/structured-logging";
 import { POST } from "@/app/api/meta/whatsapp/webhook/route";
-import { CURRENT_WHATSAPP_CONSENT_VERSION, deliverWhatsAppNotification, getWhatsAppDeliveryOperationsSummary, runWhatsAppDeliverySweep, updateWhatsAppSubscription } from "@/lib/whatsapp-notifications";
+import { CURRENT_WHATSAPP_CONSENT_VERSION, deliverWhatsAppNotification, getWhatsAppChannelStatus, getWhatsAppDeliveryOperationsSummary, runWhatsAppDeliverySweep, updateWhatsAppSubscription } from "@/lib/whatsapp-notifications";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
 import { tradeRoomButtonEvidence } from "./fixtures/whatsapp-trade-room-button";
 
@@ -101,6 +101,55 @@ async function notification(id: string, fields: Partial<AlphaExchangeNotificatio
   return entry;
 }
 const rows = async () => (await db.query("select status, provider_message_id, accepted_at, delivered_at, read_at from alpha_exchange.whatsapp_deliveries order by created_at")).rows;
+
+it("keeps opt-out available when the dispatch migration is incomplete", async () => {
+  await db.exec("alter index alpha_exchange.whatsapp_meta_dispatch_token rename to missing_token_index");
+  try {
+    expect(await getWhatsAppChannelStatus(user.id)).toMatchObject({
+      available: false, sendingEnabled: false, active: true, currentConsent: true, reason: "storage_unavailable",
+    });
+    expect(await updateWhatsAppSubscription({ userId: user.id, enabled: false })).toMatchObject({
+      active: false, currentConsent: false, available: false,
+    });
+    await expect(updateWhatsAppSubscription({
+      userId: user.id, enabled: true, verifiedPhone: user.verifiedPhone, phoneVerifiedAt: user.phoneVerifiedAt,
+      locale: "en", tradeUpdatesEnabled: true, chatMessagesEnabled: false,
+      consentAccepted: true, consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION,
+    })).rejects.toThrow("not available yet");
+    expect((await getWhatsAppChannelStatus(user.id)).active).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    await db.exec("alter index alpha_exchange.missing_token_index rename to whatsapp_meta_dispatch_token");
+  }
+});
+
+it("commits STOP before a failed receipt and safely handles the signed retry", async () => {
+  const body = JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [{ id: "123", changes: [{ field: "messages", value: {
+      metadata: { phone_number_id: "456" },
+      messages: [{ id: "wamid.stop.batch", from: phone.slice(1), type: "text", text: { body: "STOP" } }],
+      statuses: [{ id: "wamid.receipt.batch", status: "sent", timestamp: "1796904000" }],
+    } }] }],
+  });
+  const postBatch = () => POST(new NextRequest("https://example.test/api/meta/whatsapp/webhook", {
+    method: "POST", body,
+    headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", appSecret).update(body).digest("hex")}` },
+  }));
+  await db.exec("alter table alpha_exchange.whatsapp_meta_receipts rename to temporarily_missing");
+  try {
+    expect((await postBatch()).status).toBe(500);
+    expect((await getWhatsAppChannelStatus(user.id)).active).toBe(false);
+    const revoked = await db.query("select revoked_count from alpha_exchange.whatsapp_inbound_commands where message_id = 'wamid.stop.batch'");
+    expect(revoked.rows).toEqual([{ revoked_count: 1 }]);
+  } finally {
+    await db.exec("alter table alpha_exchange.temporarily_missing rename to whatsapp_meta_receipts");
+  }
+  expect((await postBatch()).status).toBe(204);
+  const event = await db.query("select count(*)::int as total from alpha_exchange.whatsapp_consent_events where source = 'inbound_stop'");
+  expect(event.rows).toEqual([{ total: 1 }]);
+  expect(send).not.toHaveBeenCalled();
+});
 
 it("sends only the canonical participant's room or chat button when approved and opted in", async () => {
   vi.stubEnv("META_WHATSAPP_TRADE_ROOM_URL_BUTTON_CONTRACT", JSON.stringify(tradeRoomButtonEvidence("123")));

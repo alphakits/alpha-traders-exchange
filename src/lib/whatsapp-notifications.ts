@@ -255,6 +255,15 @@ async function ensureMetaDispatchStorage(pool: Pool) {
   }
 }
 
+async function isMetaDispatchStorageAvailable(pool: Pool) {
+  try {
+    await ensureMetaDispatchStorage(pool);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function subscriptionFromRow(row: PersistedSubscriptionRow): WhatsAppSubscription {
   return {
     userId: row.user_id,
@@ -388,9 +397,13 @@ export async function getWhatsAppChannelStatus(userId: string): Promise<WhatsApp
             : !row?.active
               ? "revoked"
               : "available";
+    // Keep consent visible so a subscriber can still turn it off during
+    // a receipt outage. Do not promise delivery or allow a new opt-in.
+    const storageReady = readiness.provider !== "meta_whatsapp_cloud"
+      || await isMetaDispatchStorageAvailable(pool);
     return {
-      available: isWhatsAppChannelAvailable(),
-      sendingEnabled: readiness.readyToSend,
+      available: storageReady && isWhatsAppChannelAvailable(),
+      sendingEnabled: storageReady && readiness.readyToSend,
       providerState: readiness.state,
       subscribed,
       active: Boolean(row?.active),
@@ -401,7 +414,7 @@ export async function getWhatsAppChannelStatus(userId: string): Promise<WhatsApp
       consentVersion: CURRENT_WHATSAPP_CONSENT_VERSION,
       consentedAt: toIso(row?.consented_at),
       revokedAt: toIso(row?.revoked_at),
-      reason,
+      reason: storageReady ? reason : "storage_unavailable",
     };
   } catch (error) {
     logEvent("warn", {
@@ -470,6 +483,10 @@ export async function updateWhatsAppSubscription(input: {
   if (!userId) throw new WhatsAppPreferenceValidationError("Authenticated user is required.");
   const pool = requireWhatsAppPool();
   await ensureWhatsAppSchema(pool);
+  if (input.enabled && getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud"
+    && !(await isMetaDispatchStorageAvailable(pool))) {
+    throw new WhatsAppPreferenceValidationError("WhatsApp notifications are not available yet.");
+  }
   const client = await pool.connect();
   let destroy = false;
   try {
