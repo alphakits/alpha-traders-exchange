@@ -99,7 +99,8 @@ export function buildCourseSchema({
     inLanguage: locale,
     provider: {
       "@type": "Organization",
-      name: "Alpha Traders",
+      "@id": `${siteUrl}/#organization`,
+      name: BRAND_NAME,
       url: siteUrl,
     },
   };
@@ -115,7 +116,7 @@ export function buildSiteIdentitySchemas() {
       "@type": "Organization",
       "@id": organizationId,
       name: BRAND_NAME,
-      alternateName: [BRAND_PRIMARY_NAME, "Alpha Traders Academy & Exchange", "Alpha Exchange"],
+      alternateName: [BRAND_PRIMARY_NAME, "Alpha Exchange"],
       url: siteUrl,
       logo: {
         "@type": "ImageObject",
@@ -140,7 +141,7 @@ export function buildSiteIdentitySchemas() {
       "@type": "WebSite",
       "@id": websiteId,
       name: BRAND_NAME,
-      alternateName: [BRAND_PRIMARY_NAME, "Alpha Traders Academy & Exchange"],
+      alternateName: [BRAND_PRIMARY_NAME],
       url: siteUrl,
       inLanguage: ["en", "ar", "he"],
       publisher: { "@id": organizationId },

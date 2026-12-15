@@ -90,7 +90,7 @@ describe("USDT quote examples", () => {
       container.innerHTML = renderToString(element);
       const view = within(container);
       const fields = view.getAllByRole<HTMLInputElement>("textbox");
-      const reset = container.querySelector("button")!;
+      const reset = container.querySelector<HTMLButtonElement>("button:not([aria-pressed])")!;
       expect(fields).toHaveLength(5);
       expect(fields.every(field => field.disabled)).toBe(true);
       expect(reset.disabled).toBe(true);
@@ -109,4 +109,51 @@ describe("USDT quote examples", () => {
       expect(view.getByRole("status").textContent).toContain("₪2.00");
     });
   }
+});
+
+describe("comparison by shekel amount", () => {
+  it("keeps the quantity and budget separate, handles ties and resets both examples", () => {
+    render(<QuoteComparison locale="en" side="buy" />);
+    edit(screen.getByLabelText("Amount in USDT"), "800");
+    const button = screen.getByRole("button", { name: "Budget in ILS" });
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(firstQuote().getByText("274.444444 USDT")).toBeTruthy();
+    expect(summary()).toBe("Quote B gives you 1.798649 USDT more.");
+    const budget = screen.getByLabelText("Budget in ILS");
+    edit(budget, "12");
+    expect(summary()).toContain("too little");
+    edit(budget, "11");
+    expect(summary()).toContain("too little");
+    edit(budget, "0.001");
+    expect(budget.getAttribute("aria-invalid")).toBe("true");
+    expect(summary()).toContain("positive shekel");
+    edit(budget, "2172");
+    expect(summary()).toContain("same USDT");
+    fireEvent.click(screen.getByRole("button", {name: "Amount in USDT"}));
+    expect(screen.getByLabelText<HTMLInputElement>("Amount in USDT").value).toBe("800");
+    fireEvent.click(screen.getByRole("button", {name: "Reset example"}));
+    expect(screen.getByLabelText<HTMLInputElement>("Amount in USDT").value).toBe("500");
+    fireEvent.click(button);
+    expect(screen.getByLabelText<HTMLInputElement>("Budget in ILS").value).toBe("1000");
+  });
+
+  it("compares the smallest amounts required to hit a seller's target", () => {
+    render(<QuoteComparison locale="en" side="sell" />);
+    fireEvent.click(screen.getByRole("button", { name: "Net target in ILS" }));
+    expect(firstQuote().getByText("279.558012 USDT")).toBeTruthy();
+    expect(summary()).toBe("Quote B requires 1.780234 USDT less.");
+    edit(firstQuote().getByLabelText("Fixed costs (ILS)"), "0");
+    expect(summary()).toBe("Quote A requires 1.534684 USDT less.");
+    edit(firstQuote().getByLabelText("ILS per USDT"), "0");
+    expect(summary()).toContain("positive shekel");
+  });
+
+  it.each(["he", "ar"] as const)("isolates units in %s and accepts local digits", locale => {
+    render(<QuoteComparison locale={locale} side="buy" />);
+    fireEvent.click(screen.getByRole("button", {name: locale === "he" ? "תקציב בשקלים" : "الميزانية بالشيكل"}));
+    edit(screen.getAllByRole("textbox")[0], "١٠١٢٫٠٠");
+    expect(screen.getByText("277.777777 USDT").dir).toBe("ltr");
+    expect(screen.getByRole("status").querySelector("bdi")?.dir).toBe("ltr");
+  });
 });
