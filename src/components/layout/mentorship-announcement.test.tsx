@@ -28,6 +28,7 @@ it.each(["en", "ar"] as const)("shows the %s offer to any visitor and advances a
   act(() => vi.advanceTimersByTime(1));
   expect(screen.getByRole("link").getAttribute("href")).toBe(`/${locale}/mentorship-offer`);
   expect(screen.getByRole("link").getAttribute("data-replace")).toBe("false");
+  expect(screen.getByRole("link").closest("div[data-nosnippet]")).toBeTruthy();
   expect(container.querySelector("aside")?.dataset.mentorshipAnnouncement).toBe("november");
   expect(screen.getByRole("link", { name: locale === "ar" ? "انضم" : "Join" })).toBeTruthy();
   expect(screen.getByText(locale === "ar" ? /في 1 ديسمبر/ : "Price +10% Dec 1")).toBeTruthy();
@@ -44,6 +45,7 @@ it.each(["en", "ar"] as const)("shows the %s offer to any visitor and advances a
   expect(screen.queryByRole("timer")).toBeNull();
   expect(container.querySelector("aside")?.dataset.mentorshipAnnouncement).toBe("december");
   expect(container.querySelector("aside")?.textContent).toContain("31");
+  expect(screen.getByRole("link").closest("div[data-nosnippet]")).toBeTruthy();
   act(() => vi.advanceTimersByTime(31 * 86_400_000));
   expect(container.firstChild).toBeNull();
   expect(nav.refresh).not.toHaveBeenCalled();

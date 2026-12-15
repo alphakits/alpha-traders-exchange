@@ -1,5 +1,4 @@
 import type { NextConfig } from "next";
-import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 import createNextIntlPlugin from "next-intl/plugin";
 import { isProductionSecurityRuntime } from "./src/lib/runtime-safety";
 import { buildPublicBrandAssetHeaders, buildPublicCourseDocumentHeaders, buildSecurityHeaders, buildTradeRoomLocationHeaders } from "./src/lib/security-headers";
@@ -10,9 +9,9 @@ const isDev = process.env.NODE_ENV !== "production";
 const securityHeaders = buildSecurityHeaders({ isProduction: isProductionSecurityRuntime() });
 
 const nextConfig: NextConfig = {
-  // Keep the Next defaults and send the same canonical and preview metadata
-  // in the initial head for search and sharing clients, before streaming.
-  htmlLimitedBots: new RegExp(`${HTML_LIMITED_BOT_UA_RE.source}|Googlebot|GoogleOther|TelegramBot|meta-externalagent|meta-externalfetcher|TikTokSpider`, "i"),
+  // Keep canonical, hreflang, ownership and social tags in the initial head.
+  // Streaming metadata can leave these in the body for ordinary browsers.
+  htmlLimitedBots: /.*/,
   serverExternalPackages: ["discord.js"],
   transpilePackages: ["@alpha-traders/contracts", "@alpha-traders/design-tokens"],
   // Keep development artifacts separate from production build artifacts.

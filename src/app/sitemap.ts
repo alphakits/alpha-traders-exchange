@@ -1,6 +1,10 @@
 import { PUBLIC_GUIDE_SLUGS, type PublicGuideSlug } from "@/lib/israel-guides";
 import type { MetadataRoute } from "next";
 import { getSiteUrl } from "@/lib/site-url";
+import { mentorshipPhase } from "@/lib/ict-mentorship-offer";
+
+// Drop the time-limited invitation URLs when the pages start redirecting.
+export const dynamic = "force-dynamic";
 
 const base = getSiteUrl();
 const locales = ["ar", "en"] as const;
@@ -18,11 +22,13 @@ const guideRevisions: Record<PublicGuideSlug, string> = {
 };
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const staticRoutes = [
+  const phase = mentorshipPhase();
+  const routes = [
     "",
     "/about-founder",
     "/founder",
     "/community",
+    ...(phase === "november" || phase === "december" ? ["/mentorship-offer"] : []),
     "/contact",
     "/safety-trust",
     "/help-center",
@@ -37,7 +43,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const entries: MetadataRoute.Sitemap = [];
 
   for (const locale of locales) {
-    for (const route of staticRoutes) {
+    for (const route of routes) {
       entries.push({
         url: `${base}/${locale}${route}`,
         changeFrequency: "weekly",
