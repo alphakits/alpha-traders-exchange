@@ -1,4 +1,6 @@
 import { brandText, currencyText } from "@/components/ui/currency-text";
+import { Link } from "@/i18n/navigation";
+import { BRAND_OFFICIAL_SOCIALS } from "@/lib/brand";
 import { getLocale } from "next-intl/server";
 import Image from "next/image";
 import { ArrowUpRight, MessageCircle, Music2, Users } from "lucide-react";
@@ -6,14 +8,16 @@ import { buildPageMetadata } from "@/lib/seo";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 const WHATSAPP_COMMUNITY_URL = "https://chat.whatsapp.com/DoxDO1RHVkm87l1yj8YO4d?s=cl&p=i&ilr=4";
-const TIKTOK_PROFILE_URL = "https://www.tiktok.com/@mark_jozen";
+const [INSTAGRAM_PROFILE_URL, TIKTOK_PROFILE_URL] = BRAND_OFFICIAL_SOCIALS;
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   return buildPageMetadata({
     locale: locale as "ar" | "en",
-    title: locale === "ar" ? "المجتمع" : "Community",
-    description: locale === "ar" ? "مجتمع Alpha Traders للتعلم والنقاش المنظم." : "Structured learning community for Alpha Traders.",
+    title: locale === "ar" ? "مجتمع تعلم التداول في إسرائيل" : "Trading education community in Israel",
+    description: locale === "ar"
+      ? "جرّب قراءة شمعة أو مراجعة صفقة افتراضية، واعثر على قنوات Alpha Traders الرسمية على واتساب وإنستغرام وتيك توك. تعرّف على ما يجب إبقاؤه داخل غرفة التداول."
+      : "Try a chart exercise or review a fictional trade with a friend. Find the official Alpha Traders WhatsApp, Instagram and TikTok links and learn what to keep private.",
     path: "/community",
   });
 }
@@ -21,27 +25,29 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 export default async function CommunityPage() {
   const locale = await getLocale();
   const isAr = locale === "ar";
-  const items = isAr
-    ? ["جلسات مراجعة أسبوعية", "نقاشات تحليلية منهجية", "مجموعات متابعة التعلم"]
-    : ["Weekly review sessions", "Structured analysis discussions", "Learning accountability groups"];
-  const stats = isAr
-    ? ["+900 عضو في المجتمع", "نقاشات يومية نشطة", "نقاشات تبادل USDT", "مجتمع تداول متنامٍ"]
-    : ["900+ Community Members", "Active Daily Discussions", "USDT Exchange Discussions", "Growing Trading Community"];
+  const items = [
+    ["/learn-trading-free", isAr ? "اقرأ شمعة" : "Read a candle",
+      isAr ? "أي سعرين تحتاج لحساب نسبة التغيّر؟ قارن إجابتك مع صديق." : "Which two prices give you the percentage change? Compare your answer with a friend."],
+    ["/trading-journal", isAr ? "راجع صفقتين" : "Review two trades",
+      isAr ? "هل التزم المتداول بالخطة؟ استعمل المثال الافتراضي واحتفظ ببياناتك لنفسك." : "Did the trader follow the plan? Use the fictional journal entries and keep your own records private."],
+    ["/safety-trust", isAr ? "اختبر معلوماتك عن الأمان" : "Check a payment claim",
+      isAr ? "لماذا لا تكفي لقطة شاشة لإثبات الدفع؟ راجع خطوات التحقق قبل تحويل USDT." : "Why is a screenshot insufficient proof of payment? Read the verification steps before sending USDT."],
+  ];
 
   return (
     <section className="section-container page-shell">
       <h1 className="page-title">{isAr ? "المجتمع" : "Community"}</h1>
       <p className="page-subtitle">
-        {isAr ? "مساحة تعليمية منظمة للتطبيق، المتابعة، والنقاش المهني." : "A structured space for practice, accountability, and professional discussion."}
+        {isAr ? "اختر تمرينًا مجانيًا لمناقشته مع صديق أو مع مجتمع التعلّم." : "Choose a free exercise to discuss with a friend or the community."}
       </p>
       <div className="mt-6 grid gap-4 md:grid-cols-3">
-        {items.map((item) => (
-          <Card key={item} className="h-full hover:-translate-y-0.5">
+        {items.map(([href, title, prompt]) => (
+          <Card key={href} className="h-full hover:-translate-y-0.5">
             <CardHeader>
-              <CardTitle className="text-lg">{currencyText(item)}</CardTitle>
+              <CardTitle className="text-lg"><Link href={href} className="text-[#E6C672] underline underline-offset-4">{title}</Link></CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-[#9CA3AF]">
-              {isAr ? "بيئة تعلم احترافية خالية من الضوضاء." : "Premium noise-free educational environment."}
+              {prompt}
             </CardContent>
           </Card>
         ))}
@@ -59,26 +65,15 @@ export default async function CommunityPage() {
             </h2>
             <p className="mt-4 text-sm leading-7 text-[#9CA3AF] md:text-base">
               {currencyText(isAr
-                ? "مجتمع الواتساب العام يضم +900 عضو نشط يتداولون، يناقشون فرص السوق، ويتبادلون خبرات ونقاشات USDT بشكل يومي."
-                : "Our public WhatsApp community is home to 900+ active members who trade, exchange USDT discussions, share market insights, discuss opportunities, and support each other daily.")}
+                ? "استخدم واتساب للأسئلة التعليمية. أبقِ تفاصيل الصفقة وإثباتات الدفع داخل غرفة التداول الرسمية. لا ترسل أموالًا أو كلمات استرداد بناءً على رسالة خاصة."
+                : "Use WhatsApp for learning. Keep transaction details and payment evidence inside the official Trade Room. Never send money or recovery words in response to a private message.")}
             </p>
-
-            <div className="mt-5 flex flex-wrap gap-2">
-              {(isAr
-                ? ["شراء وبيع USDT", "نقاشات تبادل العملات", "متداولون نشطون", "تحديثات السوق", "دعم المجتمع", "حوارات تداول"]
-                : ["USDT buyers & sellers", "Crypto exchange discussions", "Active traders", "Market updates", "Community support", "Trading conversations"]
-              ).map((item) => (
-                <span key={item} className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-xs text-[#D1D5DB]">
-                  {currencyText(item)}
-                </span>
-              ))}
-            </div>
 
             <a
               href={WHATSAPP_COMMUNITY_URL}
               target="_blank"
               rel="noreferrer"
-              className="mt-7 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#25D366] px-6 text-sm font-medium text-black transition hover:-translate-y-0.5 hover:opacity-90"
+              className="mt-7 inline-flex min-h-11 max-w-full text-center items-center justify-center gap-2 rounded-full bg-[#25D366] px-6 text-sm font-medium text-black transition hover:-translate-y-0.5 hover:opacity-90"
             >
               {isAr ? "انضم إلى مجتمع الواتساب" : "Join the WhatsApp Community"}
               <ArrowUpRight className="h-4 w-4" />
@@ -109,14 +104,6 @@ export default async function CommunityPage() {
           </div>
         </div>
 
-        <div className="mt-7 grid gap-3 md:grid-cols-4">
-          {stats.map((stat) => (
-            <div key={stat} className="rounded-2xl border border-white/10 bg-black/20 p-4 text-center text-sm font-medium text-[#E5E7EB]">
-              {currencyText(stat)}
-            </div>
-          ))}
-        </div>
-
         <div className={`mt-6 rounded-2xl border border-[#C9A227]/20 bg-[#C9A227]/[0.06] p-4 text-sm leading-7 text-[#D1D5DB] ${isAr ? "md:text-right" : ""}`}>
           <div className={`inline-flex items-center gap-2 font-medium text-[#E5E7EB] ${isAr ? "flex-row-reverse" : ""}`}>
             <Users className="h-4 w-4 text-[#C9A227]" />
@@ -142,19 +129,23 @@ export default async function CommunityPage() {
             </h2>
             <p className="mt-4 text-sm leading-7 text-[#9CA3AF] md:text-base">
               {brandText(isAr
-                ? "تابع @Mark_Jozen للحصول على محتوى تداول، رؤى السوق، فيديوهات تعليمية، تحديثات المجتمع، ولمحات من كواليس Alpha Traders."
-                : "Follow @Mark_Jozen for trading content, market insights, educational videos, community updates, and behind-the-scenes content from Alpha Traders.")}
+                ? "تابع @mark_jozen للحصول على محتوى تداول، رؤى السوق، فيديوهات تعليمية، تحديثات المجتمع، ولمحات من كواليس Alpha Traders."
+                : "Follow @mark_jozen for trading content, market insights, educational videos, community updates, and behind-the-scenes content from Alpha Traders.")}
             </p>
 
+            <a href={INSTAGRAM_PROFILE_URL} target="_blank" rel="noopener noreferrer" dir="ltr"
+              className="mt-2 inline-flex min-h-11 items-center gap-2 text-[#E6C672] underline underline-offset-4">
+              Instagram · @mark_jozen <ArrowUpRight aria-hidden="true" size={16} />
+            </a>
             <div className={`surface-panel-subtle mt-6 p-5 ${isAr ? "md:text-right" : ""}`}>
-              <div className={`flex items-center justify-between gap-4 ${isAr ? "flex-row-reverse" : ""}`}>
+              <div className={`flex items-center justify-between flex-wrap gap-4 ${isAr ? "flex-row-reverse" : ""}`}>
                 <div className={`inline-flex items-center gap-3 ${isAr ? "flex-row-reverse" : ""}`}>
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/[0.04]">
                     <Music2 className="h-5 w-5 text-[#C9A227]" />
                   </span>
                   <div>
                     <p className="text-xs uppercase tracking-[0.2em] text-[#9CA3AF]">{isAr ? "صانع المحتوى الرسمي" : "Official Creator"}</p>
-                    <p className="text-base font-medium text-white">@Mark_Jozen</p>
+                    <p className="text-base font-medium text-white">@mark_jozen</p>
                   </div>
                 </div>
                 <a

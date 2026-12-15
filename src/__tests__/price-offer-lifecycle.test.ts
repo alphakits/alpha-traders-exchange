@@ -128,7 +128,7 @@ async function createLiveListing() {
     network: "TRC20",
     paymentMethods: ["Bank Transfer"],
     bankName: "Bank Hapoalim",
-    minimumTrade: "100",
+    minimumTrade: "200",
     maximumTrade: "15000",
     responseTime: "5 min",
     acceptedCommissionPolicy: true,

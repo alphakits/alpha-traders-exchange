@@ -17,8 +17,8 @@ import { ownerDashboardPurchaseRequests } from "@/lib/owner-dashboard-media";
 // Do not expose arbitrary error.details or storage/driver exception text.
 const demandTradeBlockMessages: Record<string, string> = {
   AWAITING_BUYER_CONFIRMATION: "Your previous trade is waiting for the seller to complete it. Open the Trade Room to continue.",
-  ACTIVE_TRADE_EXISTS: "Complete or cancel your current trade before starting another purchase.",
-  PURCHASE_REQUEST_ALREADY_SUBMITTED: "Continue this purchase in the existing Trade Room.",
+  ACTIVE_TRADE_EXISTS: "You can have up to 3 open requests, one per seller. Complete or cancel a request first.",
+  PURCHASE_REQUEST_ALREADY_SUBMITTED: "You already have an open request with this seller. Continue in the existing Trade Room.",
   PENDING_BUYER_FEEDBACK: "Complete your previous trade feedback before starting a new purchase.",
   SELLER_COMMISSION_DUE: "Pay your pending seller commission before starting another purchase.",
   USER_INTERACTION_BLOCKED: "A user block prevents this new trade.",

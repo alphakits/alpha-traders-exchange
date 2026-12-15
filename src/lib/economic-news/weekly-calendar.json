@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "verifiedAt": "2026-12-09T18:15:54Z",
+  "verifiedAt": "2026-12-13T17:49:49Z",
   "coverageStart": "2026-11-11T22:00:00Z",
   "coverageEnd": "2027-01-10T22:00:00Z",
-  "weekStart": "2026-12-07",
-  "weekEnd": "2026-12-14",
+  "weekStart": "2026-12-14",
+  "weekEnd": "2026-12-21",
   "events": [
     {
       "id": "official-dol-initial-claims-20261112",
@@ -450,12 +450,12 @@
       "scheduledAt": "2026-12-10T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.2%",
       "previous": "0.3%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+      "publishedAt": "2026-12-10T13:30:00Z",
+      "sourceUrl": "https://www.bls.gov/news.release/archives/cpi_12102026.htm"
     },
     {
       "id": "official-bls-cpi-mom-20261210",
@@ -465,12 +465,12 @@
       "scheduledAt": "2026-12-10T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "-0.1%",
       "previous": "0.4%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+      "publishedAt": "2026-12-10T13:30:00Z",
+      "sourceUrl": "https://www.bls.gov/news.release/archives/cpi_12102026.htm"
     },
     {
       "id": "official-bls-cpi-yoy-20261210",
@@ -480,12 +480,12 @@
       "scheduledAt": "2026-12-10T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "3.7%",
       "previous": null,
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+      "publishedAt": "2026-12-10T13:30:00Z",
+      "sourceUrl": "https://www.bls.gov/news.release/archives/cpi_12102026.htm"
     },
     {
       "id": "official-dol-initial-claims-20261210",
@@ -495,11 +495,11 @@
       "scheduledAt": "2026-12-10T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "193K",
       "previous": "181K",
       "revised": null,
       "reference": "Week ending 5 Dec 2026",
-      "publishedAt": null,
+      "publishedAt": "2026-12-10T13:30:00Z",
       "sourceUrl": "https://www.dol.gov/ui/data.pdf"
     },
     {
@@ -529,8 +529,12 @@
       "previous": null,
       "revised": null,
       "reference": "New York Association for Business Economics",
-      "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-december.htm"
+      "publishedAt": "2026-12-11T19:15:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/speech/cook20261211a.htm",
+      "outcome": {
+        "en": "Cook described a resilient financial system and outlined broader engagement with outside experts and greater use of scenario analysis to examine vulnerabilities. She announced an annual financial stability conference beginning May 21, 2027.",
+        "ar": "وصفت كوك النظام المالي بأنه متين، وأوضحت توسيع التواصل مع الخبراء وزيادة استخدام تحليل السيناريوهات لدراسة مواطن الضعف. وأعلنت عن مؤتمر سنوي للاستقرار المالي يبدأ في 21 مايو 2027."
+      }
     },
     {
       "id": "official-bls-core-ppi-mom-20261215",
@@ -593,6 +597,21 @@
       "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
     },
     {
+      "id": "official-fed-bowman-monetary-policy-supervision-20261216",
+      "agency": "fed",
+      "title": "Bowman: Monetary policy and supervision and regulation",
+      "titleAr": "بومان: السياسة النقدية والإشراف والتنظيم",
+      "scheduledAt": "2026-12-16T14:00:00Z",
+      "timing": "exact",
+      "kind": "speech",
+      "actual": null,
+      "previous": null,
+      "revised": null,
+      "reference": "Yale CEO Summit, New York",
+      "publishedAt": null,
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-december.htm"
+    },
+    {
       "id": "official-dol-initial-claims-20261217",
       "agency": "dol",
       "title": "Initial jobless claims",
@@ -601,7 +620,7 @@
       "timing": "exact",
       "kind": "release",
       "actual": null,
-      "previous": null,
+      "previous": "193K",
       "revised": null,
       "reference": "Week ending 12 Dec 2026",
       "publishedAt": null,
@@ -848,5 +867,5 @@
       "sourceUrl": "https://www.bls.gov/schedule/2027/01_sched_list.htm"
     }
   ],
-  "resultsVerifiedAt": "2026-12-09T19:24:00Z"
+  "resultsVerifiedAt": "2026-12-13T17:49:49Z"
 }

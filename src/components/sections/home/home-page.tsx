@@ -1,3 +1,5 @@
+import { FREE_COURSE_SLUG, getCoursePreview, PublicCourseOutline } from "@/components/academy/public-course-outline";
+import { GuestIntro } from "@/components/sections/home/guest-intro";
 import { brandText, currencyText } from "@/components/ui/currency-text";
 import Image from "next/image";
 import { ArrowDown, ArrowLeft, ArrowRight, Brain, CheckCircle2, Coins, Play, PlayCircle, ShieldCheck, Target } from "lucide-react";
@@ -27,6 +29,8 @@ export async function HomePage({
   const academyHref = isAuthenticated ? "/academy" : `/login?redirectTo=${encodeURIComponent(`/${locale}/academy`)}`;
   const exchangeHref = isAuthenticated ? "/usdt-exchange" : `/login?redirectTo=${encodeURIComponent(`/${locale}/usdt-exchange`)}`;
   const latestLessons = lessons.slice(0, 2);
+  const preview = isAuthenticated ? null : getCoursePreview(locale);
+  const otherCourses = preview ? courses.filter(course => course.slug !== FREE_COURSE_SLUG) : courses;
   const primaryCourse = courses[0];
   const primaryCourseValue = primaryCourse ? courseSource.courseBySlug[primaryCourse.slug as keyof typeof courseSource.courseBySlug] : null;
   const learningCards = courseSource.homepage.learnCards;
@@ -40,7 +44,7 @@ export async function HomePage({
   };
 
   return (
-    <div className="alpha-home space-y-16 py-10 md:space-y-20 md:py-14">
+    <div className={cn("alpha-home space-y-16 pb-10 md:space-y-20 md:py-14", isAuthenticated ? "pt-10" : "pt-3 sm:pt-10")}>
       <section className="section-container">
         <div className="alpha-home-hero relative min-h-[430px] overflow-hidden rounded-3xl border border-white/10 bg-[#0a0a0a] md:min-h-[520px]">
           <div className="alpha-reveal-fade absolute inset-0">
@@ -68,65 +72,68 @@ export async function HomePage({
               />
             ))}
           </div>
-          <div className="relative z-10 grid min-h-[430px] content-start gap-8 p-7 md:min-h-[520px] md:grid-cols-2 md:p-12">
-            <div className="hidden md:block" />
-            <div className={`alpha-reveal-rise max-w-3xl self-start pt-4 md:pt-8 ${isRtl ? "md:ms-auto md:text-right" : "md:me-auto md:text-left"}`}>
-              <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/25 px-3 py-1.5 text-[11px] uppercase tracking-[0.2em] text-[#C9A227]">
-                <Image
-                  src="/images/brand/alpha-traders-logo.webp"
-                  alt={isRtl ? "شعار Alpha Traders للأكاديمية والسوق" : "Alpha Traders Academy & Exchange logo"}
-                  width={40}
-                  height={40}
-                  style={{ width: 40, height: 40 }}
-                  className="rounded-xl object-cover shadow-[0_4px_12px_rgba(0,0,0,0.35)]"
-                />
-                <span>{currencyText(t("badge"))}</span>
-              </div>
-              <h1 className="text-4xl font-semibold leading-tight md:text-6xl md:leading-[1.08]">
-                {currencyText(t("headlineLine1"))}
-                <br />
-                {currencyText(t("headlineLine2"))}
-              </h1>
-              <p className={`mt-4 max-w-xl text-base leading-relaxed text-white/85 md:text-lg ${isRtl ? "md:ms-auto" : ""}`}>{currencyText(t("subheadline"))}</p>
-              <div className={`alpha-reveal-fade alpha-delay-2 mt-8 flex flex-wrap gap-3 ${isRtl ? "md:justify-end" : "md:justify-start"}`}>
-                <Link href={academyHref} className={cn(buttonVariants(), "gap-2")}>
-                    {currencyText(t("startLearning"))}
-                    {isRtl ? <ArrowLeft className="h-4 w-4" /> : <ArrowRight className="h-4 w-4" />}
+          {!isAuthenticated ? (
+            <GuestIntro
+              locale={locale}
+              academy={{ href: academyHref, label: t("startLearning") }}
+              exchange={{ href: exchangeHref, label: t("exploreExchange") }}
+              founderLabel={t("watchIntro")}
+            />
+          ) : (
+            <div className="relative z-10 grid min-h-[430px] content-start gap-8 p-7 md:min-h-[520px] md:grid-cols-2 md:p-12">
+              <div className="hidden md:block" />
+              <div className={`alpha-reveal-rise max-w-3xl self-start pt-4 md:pt-8 ${isRtl ? "md:ms-auto md:text-right" : "md:me-auto md:text-left"}`}>
+                <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/25 px-3 py-1.5 text-[11px] uppercase tracking-[0.2em] text-[#C9A227]">
+                  <Image
+                    src="/images/brand/alpha-traders-logo.webp"
+                    alt={isRtl ? "شعار Alpha Traders للأكاديمية والسوق" : "Alpha Traders Academy & Exchange logo"}
+                    width={40}
+                    height={40}
+                    style={{ width: 40, height: 40 }}
+                    className="rounded-xl object-cover shadow-[0_4px_12px_rgba(0,0,0,0.35)]"
+                  />
+                  <span>{currencyText(t("badge"))}</span>
+                </div>
+                <h1 className="text-4xl font-semibold leading-tight md:text-6xl md:leading-[1.08]">
+                  {currencyText(t("headlineLine1"))}
+                  <br />
+                  {currencyText(t("headlineLine2"))}
+                </h1>
+                <p className={`mt-4 max-w-xl text-base leading-relaxed text-white/85 md:text-lg ${isRtl ? "md:ms-auto" : ""}`}>{currencyText(t("subheadline"))}</p>
+                <div className={`alpha-reveal-fade alpha-delay-2 mt-8 flex flex-wrap gap-3 ${isRtl ? "md:justify-end" : "md:justify-start"}`}>
+                  <Link href={academyHref} className={cn(buttonVariants(), "gap-2")}>
+                      {currencyText(t("startLearning"))}
+                      {isRtl ? <ArrowLeft className="h-4 w-4" /> : <ArrowRight className="h-4 w-4" />}
+                    </Link>
+                  <Link
+                    href="/founder#founder-video"
+                    aria-label={isRtl ? "شاهد فيديو مؤسس Alpha Traders" : "Watch the Alpha Traders founder video"}
+                    className="group inline-flex min-h-12 items-center gap-3 rounded-full bg-gradient-to-b from-[#FF3B30] via-[#E53935] to-[#C62828] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_12px_28px_rgba(198,40,40,0.34)] transition-all duration-300 hover:-translate-y-0.5 hover:from-[#FF5247] hover:via-[#F0443E] hover:to-[#D32F2F] hover:shadow-[0_18px_34px_rgba(229,57,53,0.42)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 focus-visible:ring-offset-2 focus-visible:ring-offset-black md:min-h-[48px] md:px-6 md:text-base"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D32F2F] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_6px_14px_rgba(0,0,0,0.26)]">
+                      <Play className="ms-0.5 h-4.5 w-4.5 fill-white text-white" aria-hidden="true" />
+                    </span>
+                    <span>{currencyText(t("watchIntro"))}</span>
                   </Link>
-                <Link
-                  href="/founder#founder-video"
-                  aria-label={isRtl ? "شاهد فيديو مؤسس Alpha Traders" : "Watch the Alpha Traders founder video"}
-                  className="group inline-flex min-h-12 items-center gap-3 rounded-full bg-gradient-to-b from-[#FF3B30] via-[#E53935] to-[#C62828] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_12px_28px_rgba(198,40,40,0.34)] transition-all duration-300 hover:-translate-y-0.5 hover:from-[#FF5247] hover:via-[#F0443E] hover:to-[#D32F2F] hover:shadow-[0_18px_34px_rgba(229,57,53,0.42)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 focus-visible:ring-offset-2 focus-visible:ring-offset-black md:min-h-[48px] md:px-6 md:text-base"
-                >
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D32F2F] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_6px_14px_rgba(0,0,0,0.26)]">
-                    <Play className="ms-0.5 h-4.5 w-4.5 fill-white text-white" aria-hidden="true" />
-                  </span>
-                  <span>{currencyText(t("watchIntro"))}</span>
-                </Link>
-                <Link
-                  href={exchangeHref}
-                  className="exchange-action-primary relative inline-flex h-11 items-center justify-center overflow-hidden rounded-full px-6 text-sm"
-                >
-                  <span className="relative z-10">{currencyText(t("exploreExchange"))}</span>
-                </Link>
+                  <Link
+                    href={exchangeHref}
+                    className="exchange-action-primary relative inline-flex h-11 items-center justify-center overflow-hidden rounded-full px-6 text-sm"
+                  >
+                    <span className="relative z-10">{currencyText(t("exploreExchange"))}</span>
+                  </Link>
+                </div>
+                <p className="mt-4 text-sm leading-7 text-white/85">{isRtl ? "تعلّمت سابقًا وبدك تشتغل على التطبيق؟ " : "Studied before and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isRtl ? "تعرّف على ICT Mentorship مع مارك" : "Explore ICT Mentorship with Mark"}</Link></p>
               </div>
-              <p className="mt-4 text-sm leading-7 text-white/85">{isRtl ? "تعلّمت سابقًا وبدك تشتغل على التطبيق؟ " : "Studied before and want to work on applying it? "}<Link href="/learn-with-mark" className="inline-flex min-h-11 items-center text-[#E5CA77] underline underline-offset-4">{isRtl ? "تعرّف على ICT Mentorship مع مارك" : "Explore ICT Mentorship with Mark"}</Link></p>
             </div>
-          </div>
+          )}
         </div>
       </section>
 
-      {!isAuthenticated ? <section className="section-container">
-        <div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0B0B0B]/80 p-5 md:flex-row md:items-center md:justify-between">
-          <div>
-            <p className="text-sm font-semibold text-white">{isRtl ? "جديد في Alpha Traders؟" : "New to Alpha Traders?"}</p>
-            <p className="mt-1 text-sm text-[#9CA3AF]">{currencyText(isRtl ? "تعلّم مجانًا أو استكشف تداول USDT / ILS." : "Learn for free or explore USDT / ILS trading.")}</p>
-          </div>
-          <Link href="/start" className={cn(buttonVariants({ variant: "secondary" }), "shrink-0")}>
-            {isRtl ? "ابدأ من هنا" : "Start Here"}
-          </Link>
+      {preview && (
+        <div className="section-container">
+          <PublicCourseOutline locale={locale} course={preview} home />
         </div>
-      </section> : null}
+      )}
 
       <TrustBar />
 
@@ -454,14 +461,14 @@ export async function HomePage({
         </Card>
       </section>
 
-      <section className="section-container grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {(!preview || otherCourses.length > 0) && <section className="section-container grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {courses.length === 0 ? (
           <Card className="col-span-full">
             <CardContent className="py-6 text-sm text-[#9CA3AF]">
               {locale === "ar" ? "لا توجد مسارات متاحة حاليًا. تحقق مرة أخرى قريبًا." : "No learning tracks available right now. Please check back soon."}
             </CardContent>
           </Card>
-        ) : courses.map((course) => (
+        ) : otherCourses.map((course) => (
           <Card key={course.id} className="h-full">
             <CardHeader>
               <CardDescription>{currencyText(formatAcademyLevel(course.level, locale === "ar" ? "ar" : "en"))}</CardDescription>
@@ -482,7 +489,7 @@ export async function HomePage({
             </CardContent>
           </Card>
         ))}
-      </section>
+      </section>}
     </div>
   );
 }

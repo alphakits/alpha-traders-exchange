@@ -1,3 +1,4 @@
+import { isHebrewGuide } from "@/lib/israel-guides";
 import createMiddleware from "next-intl/middleware";
 import { NextResponse, type NextFetchEvent } from "next/server";
 import { routing } from "@/i18n/routing";
@@ -75,6 +76,12 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
   const networkDenied = await enforceNetworkAccess(request, event);
   if (networkDenied) return networkDenied;
 
+  if (isHebrewGuide(pathname)) {
+    const headers = new Headers(request.headers);
+    headers.set(APP_PAGE_PATH_HEADER, pathname);
+    return NextResponse.next({ request: { headers } });
+  }
+
   // The bilingual recovery page is a root route, outside the locale layout.
   if (pathname === "/offline") return NextResponse.next();
 
@@ -121,6 +128,8 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
   if (requiresVerifiedEmail && hasSession && !hasVerifiedEmail) {
     const locale = pathname.startsWith("/ar/") ? "ar" : "en";
     const verifyUrl = new URL(`/${locale}/verify-email`, request.url);
+    // Keep the learning destination without exposing a lesson path or query.
+    if (/^\/(ar|en)\/academy(?:\/|$)/.test(pathname)) verifyUrl.searchParams.set("intent", "learn");
     return NextResponse.redirect(verifyUrl);
   }
 

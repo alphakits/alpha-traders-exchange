@@ -44,12 +44,12 @@ for (const role of ["BUYER", "SELLER", "OWNER"] as const) {
       db.marketplaceListings.push({ id: listingId, sellerId: seller.id, sellerDisplayName: "Synthetic receipt seller",
         photos: [], originalAmount: "1500", availableAmount: "1500", price: "3.20", currency: "ILS", network: "TRC20",
         paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"], bankName: "Bank Hapoalim",
-        minimumTrade: "100", maximumTrade: "1500", sellerDescription: "Synthetic private receipt fixture",
+        minimumTrade: "200", maximumTrade: "1500", sellerDescription: "Synthetic private receipt fixture",
         responseTime: "5 min", status: "active", approvalStatus: "approved",
         expiresAt: new Date(Date.now() + 72 * 60 * 60_000).toISOString(), createdAt: now, updatedAt: now });
       const trade = { id: requestId, tradeId: `${requestId}-trade`, displayNumber: 9920,
         listingId, sellerId: seller.id, buyerId: buyer.id, buyerName: "Synthetic buyer",
-        usdtAmount: "100", pricePerUsdt: "3.20", fiatAmount: "323.20", currency: "ILS", network: "TRC20",
+        usdtAmount: "200", pricePerUsdt: "3.20", fiatAmount: "646.40", currency: "ILS", network: "TRC20",
         paymentMethod: "Bank Transfer", status: "accepted", timeline: [], acceptedAt: now, createdAt: now, updatedAt: now,
       } as PurchaseRequest;
       db.purchaseRequests.push(trade);

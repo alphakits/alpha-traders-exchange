@@ -76,6 +76,31 @@ describe("verify email resend route", () => {
     expect(payload.message).toBe("If the account exists and is unverified, a new verification email has been sent.");
   });
 
+  it.each([
+    ["en", "learn", "/en/academy"],
+    ["ar", "learn", "/ar/academy"],
+    ["en", "mentorship", "/en/learn-with-mark"],
+    ["ar", "mentorship", "/ar/learn-with-mark"],
+    ["en", "unknown", null],
+    ["ar", "https://outside.test", null],
+    ["en", ["learn"], null],
+  ] as const)("uses only fixed %s learning destinations when resending with intent %j", async (locale, intent, path) => {
+    const login = `https://www.alphatraders.co.il/${locale}/login`;
+    mocks.inferLocaleFromRequest.mockReturnValue(locale);
+    mocks.getSupabaseEmailRedirectUrl.mockReturnValue(login);
+    const email = "learner@example.test";
+    const response = await POST(new NextRequest("http://localhost/api/auth/verify-email/resend", {
+      method: "POST",
+      body: JSON.stringify({ email, intent, redirectTo: "https://outside.test" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.resend).toHaveBeenCalledWith({
+      type: "signup",
+      email,
+      options: { emailRedirectTo: path ? `${login}?redirectTo=${encodeURIComponent(path)}` : login },
+    });
+  });
+
   it("keeps the Arabic page locale ahead of an English browser for email content and links", async () => {
     mocks.inferLocaleFromRequest.mockImplementation((request: NextRequest) => (
       resolveSupportedRequestLocale(request.headers)

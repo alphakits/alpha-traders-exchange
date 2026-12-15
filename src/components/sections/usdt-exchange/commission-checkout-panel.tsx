@@ -60,7 +60,7 @@ function valid(value: unknown): value is CheckoutState {
   if (state.carriedShortfallUsdt !== undefined && (!Number.isFinite(state.carriedShortfallUsdt) || state.carriedShortfallUsdt < 0)) return false;
   if (state.legacyPaymentInstructionsRetired !== undefined && typeof state.legacyPaymentInstructionsRetired !== "boolean") return false;
   if (state.legacyPaymentInstructionsRetired && (state.checkout && !state.checkout.onchainRoute
-    || (state.status === "ready" && state.allowedNewNetworks === undefined))) return false;
+    || (state.status === "ready" && state.pendingCount !== 0 && state.allowedNewNetworks === undefined))) return false;
   if (state.allowedNewNetworks !== undefined && (!Array.isArray(state.allowedNewNetworks)
     || new Set(state.allowedNewNetworks).size !== state.allowedNewNetworks.length
     || state.allowedNewNetworks.some(network => !paymentNetworks.includes(network)))) return false;
@@ -91,13 +91,19 @@ export function CommissionCheckoutPanel(props: PanelProps) {
   const session = useOptionalCanonicalSession();
   // Account changes must discard the previous seller's amounts and requests.
   return <CheckoutContent key={session ? session.user?.id ?? "signed-out" : "server-authorized"}
-    {...props} sessionAvailable={!session || Boolean(session.user)} />;
+    {...props} sellerId={session?.user?.id} sessionAvailable={!session || Boolean(session.user)} />;
 }
-function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }: PanelProps & { sessionAvailable: boolean }) {
+function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable, sellerId }: PanelProps & { sessionAvailable: boolean; sellerId?: string }) {
+  // Save just the seller's unsubmitted network choice. The server alone supplies
+  // issued instructions, balances, verification and switches on every return.
+  const preferenceKey = sellerId ? "alpha:commission:network:" + sellerId : null;
+  const restored = useRef(false);
+  const lastCheckoutId = useRef<string | null>(null);
   const [data, setData] = useState<CheckoutState | null>(null);
   const [network, setNetwork] = useState<PaymentNetwork>("TRC20");
   const [amount, setAmount] = useState("");
-  const [notSent, setNotSent] = useState(false);
+  const [confirmedNetwork, setConfirmedNetwork] = useState<PaymentNetwork | null>(null);
+  const notSent = confirmedNetwork === network;
   const [editingCheckoutId, setEditingCheckoutId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -174,7 +180,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
     const current = mutation.current;
     mutation.current = null;
     current?.abort();
-    setAuthorized(false); setData(null); setAmount(""); setNotSent(false); setEditingCheckoutId(null); setCopied(""); setBusy(false); setChecking(false);
+    setAuthorized(false); setData(null); setAmount(""); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied(""); setBusy(false); setChecking(false);
     lastTotalDue.current = null;
     setError(isAr ? "سجّل الدخول بحساب البائع." : "Sign in with your seller account.");
   }, [cancelRead, isAr]);
@@ -194,17 +200,33 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
         deny();
         return;
       }
-      if (!response.ok || !valid(value)) throw new Error("unavailable");
+      if (!response.ok || !valid(value) || (sellerId && value.checkout && value.checkout.sellerId !== sellerId)) throw new Error("unavailable");
       const totalChanged = lastTotalDue.current !== value.totalDueUsdt;
       lastTotalDue.current = value.totalDueUsdt;
       setData(value); setError("");
       const allowed = value.allowedNewNetworks;
-      if (allowed?.length) setNetwork(current => allowed.includes(current) ? current : allowed[0]!);
+      const checkoutId = value.checkout?.id ?? null;
+      if (totalChanged || checkoutId !== lastCheckoutId.current || value.verificationCode || allowed?.length === 0) {
+        setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
+      }
+      lastCheckoutId.current = checkoutId;
+      if (preferenceKey && (checkoutId || !value.pendingCount)) {
+        try { window.localStorage.removeItem(preferenceKey); } catch { /* Optional preference. */ }
+      }
+      if (allowed === undefined || allowed.length > 0) {
+        const choices = allowed ?? paymentNetworks.slice(0, 2);
+        let draft: PaymentNetwork | null = null;
+        if (!restored.current && preferenceKey && !checkoutId && value.pendingCount) {
+          try { draft = window.localStorage.getItem(preferenceKey) as PaymentNetwork | null; } catch { /* Private browsing. */ }
+        }
+        restored.current = true;
+        setNetwork(current => draft && choices.includes(draft) ? draft : choices.includes(current) ? current : choices[0]!);
+      }
       setAmount((previous) => totalChanged ? commissionAmountInput(value.totalDueUsdt) : previous || commissionAmountInput(value.totalDueUsdt));
     } catch {
-      if (mounted.current && controller.current === current) { setData(null); setError(isAr ? "تعذر تحديث حالة الدفع. لا ترسل دفعة أخرى؛ أعد المحاولة." : "Payment status is unavailable. Do not send another payment; retry the status check."); }
+      if (mounted.current && controller.current === current) { setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied(""); setError(isAr ? "تعذر تحديث حالة الدفع. لا ترسل دفعة أخرى؛ أعد المحاولة." : "Payment status is unavailable. Do not send another payment; retry the status check."); }
     } finally { if (controller.current === current) { controller.current = null; if (mounted.current) setChecking(false); } }
-  }, [deny, isAr]);
+  }, [deny, isAr, preferenceKey, sellerId]);
   useEffect(() => {
     mounted.current = true; setBusy(false);
     if (!authorizedRef.current) deny();
@@ -213,12 +235,28 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       if (document.hidden || navigator.onLine === false) cancelRead();
       else void refresh();
     };
+    const balanceChanged = () => {
+      // Only a new authenticated GET can change the displayed receipt. Drop
+      // any in-flight read that might still show the previous payment details.
+      if (mutation.current) return;
+      cancelRead();
+      poll();
+    };
+    const resume = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
+      balanceChanged();
+    };
+    window.addEventListener("pageshow", resume);
     const timer = setInterval(poll, 30_000);
+    window.addEventListener("alpha-commission-changed", balanceChanged);
     window.addEventListener("focus", poll); document.addEventListener("visibilitychange", poll);
     window.addEventListener("online", poll); window.addEventListener("offline", poll);
     window.addEventListener("alpha-auth-signed-out", deny);
     return () => {
       mounted.current = false; clearInterval(timer);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("alpha-commission-changed", balanceChanged);
       window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll);
       window.removeEventListener("online", poll); window.removeEventListener("offline", poll);
       window.removeEventListener("alpha-auth-signed-out", deny);
@@ -227,9 +265,17 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
     };
   }, [cancelRead, deny, refresh]);
   const allowedNetworks: readonly PaymentNetwork[] = data?.allowedNewNetworks ?? ["TRC20", "BEP20"];
-  const changingNetwork = Boolean(data?.checkout && allowedNetworks.some(id => id !== data.checkout?.network) && editingCheckoutId === data.checkout.id && data.canChangeNetwork === true);
+  const changingNetwork = Boolean(data?.status === "waiting" && !data.verificationCode && data.checkout && allowedNetworks.some(id => id !== data.checkout?.network) && editingCheckoutId === data.checkout.id && data.canChangeNetwork === true);
+  const chooseNetwork = (next: PaymentNetwork) => {
+    if (busy || !allowedNetworks.includes(next)) return;
+    if (next !== network) setConfirmedNetwork(null);
+    setNetwork(next);
+    if (preferenceKey && !data?.checkout) {
+      try { window.localStorage.setItem(preferenceKey, next); } catch { /* Checkout works without storage. */ }
+    }
+  };
   async function create() {
-    if (mutation.current || !data || !notSent || !authorizedRef.current || (data.checkout && !changingNetwork) || navigator.onLine === false) return;
+    if (mutation.current || !data || data.verificationCode || !notSent || !authorizedRef.current || (data.checkout && !changingNetwork) || navigator.onLine === false) return;
     if (!allowedNetworks.includes(network) || (changingNetwork && network === data.checkout?.network)) return;
     cancelRead();
     const current = new AbortController(); mutation.current = current;
@@ -262,7 +308,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       if (mounted.current && mutation.current === current && authorizedRef.current) {
         mutation.current = null;
         if (reconcile) {
-          setData(null); setNotSent(false); setEditingCheckoutId(null); setCopied("");
+          setData(null); setConfirmedNetwork(null); setEditingCheckoutId(null); setCopied("");
           setError(isAr ? "جارٍ التحقق من حالة الدفع. لا ترسل دفعة أخرى." : "Checking the payment status. Do not send another payment.");
           await refresh();
           if (mounted.current && authorizedRef.current && mutationError) setError(mutationError);
@@ -281,14 +327,15 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
   const formatAmount = (value: number) => `${formatMoneyAmount(value)} USDT`;
   const controls = "w-full rounded-xl border border-white/15 bg-slate-950/80 px-4 py-3 text-white outline-none transition-colors focus:border-sky-300/70 focus:ring-2 focus:ring-sky-300/15 disabled:opacity-50";
   const isPaid = data?.status === "paid" && data.pendingCount === 0;
+  const isEmpty = data?.status === "ready" && data.pendingCount === 0;
   const confirmation = isPaid ? data.lastPayment?.confirmation : undefined;
-  const canChooseAnotherNetwork = Boolean(checkout && allowedNetworks.some(id => id !== checkout.network) && data?.canChangeNetwork === true);
+  const canChooseAnotherNetwork = Boolean(checkout && data?.status === "waiting" && !data.verificationCode && allowedNetworks.some(id => id !== checkout.network) && data?.canChangeNetwork === true);
   const chainName = (value: PaymentNetwork) => ({ TRC20: "TRON", BEP20: "BNB Smart Chain", ERC20: "Ethereum" })[value];
   const beginNetworkChange = () => {
     if (!checkout || busy || !canChooseAnotherNetwork) return;
     setEditingCheckoutId(checkout.id);
     setNetwork(allowedNetworks.includes(checkout.network) ? checkout.network : allowedNetworks[0]!);
-    setNotSent(false);
+    setConfirmedNetwork(null);
     setCopied("");
     setError("");
   };
@@ -298,8 +345,10 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
     <header className="flex items-center gap-3">
       <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-sky-200/15 bg-sky-200/10 text-xl">{isPaid ? "✨" : "💳"}</span>
       <div className="min-w-0">
-        <h1 className="text-xl font-bold sm:text-2xl">{isPaid ? (data.lastPayment ? message("Payment complete", "اكتمل الدفع") : message("No commission due", "لا توجد عمولة مستحقة")) : message("Pay commission", "دفع العمولة")}</h1>
-        <p className="mt-1 text-xs leading-5 text-slate-400">{isPaid ? message("Your commission is up to date.", "عمولاتك مسددة حاليًا.") : message("Choose your network. Pay once. We'll confirm it here.", "اختر الشبكة، ادفع مرة واحدة، والتأكيد يظهر هنا.")}</p>
+        <h1 className="text-xl font-bold sm:text-2xl">{isPaid && data.lastPayment ? message("Payment complete", "اكتمل الدفع") : isPaid || isEmpty ? message("No commission due", "لا توجد عمولة مستحقة") : message("Pay commission", "دفع العمولة")}</h1>
+        <p className="mt-1 text-xs leading-5 text-slate-400">{isPaid || isEmpty ? message("Your commission is up to date.", "عمولاتك مسددة حاليًا.") : data?.verificationCode ? message("We’re checking your payment. Do not send again.", "نتحقق من دفعتك. لا تُعد الإرسال.")
+          : checkout && !changingNetwork ? message("Already sent? Wait for confirmation. Do not send again.", "أرسلت الدفعة؟ انتظر التأكيد ولا تُعد الإرسال.")
+          : message("Choose a network and confirm you haven’t sent payment to see the wallet address.", "اختر الشبكة وأكّد أنك لم ترسل الدفعة بعد لعرض عنوان المحفظة.")}</p>
       </div>
     </header>
     {error ? <p role="alert" className="rounded-xl border border-amber-300/25 bg-amber-300/5 p-3 text-sm leading-6 text-amber-100">{currencyText(error)}</p> : null}
@@ -307,7 +356,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       {message("Unapplied credit from corrected trades", "رصيد دائن غير مستخدم من صفقات مصححة")} · <bdi dir="ltr">{formatCommissionAmount(data.correctionCreditUsdt!)} USDT</bdi>
     </p> : null}
     {!data && !error ? <p role="status" className="rounded-xl bg-white/5 p-4 text-sm">{message("Loading your commissions…", "جارٍ تحميل العمولات…")}</p> : null}
-    {data && !isPaid ? <ol aria-label={message("Payment steps", "خطوات الدفع")} className="grid grid-cols-3 gap-2 text-center text-xs">
+    {data && !isPaid && !isEmpty ? <ol aria-label={message("Payment steps", "خطوات الدفع")} className="grid grid-cols-3 gap-2 text-center text-xs">
       {[message("1 · Network", "١ · الشبكة"), message("2 · Payment", "٢ · الدفع"), message("3 · Confirmed", "٣ · التأكيد")].map((label, index) => <li key={index}
         aria-current={index === (checkout && !changingNetwork ? 1 : 0) ? "step" : undefined}
         className={index === (checkout && !changingNetwork ? 1 : 0) ? "rounded-xl border border-sky-300/25 bg-sky-300/10 px-2 py-2.5 font-semibold text-sky-100" : "rounded-xl border border-white/5 bg-white/[0.025] px-2 py-2.5 text-slate-400"}>{label}</li>)}
@@ -337,7 +386,7 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       </div>
       <Link href={`/${isAr ? "ar" : "en"}/usdt-exchange#create-listing`} className="mt-5 flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-300 px-4 py-3 text-center font-bold text-slate-950 transition-colors hover:bg-emerald-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-200">{message("Continue selling", "متابعة البيع")}</Link>
     </section> : null}
-    {data && !isPaid ? <section className="space-y-4" data-testid="commission-balance-summary">
+    {data && !isPaid && !isEmpty ? <section className="space-y-4" data-testid="commission-balance-summary">
       {!checkout || data.status === "changed" || changingNetwork ? <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-2xl bg-white/[0.035] px-4 py-4">
         <span className="text-sm text-slate-300">{message("Total due", "الإجمالي المستحق")}</span>
         <strong className="currency-money text-2xl font-bold text-emerald-200" dir="ltr">{formatAmount(data.totalDueUsdt)}</strong>
@@ -345,21 +394,30 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
       {!checkout && data.pendingCount > 0 && allowedNetworks.length === 0 ? <p role="status" className="rounded-xl border border-amber-300/20 p-4 text-sm leading-6">{message("Your existing fee instructions need review. Keep your original receipt and wait before sending a payment.", "تحتاج تعليمات العمولات الحالية إلى مراجعة. احتفظ بالإيصال الأصلي وانتظر قبل إرسال أي دفعة.")}</p> : null}
       {data.status === "changed" ? <p role="alert" className="rounded-xl border border-amber-300/20 p-4 text-sm leading-6">{currencyText(message("The amount due changed. Check your original payment. Do not send again.", "تغيّر المبلغ المستحق. راجع دفعتك الأصلية. لا تُعد الإرسال."))}</p> : null}
       {data.verificationCode && data.status !== "waiting" ? <p role="status" className="rounded-xl border border-amber-300/20 p-3 text-sm">{currencyText(data.verificationCode === "receipt_pending" ? message("Payment found. Waiting for network confirmation. Do not send again.", "وُجدت الدفعة. ننتظر تأكيد الشبكة. لا تُعد الإرسال.") : data.verificationCode === "verification_unavailable" ? message("Verification is delayed. We will keep checking. Do not send again.", "تأخر التحقق. نواصل الفحص. لا تُعد الإرسال.") : message("Payment needs review. Check the original amount, network, and address. Do not pay again.", "تحتاج الدفعة للمراجعة. راجع المبلغ والشبكة والعنوان الأصلي. لا تدفع مجددًا."))}</p> : null}
-      {(!checkout || changingNetwork) && data.pendingCount > 0 && allowedNetworks.length > 0 ? <form className="space-y-4" onSubmit={event => { event.preventDefault(); void create(); }}>
+      {!data.verificationCode && (!checkout || changingNetwork) && data.pendingCount > 0 && allowedNetworks.length > 0 ? <form className="space-y-4" onSubmit={event => { event.preventDefault(); void create(); }}>
         {changingNetwork ? <p className="rounded-xl bg-sky-300/5 p-3 text-sm leading-6 text-slate-200">{message("Choose the correct network before sending. The receiving address and exact payment amount will update.", "اختر الشبكة الصحيحة قبل الإرسال. سيتم تحديث عنوان الاستلام والمبلغ الدقيق.")}</p> : null}
-        <div className={changingNetwork ? "" : "grid gap-4 sm:grid-cols-2"}>
-          <label className="block text-sm text-slate-200">{message("Network", "الشبكة")}<span className="relative mt-2 block">
-            <select className={controls + " appearance-none pe-10"} style={{ colorScheme: "dark" }} value={network} disabled={busy} onChange={event => setNetwork(event.target.value as PaymentNetwork)}>
+        <div className="space-y-3">
+          {allowedNetworks.length > 1 ? <div className="flex gap-2" role="group" aria-label={message("Available networks", "الشبكات المتاحة")}>
+            {allowedNetworks.map(id => <button key={id} type="button" disabled={busy} aria-pressed={network === id}
+              onClick={() => chooseNetwork(id)} dir="ltr"
+              className={"min-h-12 min-w-0 flex-1 rounded-xl border px-1 py-2 text-sm font-bold " + (network === id
+                ? "border-sky-300 bg-sky-300/15 text-sky-100" : "border-white/15 bg-white/[0.03] text-slate-300")}>
+              {network === id ? <CircleCheck aria-hidden="true" className="me-1 inline h-4 w-4" /> : null}{id}
+            </button>)}
+          </div> : null}
+          {allowedNetworks.length > 1 ? <p className="text-center text-sm text-sky-100" dir="ltr">USDT · {chainName(network)} · {network}</p> : null}
+          <label className={allowedNetworks.length > 1 ? "sr-only focus-within:not-sr-only" : "block text-sm text-slate-200"}>{message("Network", "الشبكة")}<span className="relative mt-2 block">
+            <select className={controls + " appearance-none pe-10"} style={{ colorScheme: "dark" }} value={network} disabled={busy} onChange={event => chooseNetwork(event.target.value as PaymentNetwork)}>
               {allowedNetworks.map(id => <option key={id} value={id}>USDT · {id} · {chainName(id)}</option>)}
             </select><ChevronDown aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-300" />
           </span></label>
           {!changingNetwork ? <label className="block text-sm text-slate-200">{currencyText(message("Amount to receive (USDT)", "مبلغ الاستلام (USDT)"))}<GroupedDecimalInput className={controls + " currency-money mt-2"} value={amount} onValueChange={setAmount} maxIntegerDigits={9} maxFractionDigits={6} required disabled={busy} /></label> : null}
         </div>
-        <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl bg-white/[0.025] px-3 py-2 text-sm text-slate-200"><input type="checkbox" className="h-5 w-5 shrink-0 rounded accent-sky-300" checked={notSent} disabled={busy} onChange={event => setNotSent(event.target.checked)} />{message("I have not sent this payment yet.", "لم أرسل هذه الدفعة بعد.")}</label>
+        <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-sky-300/30 bg-sky-300/5 px-3 py-2 text-sm text-sky-100"><input type="checkbox" className="h-5 w-5 shrink-0 rounded accent-sky-300" checked={notSent} disabled={busy} onChange={event => setConfirmedNetwork(event.target.checked ? network : null)} />{message("I have not sent this payment yet.", "لم أرسل هذه الدفعة بعد.")}</label>
         <button type="submit" className="exchange-action-primary min-h-12 w-full rounded-xl px-5 py-3 font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45" disabled={busy || !notSent || (changingNetwork ? network === checkout?.network : !amount)}>{busy ? message("Preparing…", "جارٍ الإنشاء…") : changingNetwork ? message("Update payment network", "تحديث شبكة الدفع") : message("Get payment instructions", "عرض تعليمات الدفع")}</button>
-        {changingNetwork ? <button type="button" className="exchange-action-secondary min-h-11 w-full rounded-xl border border-white/15 px-4 py-3" disabled={busy} onClick={() => { setEditingCheckoutId(null); setNotSent(false); setError(""); }}>{message("Keep current network", "الإبقاء على الشبكة الحالية")}</button> : null}
+        {changingNetwork ? <button type="button" className="exchange-action-secondary min-h-11 w-full rounded-xl border border-white/15 px-4 py-3" disabled={busy} onClick={() => { setEditingCheckoutId(null); setConfirmedNetwork(null); setError(""); }}>{message("Keep current network", "الإبقاء على الشبكة الحالية")}</button> : null}
       </form> : null}
-      {checkout && data.status === "waiting" && !changingNetwork ? <section className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.025]">
+      {checkout && data.status === "waiting" && !changingNetwork ? <section data-testid="commission-instructions" className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.025]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
           <span className="inline-flex items-center gap-2 text-sm font-medium"><Wallet aria-hidden="true" className="h-4 w-4 text-sky-200" /><bdi dir="ltr">{chainName(checkout.network)} · {checkout.network}</bdi></span>
           {canChooseAnotherNetwork ? <button type="button" className="exchange-action-secondary min-h-11 rounded-lg px-3 py-2 text-sm" disabled={busy} onClick={beginNetworkChange}>{message("Change network", "تغيير الشبكة")}</button> : <span className="text-xs text-slate-400">{message("USDT only", "USDT فقط")}</span>}
@@ -378,14 +436,14 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
             </button>
           </div>
           <div>
-            <p className="mb-2 text-xs text-slate-400">{message("Receiving address", "عنوان الاستلام")}</p>
-            <p className="break-all rounded-xl border border-white/5 bg-black/20 p-3 font-mono text-sm leading-6 text-slate-100" dir="ltr">{data.walletAddress}</p>
+            <p className="mb-2 text-xs text-slate-400">{message("Receiving address", "عنوان الاستلام")} · <bdi dir="ltr">USDT {checkout.network}</bdi></p>
+            <p className="select-all break-all rounded-xl border border-white/5 bg-black/20 p-3 font-mono text-sm leading-6 text-slate-100" dir="ltr">{data.walletAddress}</p>
           </div>
           <button type="button" className="exchange-action-primary flex min-h-12 w-full items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold" onClick={() => void copy(data.walletAddress ?? "", "wallet")}>
             {copied === "wallet" ? <CircleCheck aria-hidden="true" className="h-4 w-4" /> : <Copy aria-hidden="true" className="h-4 w-4" />}
             {copied === "wallet" ? message("Copied", "تم النسخ") : message("Copy receiving address", "نسخ عنوان الاستلام")}
           </button>
-          <p className="text-xs leading-5 text-slate-400">{message("Use this network and cover your wallet's transfer fee. Send one payment only.", "استخدم هذه الشبكة وتحمّل رسوم التحويل في محفظتك. أرسل دفعة واحدة فقط.")}</p>
+          <p className="text-xs leading-5 text-slate-400">{data.verificationCode ? message("Payment under review. Do not send again.", "الدفعة قيد المراجعة. لا تُعد الإرسال.") : message("Use this network and cover your wallet's transfer fee. Send one payment only.", "استخدم هذه الشبكة وتحمّل رسوم التحويل في محفظتك. أرسل دفعة واحدة فقط.")}</p>
         </div>
       </section> : null}
     </section> : null}
@@ -429,10 +487,10 @@ function CheckoutContent({ isAr, embedded = false, onSettled, sessionAvailable }
         <div className="flex flex-wrap justify-between gap-2"><dt>{currencyText(message("Amount received", "المبلغ المستلم"))}</dt><dd className="currency-money" dir="ltr">{formatAmount(data.lastPayment.receivedUsdt)}</dd></div>
         <div className="flex flex-wrap justify-between gap-2"><dt>{currencyText(message("Remaining amount", "المبلغ المتبقي"))}</dt><dd className="currency-money" dir="ltr">{formatAmount(data.lastPayment.carriedUsdt)}</dd></div>
       </dl> : null}
-      {!isPaid ? <CommissionNetworkFeeNotice isAr={isAr} receiveAmountUsdt={checkout ? checkout.expectedMicros / 1e6 : data?.totalDueUsdt ?? 0} /> : null}
+      {!isPaid && !isEmpty ? <CommissionNetworkFeeNotice isAr={isAr} receiveAmountUsdt={checkout ? checkout.expectedMicros / 1e6 : data?.totalDueUsdt ?? 0} /> : null}
       <p>{currencyText(message(`Up to ${COMMISSION_TOLERANCE_USDT} USDT above or below the combined total is accepted after verification. Any unpaid difference carries forward to the next commission. Ambiguous payments need review. Copy the final amount, including its decimal reference.`, `يُقبل فرق حتى ${COMMISSION_TOLERANCE_USDT} USDT زيادة أو نقصانًا عن الإجمالي بعد التحقق. يُرحّل أي فرق غير مدفوع إلى العمولة التالية. الدفعات غير الواضحة تحتاج للمراجعة. انسخ المبلغ النهائي بكامل كسوره.`))}</p>
       <p>{currencyText(message("Matching payments settle automatically. No screenshot, transaction ID, or owner approval is needed. Do not send a top-up while waiting.", "تُسوّى الدفعات المطابقة تلقائيًا دون صورة أو معرّف معاملة أو موافقة المالك. لا ترسل مبلغًا إضافيًا أثناء الانتظار."))}</p>
-      {checkout?.roundedMicros && data?.status === "waiting" && !changingNetwork ? <div className="space-y-2 rounded-xl bg-white/5 p-3">
+      {checkout?.roundedMicros && !data?.verificationCode && data?.status === "waiting" && !changingNetwork ? <div className="space-y-2 rounded-xl bg-white/5 p-3">
         <h3 className="font-semibold">{message("Need a whole-number amount?", "تحتاج مبلغًا بدون كسور؟")}</h3>
         <p>{currencyText(message("The platform can receive this reserved amount instead. Cover the network fee. Send only one payment.", "يمكن أن تستلم المنصة هذا المبلغ المحجوز بدلًا منه. تحمّل رسوم الشبكة وأرسل دفعة واحدة فقط."))}</p>
         <p className="currency-money text-xl font-bold" dir="ltr">{formatMoneyAmount((checkout.roundedMicros / 1e6).toFixed(0))} USDT</p>

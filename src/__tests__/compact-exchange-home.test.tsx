@@ -92,6 +92,107 @@ afterEach(async () => {
   Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
 });
 
+describe("buyer request limits", () => {
+  function prepareMarket(rejection?: string) {
+    user = { ...buyer, emailVerified: true, isPhotoVerified: true, adultConfirmed: true };
+    const listings = ["A", "A", "B", "C", "D"].map((seller, index) => ({
+      id: `buyer-limit-${index}`, sellerId: `seller-${seller}`, sellerDisplayName: `AT-${seller}`,
+      originalAmount: "1000", availableAmount: "1000", minimumTrade: "200", maximumTrade: "1000",
+      price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer",
+      paymentMethods: ["Bank Transfer"], sellerDescription: "", photos: [], responseTime: "5 minutes",
+      status: "active", approvalStatus: "approved", createdAt: trade.createdAt, updatedAt: trade.updatedAt,
+    }));
+    requests = [
+      { ...trade, id: "request-a", sellerId: "seller-A", listingId: listings[0]!.id, status: "pending", priceMode: "buyer_offer" },
+      { ...trade, id: "request-b", sellerId: "seller-B", listingId: listings[2]!.id, status: "payment_sent" },
+      { ...trade, id: "cancelled-c", sellerId: "seller-C", status: "cancelled" },
+      { ...trade, id: "somebody-else", sellerId: "seller-C", buyerId: "different-buyer" },
+      { ...trade, id: "sale", sellerId: buyer.id, buyerId: "different-buyer" },
+    ];
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    const submitted = vi.fn();
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/alpha-exchange/listings") return Promise.resolve(Response.json({ listings }));
+      if (String(input) === "/api/alpha-exchange/purchase-requests" && init?.method === "POST") {
+        submitted(JSON.parse(String(init.body)));
+        return Promise.resolve(Response.json({ code: rejection, details: { purchaseRequestId: "server-request" } }, { status: 409 }));
+      }
+      return fallback(input, init);
+    }));
+    return submitted;
+  }
+
+  it.each([[390, "ar"], [1440, "en"]] as const)("counts an open price offer across every listing of its seller and reopens capacity after cancellation (%dpx, %s)", async (width, locale) => {
+    viewportWidth = width;
+    const ar = locale === "ar";
+    const submitted = prepareMarket();
+    render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
+    await screen.findByText(ar ? "2 من 3 طلبات شراء مفتوحة" : "2 of 3 purchase requests open", {}, { timeout: 10000 });
+    const card = (index: number) => within(document.getElementById(`listing-buyer-limit-${index}`)!);
+    const buy = ar ? /شراء USDT من/ : /Buy USDT from/;
+    const offer = ar ? /تقديم عرض سعر إلى/ : /Make a price offer to/;
+    for (const index of [0, 1, 2]) {
+      expect(card(index).queryByRole("button", { name: buy })).toBeNull();
+      expect(card(index).queryByRole("button", { name: offer })).toBeNull();
+      expect(card(index).getByRole("link", { name: ar ? "فتح الطلب الحالي" : "Open existing request" }).getAttribute("href"))
+        .toBe(index === 2 ? "/trade-room/request-b" : "/trade-room/request-a");
+    }
+    expect(card(3).getByRole("button", { name: buy })).toBeTruthy();
+    fireEvent.click(card(3).getByRole("button", { name: offer }));
+    await waitFor(() => expect(document.getElementById("buyer-offered-price")).toBeTruthy());
+    requests = [...requests, { ...trade, id: "request-d", sellerId: "seller-D", status: "accepted" }];
+    await act(async () => { fireEvent.focus(window); });
+    const dialog = within(screen.getByRole("dialog"));
+    const viewAll = ar ? "عرض مشترياتي" : "View my purchases";
+    expect((await dialog.findByRole("link", { name: viewAll })).getAttribute("href")).toBe("/trades?side=buyer");
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: ar ? "العودة إلى العروض" : "Back to listings" }));
+    expect(card(3).getByRole("link", { name: viewAll }).getAttribute("href")).toBe("/trades?side=buyer");
+    expect(card(3).queryByRole("button", { name: buy })).toBeNull();
+    requests = [...requests.slice(0, -1), { ...trade, id: "request-d", sellerId: "seller-D", status: "cancelled" }];
+    await act(async () => { fireEvent.focus(window); });
+    expect(await card(3).findByRole("button", { name: buy })).toBeTruthy();
+    expect(submitted).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
+  });
+
+  it.each(["ACTIVE_TRADE_EXISTS", "PURCHASE_REQUEST_ALREADY_SUBMITTED"])("submits a third distinct seller request and handles a concurrent %s without a forced redirect", async code => {
+    const submitted = prepareMarket(code);
+    render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
+    await screen.findByText("2 of 3 purchase requests open", {}, { timeout: 10000 });
+    const card = within(document.getElementById("listing-buyer-limit-3")!);
+    const offer = code === "PURCHASE_REQUEST_ALREADY_SUBMITTED";
+    fireEvent.click(card.getByRole("button", { name: offer ? /Make a price offer to/ : /Buy USDT from/ }));
+    fireEvent.change(await screen.findByPlaceholderText(/wallet address/i), { target: { value: "TMDgWpi2huECqaoR6e71ttEiVyV34HUtr8" } });
+    if (offer) fireEvent.change(screen.getByLabelText(/Your Price per USDT/), { target: { value: "3.10" } });
+    fireEvent.submit(document.getElementById("buy-usdt-form")!);
+    expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ listingId: "buyer-limit-3", priceMode: offer ? "buyer_offer" : "listing_price" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const action = await dialog.findByRole("link", { name: offer ? "Open existing request" : "View my purchases" });
+    expect(action.getAttribute("href")).toBe(offer ? "/trade-room/server-request" : "/trades?side=buyer");
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    expect(submitted).toHaveBeenCalledOnce();
+    expect(push).not.toHaveBeenCalled();
+    expect(assignDocument).not.toHaveBeenCalled();
+  });
+
+  it("shows all open purchases on phones and guards seller-profile deep links", async () => {
+    viewportWidth = 390;
+    const submitted = prepareMarket();
+    window.history.replaceState({}, "", "/en/usdt-exchange?listing=buyer-limit-1");
+    render(<UsdtExchangePage locale="en" initialSessionUser={user} />);
+    const dialog = within(await screen.findByRole("dialog", {}, { timeout: 10000 }));
+    expect((await dialog.findByRole("link", { name: "Open existing request" })).getAttribute("href")).toBe("/trade-room/request-a");
+    expect(document.getElementById("buy-usdt-form")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Back to listings" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Active Trades:/ }));
+    expect(push).toHaveBeenCalledWith("/trades?side=buyer");
+    expect(assignDocument).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+});
+
 describe("compact Exchange home", () => {
   it.each([
     ["buyer", 1440, "en"], ["buyer", 390, "ar"],
@@ -305,7 +406,7 @@ describe("compact Exchange home", () => {
     requests = [];
     user = { ...buyer, emailVerified: true };
     const listing = { id: "direct-link-listing", sellerId: "direct-link-seller", sellerDisplayName: "AT-Direct", photos: [],
-      originalAmount: "1000", availableAmount: "127.053412", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"],
+      originalAmount: "1000", availableAmount: "227.053412", price: "3.20", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", paymentMethods: ["Bank Transfer"],
       minimumTrade: "100", maximumTrade: "1000", sellerDescription: "", responseTime: "5 minutes", status: "active", approvalStatus: "approved",
       createdAt: "2026-09-22T10:00:00.000Z", updatedAt: "2026-09-22T10:00:00.000Z" };
     const fallback = vi.mocked(fetch).getMockImplementation()!;
@@ -321,7 +422,9 @@ describe("compact Exchange home", () => {
     expect(new URLSearchParams(window.location.search).has("listing")).toBe(false);
     const card = document.getElementById("listing-direct-link-listing")!;
     expect(Boolean(card.querySelector("details"))).toBe(width < 1024);
-    expect(card.querySelector(".compact-listing__details")?.textContent).toContain("100 – 127.053412 USDT");
+    const limits = card.querySelector(".listing-trade-limits");
+    expect(limits?.textContent).toContain("200 – 227.053412 USDT");
+    expect(limits?.closest("details")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: locale === "ar" ? /تقديم عرض سعر إلى/ : /Make a price offer to/ }));
     await waitFor(() => expect(document.getElementById("buyer-offered-price")).toBeTruthy());
     expect((document.getElementById("buyer-offered-price") as HTMLInputElement).value).toBe("3.19");

@@ -41,7 +41,7 @@ const context = () => ({ params: Promise.resolve({ listingId: "listing-own" }) }
 function request(method: Method, expectedUserId?: string) {
   const body = method === "POST" ? {
     availableAmount: "1000", price: "3.30", currency: "ILS", network: "TRC20",
-    paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
+    paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "200", maximumTrade: "1000",
     acceptedCommissionPolicy: true,
   } : method === "PATCH" ? { status: "paused" } : {
     changeReason: "Personal reason", changeExplanation: "No longer available today",

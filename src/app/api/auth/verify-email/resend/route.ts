@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { learningVerificationRedirect } from "@/lib/academy-entry";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { createSupabaseAuthClient, getSupabaseEmailRedirectUrl, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { logEvent } from "@/lib/structured-logging";
@@ -62,7 +63,7 @@ export async function POST(request: NextRequest) {
         type: "signup",
         email,
         options: {
-          emailRedirectTo: getSupabaseEmailRedirectUrl(locale),
+          emailRedirectTo: learningVerificationRedirect(locale, body.intent, getSupabaseEmailRedirectUrl(locale)),
         },
       });
       resendError = error;

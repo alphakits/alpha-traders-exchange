@@ -144,14 +144,14 @@ async function createApprovedListing(sellerId: string, index: number) {
   return createMarketplaceListing({
     sellerId,
     sellerDisplayName: `Scale Seller ${index + 1}`,
-    availableAmount: "500",
+    availableAmount: "1000",
     price: (3.20 + index / 100).toFixed(2),
     currency: "ILS",
     network: "TRC20",
     paymentMethods: ["Bank Transfer"],
     bankName: "Bank Hapoalim",
-    minimumTrade: "50",
-    maximumTrade: "500",
+    minimumTrade: "200",
+    maximumTrade: "1000",
     responseTime: "5 min",
     acceptedCommissionPolicy: true,
     actorUserId: sellerId,
@@ -162,7 +162,7 @@ function submitPurchase(listingId: string, buyerId: string, index: number) {
   return createPurchaseRequest({
     buyerId,
     listingId,
-    usdtAmount: "100",
+    usdtAmount: "200",
     buyerName: `Scale Buyer ${index + 1}`,
     buyerReceivingWalletAddress: WALLET,
     paymentMethod: "Bank Transfer",
@@ -414,11 +414,11 @@ describe("marketplace concurrency at fifteen-seller scale", () => {
     expect(completedListings.every((listing) => (
       listing.status === "active"
       && listing.activeTradeRequestId === undefined
-      && listing.availableAmount === "400"
+      && listing.availableAmount === "800"
     ))).toBe(true);
     expect(commissions).toHaveLength(SELLER_IDS.length);
     expect(new Set(commissions.map((record) => record.purchaseRequestId))).toEqual(requestIds);
-    expect(commissions.every((record) => record.paymentStatus === "pending" && record.commissionAmount === 1)).toBe(true);
+    expect(commissions.every((record) => record.paymentStatus === "pending" && record.commissionAmount === 2)).toBe(true);
     expect(new Set(commissions.map((record) => record.paymentExpectedAmount)).size).toBe(SELLER_IDS.length);
     expect(commissions.every((record) => (
       record.paymentExpectedAmountMode === "unique_v1"

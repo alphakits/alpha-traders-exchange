@@ -255,7 +255,7 @@ test.describe("Navigation hardening", () => {
       (window as Window & { __localeSwitchSentinel?: string }).__localeSwitchSentinel = "same-document";
     });
 
-    await page.getByRole("button", { name: "Switch to Arabic" }).click();
+    await page.getByRole("link", { name: "Switch to Arabic" }).click();
 
     await expect(page).toHaveURL(/\/ar$/);
     await expect(html).toHaveAttribute("lang", "ar");
@@ -264,7 +264,7 @@ test.describe("Navigation hardening", () => {
       .poll(() => page.evaluate(() => (window as Window & { __localeSwitchSentinel?: string }).__localeSwitchSentinel))
       .toBe("same-document");
 
-    await page.getByRole("button", { name: "التبديل إلى الإنجليزية" }).click();
+    await page.getByRole("link", { name: "التبديل إلى الإنجليزية" }).click();
 
     await expect(page).toHaveURL(/\/en$/);
     await expect(html).toHaveAttribute("lang", "en");

@@ -1,9 +1,15 @@
-import type { MobileSellerListing, MobileSellerListingDetail } from "@alpha-traders/contracts";
+import { effectiveListingMinimum, type MobileSellerListing, type MobileSellerListingDetail } from "@alpha-traders/contracts";
 import type { MarketplaceListing } from "@/types/alpha-exchange";
 import { mobileMarketplaceAccessError } from "@/lib/mobile-api";
-import { listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
+import { listingMaximumForAvailableAmount, tradeListingMaximum } from "@/lib/listing-trade-limits";
+import { isRequestableMarketplaceListing } from "@/lib/requestable-listing";
+
+export function canResumeMobileSellerListing(listing: MarketplaceListing) {
+  return listing.status === "paused" && isRequestableMarketplaceListing({ ...listing, status: "active" });
+}
 
 export function toMobileSellerListing(listing: MarketplaceListing): MobileSellerListing {
+  const historical = ["completed", "cancelled", "closed"].includes(listing.status);
   return {
     id: listing.id,
     displayNumber: listing.displayNumber,
@@ -12,15 +18,15 @@ export function toMobileSellerListing(listing: MarketplaceListing): MobileSeller
     currency: listing.currency,
     network: listing.network,
     paymentMethods: [...listing.paymentMethods],
-    minimumTrade: listing.minimumTrade,
-    maximumTrade: listingMaximumForAvailableAmount(listing),
+    minimumTrade: historical ? listing.minimumTrade : effectiveListingMinimum(listing.minimumTrade) ?? listing.minimumTrade,
+    maximumTrade: historical ? listingMaximumForAvailableAmount(listing) : tradeListingMaximum(listing) ?? "0",
     status: listing.status,
     approvalStatus: listing.approvalStatus,
     expiresAt: listing.expiresAt,
     updatedAt: listing.updatedAt,
     actions: {
       canPause: listing.status === "active",
-      canResume: listing.status === "paused",
+      canResume: canResumeMobileSellerListing(listing),
     },
   };
 }
@@ -54,6 +60,7 @@ export function sellerListingMutationError(error: unknown) {
   }
   if (
     /locked|no longer editable|pending approval|pending commission|outstanding commission|remain hidden|restricted|only switch|changed while/i.test(message)
+    || /(?:minimum trade|maximum trade|available amount) must|no amount fits these trade limits|expired listings must be renewed/i.test(message)
   ) {
     return { code: "LISTING_ACTION_NOT_ALLOWED" as const, status: 409 };
   }

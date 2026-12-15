@@ -219,6 +219,42 @@ async function ensureWhatsAppSchema(pool: Pool) {
   await schemaPromise;
 }
 
+// Direct delivery can run before the first scheduled sweep. Check the actual
+// receipt schema on both paths before claiming work. Do not cache this check
+// or make opt-out, inbound STOP or Twilio depend on the Meta migration.
+async function ensureMetaDispatchStorage(pool: Pool) {
+  const result = await pool.query<{ ready: boolean }>(
+    `select
+       exists (
+         select 1 from pg_catalog.pg_constraint c
+         where c.conrelid = to_regclass('alpha_exchange.whatsapp_deliveries')
+           and c.conname = 'whatsapp_deliveries_status_check' and c.contype = 'c'
+           and c.convalidated and pg_get_constraintdef(c.oid) like '%''awaiting_receipt''%'
+       ) and exists (
+         select 1 from pg_catalog.pg_index i
+         join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+         where i.indrelid = to_regclass('alpha_exchange.whatsapp_deliveries')
+           and i.indexrelid = to_regclass('alpha_exchange.whatsapp_meta_dispatch_token')
+           and i.indisvalid and i.indisready and i.indisunique and i.indnkeyatts = 1
+           and a.attname = 'lease_token' and not a.attisdropped
+           and pg_get_expr(i.indpred, i.indrelid) = '(status = ''awaiting_receipt''::text)'
+       ) and exists (
+         select 1 from pg_catalog.pg_constraint c
+         where c.conrelid = to_regclass('alpha_exchange.whatsapp_meta_receipts')
+           and c.contype = 'p' and c.convalidated
+           and pg_get_constraintdef(c.oid) = 'PRIMARY KEY (provider_message_id, status)'
+       ) as ready
+     from (values (1)) as probe(id)
+     left join (
+       select provider_message_id, status, occurred_at, failure_code, received_at
+       from alpha_exchange.whatsapp_meta_receipts limit 0
+     ) as inbox on false`,
+  );
+  if (result.rows[0]?.ready !== true) {
+    throw new Error("WhatsApp Meta dispatch storage is incomplete.");
+  }
+}
+
 function subscriptionFromRow(row: PersistedSubscriptionRow): WhatsAppSubscription {
   return {
     userId: row.user_id,
@@ -288,9 +324,6 @@ export async function getWhatsAppChannelStatus(userId: string): Promise<WhatsApp
   if (!normalizedUserId || !pool) {
     return {
       ...disabledChannelStatus(),
-      available: isWhatsAppChannelAvailable(),
-      sendingEnabled: readiness.readyToSend,
-      providerState: readiness.state,
       reason: "storage_unavailable",
     };
   }
@@ -1079,6 +1112,7 @@ async function processWhatsAppNotification(input: {
   if (!initialReadiness.readyToSend) return "disabled" as const;
   const pool = requireWhatsAppPool();
   await ensureWhatsAppSchema(pool);
+  if (initialReadiness.provider === "meta_whatsapp_cloud") await ensureMetaDispatchStorage(pool);
   let context = await loadCanonicalContext(pool, input.notificationId, input.recipientUserId);
   if (!context) {
     await suppressExistingDelivery(pool, input, "canonical_context_missing");
@@ -1252,6 +1286,7 @@ export async function runWhatsAppDeliverySweep() {
   const pool = requireWhatsAppPool();
   await ensureWhatsAppSchema(pool);
   if (getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud") {
+    await ensureMetaDispatchStorage(pool);
     await pool.query("delete from alpha_exchange.whatsapp_meta_receipts where received_at < now() - interval '7 days'");
   }
   await pool.query(
@@ -1423,7 +1458,7 @@ export async function getWhatsAppDeliveryOperationsSummary() {
   try {
     await ensureWhatsAppSchema(pool);
     if (getWhatsAppCloudReadiness().provider === "meta_whatsapp_cloud") {
-      await pool.query("select provider_message_id from alpha_exchange.whatsapp_meta_receipts limit 0");
+      await ensureMetaDispatchStorage(pool);
     }
     const [totals, recent] = await Promise.all([
       pool.query<{ status: WhatsAppDeliveryStatus; count: string }>(

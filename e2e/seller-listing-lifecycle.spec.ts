@@ -391,7 +391,7 @@ async function createListing(request: APIRequestContext, input: { availableAmoun
       paymentMethods: ["Bank Transfer"],
       bankAccountId: selectedAccount.id,
       bankName: selectedAccount.bankName,
-      minimumTrade: input.minimumTrade ?? "50",
+      minimumTrade: input.minimumTrade ?? "200",
       maximumTrade: input.maximumTrade ?? input.availableAmount,
       expirationHours: 24,
       notes: "",
@@ -405,7 +405,7 @@ async function createListing(request: APIRequestContext, input: { availableAmoun
   return (await response.json()) as { listing: { id: string; status: string; expiresAt?: string } };
 }
 
-async function submitListingFromSellerWorkspace(page: Page, expectedListing: { availableAmount: string; price: string }) {
+async function submitListingFromSellerWorkspace(page: Page, expectedListing: { availableAmount: string; price: string; minimumTrade?: string }) {
   const beforeSubmission = page.url();
   const createAnother = page.getByRole("button", { name: "Create another listing" });
   if (await createAnother.isVisible()) await createAnother.click();
@@ -414,7 +414,7 @@ async function submitListingFromSellerWorkspace(page: Page, expectedListing: { a
   await expect(main.locator("#create-listing")).toBeVisible({ timeout: 60_000 });
   await main.locator("#create-available").fill(expectedListing.availableAmount);
   await main.locator("#create-price").fill(expectedListing.price);
-  await main.locator("#create-min-trade").fill("50");
+  await main.locator("#create-min-trade").fill(expectedListing.minimumTrade ?? "200");
   await main.locator("#create-max-trade").fill(expectedListing.availableAmount);
   await page.getByRole("button", { name: "Continue to payment" }).click();
   await page.getByRole("button", { name: /Bank Hapoalim/i }).click();
@@ -448,7 +448,7 @@ async function submitListingFromSellerWorkspace(page: Page, expectedListing: { a
   await expect(page.locator("#listing-publish-result")).toBeVisible();
   await expect(page.locator("#listing-publish-result")).toBeInViewport();
   await expect(page.locator(`[id="seller-listing-${payload.listing.id}"]`)).toContainText("Live");
-  expect(payload.listing).toMatchObject({ status: "active", approvalStatus: "approved" });
+  expect(payload.listing).toMatchObject({ status: "active", approvalStatus: "approved", minimumTrade: expectedListing.minimumTrade ?? "200", maximumTrade: expectedListing.availableAmount });
   expect(payload.destination).toBe(`/usdt-exchange#seller-listing-${payload.listing.id}`);
   return { listing: payload.listing };
 }
@@ -557,7 +557,7 @@ test("listing publish failures stay visible beside the mobile submit action", as
   await expect(createListing).toBeVisible({ timeout: 60_000 });
   await createListing.locator("#create-available").fill("1000");
   await createListing.locator("#create-price").fill("3.20");
-  await createListing.locator("#create-min-trade").fill("50");
+  await createListing.locator("#create-min-trade").fill("200");
   await createListing.locator("#create-max-trade").fill("1000");
   await seller.page.getByRole("button", { name: "Continue to payment" }).click();
   await chooseCreatePayoutBankAccountByLast4(seller.page, payoutAccount.accountLast4);
@@ -612,7 +612,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
   await sellerMain.locator("#create-available").fill("1000");
   await expect(sellerMain.locator("#create-available")).toHaveValue("1,000");
   await sellerMain.locator("#create-price").fill("3.20");
-  await sellerMain.locator("#create-min-trade").fill("50");
+  await sellerMain.locator("#create-min-trade").fill("200");
   await sellerMain.locator("#create-max-trade").fill("1000");
   await expect(sellerMain.locator("#create-available")).toHaveValue("1,000");
   await expect(sellerMain.locator("#create-max-trade")).toHaveValue("1,000");
@@ -638,7 +638,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
   await sellerMain.locator("#create-available").fill("1000");
   await expect(sellerMain.locator("#create-available")).toHaveValue("1,000");
   await sellerMain.locator("#create-price").fill("3.20");
-  await sellerMain.locator("#create-min-trade").fill("50");
+  await sellerMain.locator("#create-min-trade").fill("200");
   await sellerMain.locator("#create-max-trade").fill("1000");
   await expect(sellerMain.locator("#create-available")).toHaveValue("1,000");
   await expect(sellerMain.locator("#create-max-trade")).toHaveValue("1,000");
@@ -676,7 +676,7 @@ test("bank-transfer listing requires selected seller bank account and preserves 
   await expect(seller.page.locator("#buyer-private-phone")).toHaveCount(0);
   await sellerMain.locator("#create-available").fill("500");
   await sellerMain.locator("#create-price").fill("3.18");
-  await sellerMain.locator("#create-min-trade").fill("50");
+  await sellerMain.locator("#create-min-trade").fill("200");
   await sellerMain.locator("#create-max-trade").fill("500");
   await seller.page.getByRole("button", { name: "Continue to payment" }).click();
   await seller.page.getByRole("button", { name: /Bank Hapoalim/i }).click();
@@ -759,7 +759,7 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
         paymentMethods: ["Bank Transfer"],
         bankAccountId: dashboardBankAccount.id,
         bankName: dashboardBankAccount.bankName,
-        minimumTrade: "50",
+        minimumTrade: "200",
         maximumTrade: "500",
         expiresAt: "2031-01-01T00:00:00.000Z",
         sellerDescription: "Dashboard regression listing",
@@ -796,7 +796,7 @@ test("seller dashboard and exchange route consolidate recent work, exact commiss
     addListing(middleListingId, 9302, "2030-01-06T00:00:00.000Z");
     addRequest(oldestRequestId, 9201, "2030-01-02T00:00:00.000Z", "declined", 200);
     addRequest(middleRequestId, 9202, "2030-01-03T00:00:00.000Z", "declined", 300);
-    addRequest(latestRequestId, 9203, "2030-01-04T00:00:00.000Z", "pending", 100);
+    addRequest(latestRequestId, 9203, "2030-01-04T00:00:00.000Z", "pending", 400);
     db.commissionRecords.push(
       {
         id: `dashboard-commission-a-${suffix}`,
@@ -1070,7 +1070,7 @@ test("seller listing lifecycle is enforced end-to-end", async ({ browser }) => {
     expect(overflow, `horizontal overflow at ${width}px`).toBeLessThanOrEqual(1);
   }
 
-  const secondListingCreate = await submitListingFromSellerWorkspace(seller.page, { availableAmount: "500", price: "3.18" });
+  const secondListingCreate = await submitListingFromSellerWorkspace(seller.page, { availableAmount: "500", price: "3.18", minimumTrade: "500" });
   expect(secondListingCreate.listing?.id).toBeTruthy();
   await expect(seller.page.locator("#listing-publish-result")).toContainText("Your listing is live in the marketplace.");
 
@@ -1078,7 +1078,7 @@ test("seller listing lifecycle is enforced end-to-end", async ({ browser }) => {
   await expect(sellerMain.locator("#create-available")).toBeVisible({ timeout: 60_000 });
   await sellerMain.locator("#create-available").fill("250");
   await sellerMain.locator("#create-price").fill("3.10");
-  await sellerMain.locator("#create-min-trade").fill("25");
+  await sellerMain.locator("#create-min-trade").fill("200");
   await sellerMain.locator("#create-max-trade").fill("250");
   await expect(seller.page.getByRole("button", { name: "Continue to payment" })).toBeDisabled();
   await expect(seller.page.getByText(/You already have 2 open listings.*Close one before creating another/).first()).toBeVisible({ timeout: 10_000 });
@@ -1228,7 +1228,7 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
   const seller = await createSession(browser, SELLER_EMAIL, SELLER_PASSWORD);
   const buyer = await createSession(browser, BUYER_EMAIL, BUYER_PASSWORD);
 
-  const created = await createListing(seller.page.request, { availableAmount: "901", price: "3.20", minimumTrade: "100", maximumTrade: "901" });
+  const created = await createListing(seller.page.request, { availableAmount: "901", price: "3.20", minimumTrade: "200", maximumTrade: "901" });
   expect(created.listing.status).toBe("active");
   await updateRuntimeDb(seller.page.request, (db) => {
     const listings = toRecords(db.marketplaceListings);
@@ -1275,7 +1275,7 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
     data: {
       feePolicyVersion: "buyer_seller_1pct_v1",
       listingId: created.listing.id,
-      usdtAmount: "100",
+      usdtAmount: "200",
       buyerName: "Vacation Buyer",
       buyerWhatsapp: "+972500000001",
       buyerNotes: "Testing vacation mode",
@@ -1306,7 +1306,7 @@ test("listing expiration, renewal, vacation mode, timeout notifications, and aud
   const sellerNotificationsAfterAvailable = await getDbNotificationsForEmail(SELLER_EMAIL);
   expect(sellerNotificationsAfterAvailable.some((item) => item.title === "Vacation disabled")).toBeTruthy();
 
-  const timedRequest = await createRequest(buyer.page.request, created.listing.id, "100");
+  const timedRequest = await createRequest(buyer.page.request, created.listing.id, "200");
   response = await seller.page.request.patch(`/api/alpha-exchange/purchase-requests/${timedRequest.purchase.id}`, { data: { status: "accepted" } });
   expect(response.ok()).toBeTruthy();
   await updateRuntimeDb(seller.page.request, (db) => {
@@ -1364,7 +1364,7 @@ test("owner dashboard listing overrides update state, notifications, and audit h
 
   const seller = await createSession(browser, SELLER_EMAIL, SELLER_PASSWORD);
 
-  const renewCandidate = await createListing(seller.page.request, { availableAmount: "111", price: "3.11" });
+  const renewCandidate = await createListing(seller.page.request, { availableAmount: "211", price: "3.11" });
   await updateRuntimeDb(seller.page.request, (db) => {
     const listings = toRecords(db.marketplaceListings);
     const listing = listings.find((item) => String(item.id) === renewCandidate.listing.id);
@@ -1415,7 +1415,7 @@ test("owner dashboard listing overrides update state, notifications, and audit h
   const forceCloseCandidate = await createListing(seller.page.request, { availableAmount: "444", price: "3.14" });
   expect(forceCloseCandidate.listing.status).toBe("active");
   const buyer = await createSession(browser, BUYER_EMAIL, BUYER_PASSWORD);
-  const forceRequest = await createRequest(buyer.page.request, forceCloseCandidate.listing.id, "100");
+  const forceRequest = await createRequest(buyer.page.request, forceCloseCandidate.listing.id, "200");
   const response = await seller.page.request.patch(`/api/alpha-exchange/purchase-requests/${forceRequest.purchase.id}`, { data: { status: "accepted" } });
   expect(response.ok()).toBeTruthy();
 

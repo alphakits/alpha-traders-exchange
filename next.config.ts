@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 import createNextIntlPlugin from "next-intl/plugin";
 import { isProductionSecurityRuntime } from "./src/lib/runtime-safety";
 import { buildPublicBrandAssetHeaders, buildPublicCourseDocumentHeaders, buildSecurityHeaders, buildTradeRoomLocationHeaders } from "./src/lib/security-headers";
@@ -9,6 +10,9 @@ const isDev = process.env.NODE_ENV !== "production";
 const securityHeaders = buildSecurityHeaders({ isProduction: isProductionSecurityRuntime() });
 
 const nextConfig: NextConfig = {
+  // Keep the Next defaults and send the same canonical and preview metadata
+  // in the initial head for search and sharing clients, before streaming.
+  htmlLimitedBots: new RegExp(`${HTML_LIMITED_BOT_UA_RE.source}|Googlebot|GoogleOther|TelegramBot|meta-externalagent|meta-externalfetcher|TikTokSpider`, "i"),
   serverExternalPackages: ["discord.js"],
   transpilePackages: ["@alpha-traders/contracts", "@alpha-traders/design-tokens"],
   // Keep development artifacts separate from production build artifacts.
@@ -28,6 +32,19 @@ const nextConfig: NextConfig = {
     // with ENOTEMPTY after every page has been generated. The production-build
     // wrapper also gives that exact generated-directory cleanup a bounded retry.
     cpus: 1,
+  },
+  // Redirect legacy discovery links before Next streams the document.
+  async redirects() {
+    return [
+      { source: "/he", destination: "/he/start", permanent: true },
+      ...["ar", "en", "he"].flatMap(locale =>
+        ["usdt-ils", "p2p-usdt-israel"].map(alias => ({
+          source: `/${locale}/${alias}`,
+          destination: `/${locale}/buy-usdt-israel`,
+          permanent: true,
+        })),
+      ),
+    ];
   },
   async headers() {
     return [

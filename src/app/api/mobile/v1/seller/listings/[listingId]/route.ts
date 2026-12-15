@@ -1,3 +1,4 @@
+import { MINIMUM_LISTING_USDT, effectiveListingMinimum } from "@alpha-traders/contracts";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest } from "next/server";
 import {
@@ -22,6 +23,8 @@ import {
 } from "@/lib/israeli-banks";
 import { fetchUsdIlsMarketRate, getListingPriceValidationError } from "@/lib/listing-price-validation";
 import { normalizeListingPrice } from "@/lib/price-offer";
+import { listingMaximumAfterAmountEdit, listingMaximumForAvailableAmount } from "@/lib/listing-trade-limits";
+import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, isTradeAmountLessThan } from "@/lib/trade-amount";
 import { validateListingChangeReason } from "@/lib/listing-change-reasons";
 import {
   MAX_LISTING_PAYMENT_METHODS,
@@ -29,6 +32,7 @@ import {
   resolveListingPaymentMethods,
 } from "@/lib/marketplace-payment-methods";
 import {
+  canResumeMobileSellerListing,
   isIdempotentSellerListingStatus,
   sellerListingMutationError,
   toMobileSellerListing,
@@ -38,11 +42,6 @@ import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/structured-logging";
 
 const RESOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-
-function toNumber(value: unknown) {
-  const amount = Number(String(value ?? "").replace(/[^\d.]/g, ""));
-  return Number.isFinite(amount) ? amount : 0;
-}
 
 function isValidNetwork(value: unknown): value is "TRC20" | "ERC20" | "BEP20" | "SOL" {
   return value === "TRC20" || value === "ERC20" || value === "BEP20" || value === "SOL";
@@ -119,7 +118,8 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     if (existing.bankTransferProvider === "wise") return mobileError("INVALID_REQUEST", requestId, locale, 400);
     if (action === "update") {
-      const availableAmount = String(body?.availableAmount ?? "").trim();
+      const availableAmount = canonicalizeTradeAmount(String(body?.availableAmount ?? ""));
+      if (!availableAmount) return mobileError("INVALID_REQUEST", requestId, locale, 400);
       const price = normalizeListingPrice(String(body?.price ?? "").trim()) ?? "";
       const currency = String(body?.currency ?? "ILS").trim().slice(0, 10).toUpperCase() || "ILS";
       const network = body?.network;
@@ -127,8 +127,19 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       const paymentMethods = resolvedPaymentMethods.slice(0, MAX_LISTING_PAYMENT_METHODS);
       const bankAccountId = typeof body?.bankAccountId === "string" ? body.bankAccountId.trim() : undefined;
       const banks = parseIsraeliBankSelection(String(body?.bankName ?? ""));
-      const minimumTrade = String(body?.minimumTrade ?? "0").trim();
-      const maximumTrade = String(body?.maximumTrade ?? availableAmount).trim();
+      // Validate omitted limits against the listing, then leave them unset so the
+      // store re-applies the latest terms if another update wins the race.
+      const minimumTrade = canonicalizeNonNegativeTradeAmount(
+        body?.minimumTrade === undefined ? effectiveListingMinimum(existing.minimumTrade) : String(body.minimumTrade),
+      );
+      const maximumTrade = body?.maximumTrade === undefined
+        ? listingMaximumForAvailableAmount({
+            availableAmount,
+            maximumTrade: listingMaximumAfterAmountEdit({
+              availableAmount: existing.availableAmount, maximumTrade: listingMaximumForAvailableAmount(existing),
+            }, availableAmount),
+          })
+        : canonicalizeTradeAmount(String(body.maximumTrade));
       const sellerDescription = String(body?.sellerDescription ?? "").trim().slice(0, 2_000);
       const notes = String(body?.notes ?? "").trim().slice(0, 2_000);
       const responseTime = String(body?.responseTime ?? "5 min").trim().slice(0, 100) || "5 min";
@@ -138,15 +149,13 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         explanation: body?.changeExplanation,
       });
       if (
-        toNumber(availableAmount) <= 0
-        || toNumber(price) <= 0
+        !price
         || !isValidNetwork(network)
         || !paymentMethods.length
         || resolvedPaymentMethods.length > MAX_LISTING_PAYMENT_METHODS
-        || toNumber(minimumTrade) < 0
-        || toNumber(maximumTrade) <= 0
-        || toNumber(maximumTrade) < toNumber(minimumTrade)
-        || toNumber(maximumTrade) > toNumber(availableAmount)
+        || !minimumTrade || Number(minimumTrade) < MINIMUM_LISTING_USDT || !maximumTrade
+        || isTradeAmountLessThan(maximumTrade, minimumTrade) !== false
+        || isTradeAmountLessThan(availableAmount, maximumTrade) !== false
         || (expirationHours !== undefined && (!Number.isFinite(expirationHours) || expirationHours < 1 || expirationHours > 168))
         || !reasonResult.ok
       ) {
@@ -170,8 +179,8 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         paymentMethods,
         bankAccountId,
         bankName: requiresIsraeliBankSelection(paymentMethods) ? serializeIsraeliBankSelection(banks) : undefined,
-        minimumTrade,
-        maximumTrade,
+        minimumTrade: body?.minimumTrade === undefined ? undefined : minimumTrade,
+        maximumTrade: body?.maximumTrade === undefined ? undefined : maximumTrade,
         expirationHours,
         notes,
         sellerDescription,
@@ -187,7 +196,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     if (
       (action === "pause" && existing.status !== "active")
-      || (action === "resume" && existing.status !== "paused")
+      || (action === "resume" && !canResumeMobileSellerListing(existing))
     ) {
       return mobileError("LISTING_ACTION_NOT_ALLOWED", requestId, locale, 409);
     }

@@ -21,6 +21,8 @@ vi.mock("@/components/sections/trade-room/trade-room-page", () => ({ TradeRoomPa
 
 import TradeRoomRoute from "@/app/[locale]/trade-room/[requestId]/page";
 import TradeRoomLandingPage from "@/app/[locale]/trade-room/page";
+import NotificationsRoute from "@/app/[locale]/notifications/page";
+vi.mock("@/components/notifications/notifications-page", () => ({ NotificationsPage: () => null }));
 
 const room = { id: "purchase-existing", buyerId: "participant", sellerId: "seller", status: "accepted" };
 const openRoom = (locale = "en", view?: string) => TradeRoomRoute({
@@ -36,6 +38,16 @@ describe("trade room entry with an existing participant and a non-trading profil
     mocks.active.mockResolvedValue(null);
     mocks.actionable.mockResolvedValue(null);
     mocks.notification.mockResolvedValue({ request: null });
+  });
+
+  it("keeps notifications accessible when a buyer already has a trade and still requires sign-in", async () => {
+    mocks.session.mockResolvedValue({ id: room.buyerId, role: "buyer", roles: ["buyer"] });
+    mocks.active.mockResolvedValue(room);
+    const params = Promise.resolve({ locale: "en" });
+    expect((await NotificationsRoute({ params })).props.userId).toBe(room.buyerId);
+    expect(mocks.active).not.toHaveBeenCalled();
+    mocks.session.mockResolvedValue(null);
+    await expect(NotificationsRoute({ params })).rejects.toThrow("redirect:/en/login?redirectTo=/en/notifications");
   });
 
   it.each(["guest", "student"])("opens the participant's room with a %s profile", async role => {

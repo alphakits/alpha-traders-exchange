@@ -1,5 +1,6 @@
 "use strict";
 
+// This file is loaded directly by the CommonJS Railway entrypoint.
 const http = process.getBuiltinModule("node:http");
 const tls = process.getBuiltinModule("node:tls");
 

@@ -60,6 +60,22 @@ describe("public trust and AI discovery", () => {
     expect(urls.some((url) => /\/(academy|lessons|usdt-exchange|trade-room|dashboard|profile|settings|admin|login|register)(?:\/|$)/.test(url))).toBe(false);
   });
 
+  it("publishes stable editorial dates only for the public guide releases", () => {
+    const dated = sitemap().filter(entry => entry.lastModified !== undefined);
+    expect(dated).toHaveLength(18);
+    for (const locale of ["en", "ar", "he"]) {
+      for (const slug of ["start", "learn-trading-free", "buy-usdt-israel", "sell-usdt-israel", "trading-journal", "crypto-for-beginners"]) {
+        const url = `https://www.alphatraders.co.il/${locale}/${slug}`;
+        const date = dated.find(entry => entry.url === url)?.lastModified;
+        expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(new Date(String(date)).toISOString().slice(0, 10)).toBe(date);
+        // Keep the 14–15 December launches as a floor when a guide is revised.
+        const earliest = ["trading-journal", "crypto-for-beginners"].includes(slug) ? "2026-12-14" : "2026-12-15";
+        expect(String(date) >= earliest).toBe(true);
+      }
+    }
+  });
+
   it("tells crawlers not to enter routes that middleware requires a session for", () => {
     const config = robots();
     const rules = Array.isArray(config.rules) ? config.rules : [config.rules];
@@ -89,14 +105,15 @@ describe("public trust and AI discovery", () => {
 
     expect(organization).toMatchObject({
       name: "Alpha Traders Academy & Exchange",
-      alternateName: ["Alpha Traders", "Alpha Traders Academy & Exchange", "Alpha Exchange"],
+      alternateName: ["Alpha Traders", "Alpha Exchange"],
       url: "https://www.alphatraders.co.il",
       email: "support@alphatraders.co.il",
     });
     expect(website).toMatchObject({
       name: "Alpha Traders Academy & Exchange",
       url: "https://www.alphatraders.co.il",
-      inLanguage: ["en", "ar"],
+      inLanguage: ["en", "ar", "he"],
+      alternateName: ["Alpha Traders"],
     });
     expect(serialized).not.toMatch(/registrationNumber|taxID|vatID|licenseNumber|governmentApproved/i);
   });

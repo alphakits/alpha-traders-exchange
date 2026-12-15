@@ -1,4 +1,5 @@
 import {
+  effectiveListingMinimum,
   canonicalizeNonNegativeTradeAmount,
   canonicalizeTradeAmount,
   normalizeLocalizedDecimalInput,
@@ -39,6 +40,20 @@ export function isTradeAmountLessThan(left: string, right: string) {
   const rightUnits = toAmountMicrounits(right);
   if (leftUnits === null || rightUnits === null) return null;
   return leftUnits < rightUnits;
+}
+
+/** Compare canonical quantities in millionths. Invalid limits must never open a trade. */
+export function listingAmountIssue(
+  listing: { minimumTrade: string; maximumTrade: string; availableAmount: string },
+  amount: string,
+  available = listing.availableAmount,
+) {
+  if (!canonicalizeTradeAmount(amount)) return "invalid";
+  const minimum = effectiveListingMinimum(listing.minimumTrade);
+  if (!minimum || isTradeAmountLessThan(amount, minimum) !== false) return "minimum";
+  if (isTradeAmountLessThan(available, amount) !== false) return "available";
+  if (isTradeAmountLessThan(listing.maximumTrade || listing.availableAmount, amount) !== false) return "maximum";
+  return null;
 }
 
 export const MARKETPLACE_BUYER_FEE_RATE = 0.01;

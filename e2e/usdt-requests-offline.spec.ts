@@ -1427,8 +1427,8 @@ test("12-hour requests allow free edits, enforce two publications, and lock afte
       saved = (await state(buyerTwo)).usdtDemands!.find(item => item.id === other.id)!;
       for (const action of ["edit", "renew"]) {
         const rejected = await buyerTwo.patch(`${root}/${other.id}`, { data: { action, revision: saved.revision, terms } });
-        // Existing buyer eligibility blocks writes before the request-specific lock.
-        expect(rejected.status()).toBe(409); expect((await rejected.json()).code).toBe("ACTIVE_TRADE_EXISTS");
+        // A selected response permanently locks this publication even with other buyer slots free.
+        expect(rejected.status()).toBe(409); expect((await rejected.json()).code).toBe("TRADE_EXISTS");
       }
       const tradeCancelled = await buyerTwo.patch(`/api/alpha-exchange/purchase-requests/${trade.id}`, { data: { status: "cancelled" } });
       expect(tradeCancelled.ok(), await tradeCancelled.text()).toBe(true);

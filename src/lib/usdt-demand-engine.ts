@@ -5,9 +5,10 @@ import type { MarketSnapshot } from "@/types/market";
 import { hasSellerOperationalAccess } from "@/lib/seller-approval-verification";
 import { needsMarketplaceWhatsAppVerification } from "@/lib/phone-verification";
 import { formatIls, formatUsdt } from "@/lib/usdt-demand-format";
+import { isOpenBuyerRequest, MAX_BUYER_ACTIVE_REQUESTS } from "@/lib/requestable-listing";
 import { demandIdentityProjector } from "@/lib/usdt-demand-identity";
 import { isWisePaymentsEnabled, getWisePaymentsMode } from "@/lib/wise-payments-capability";
-import { demandAcceptedMatch, demandExpiresAtMs } from "./usdt-demand-policy";
+import { demandAcceptedMatch, demandExpiresAtMs, demandMatchBlockCode } from "./usdt-demand-policy";
 import { assertDemandActor, assertDemandListing, assertDemandResponsePrice, assertDemandTerms, canRespond, DEMAND_COOLDOWN_MS, DEMAND_TTL_MS, DEMAND_PUBLICATION_WINDOW_MS, DEMAND_PUBLICATION_LIMIT, demandChangeSchema, demandCreateSchema, DemandError, demandListingAvailableAmount, demandOfferSchema, demandReference, demandState } from "./usdt-demand-policy";
 
 function actor(db: AlphaExchangeDb, id: string) {
@@ -289,8 +290,11 @@ export function readDemandWorkspace(db: AlphaExchangeDb, userId: string, market:
         const listing = db.marketplaceListings.find(l => l.id === o.listingId);
         assertDemandListing(db, d, listing); assertDemandResponsePrice(d, listing, o.price); available &&= listing.updatedAt === o.listingUpdatedAt && listing.sellerId === o.sellerId;
       } catch { available = false; }
+      // Only the requester can see whether their other trades prevent a match.
+      const matchBlockCode = available && d.requesterId === userId ? demandMatchBlockCode(db, userId, o.sellerId) : undefined;
       return { id: o.id, listingId: o.listingId, price: o.price, revision: o.revision, state: o.state, createdAt: o.createdAt,
-        sellerName: identity(o.sellerId).displayName, seller: identity(o.sellerId), isMine: o.sellerId === userId, available };
+        sellerName: identity(o.sellerId).displayName, seller: identity(o.sellerId), isMine: o.sellerId === userId,
+        available: available && !matchBlockCode, ...(matchBlockCode ? { matchBlockCode } : {}) };
     });
     const accepted = demandAcceptedMatch(d);
     const canSeeTrade = d.requesterId === userId || d.offers.some(o => o.id === accepted?.offerId && o.sellerId === userId);
@@ -313,6 +317,9 @@ export function readDemandWorkspace(db: AlphaExchangeDb, userId: string, market:
   }).map(l => ({ id: l.id, price: l.price, amount: demandListingAvailableAmount(db, l) })) : [];
   return { actorId: userId, canRespond: hasSellerOperationalAccess(user), reference: demandReference(market), requests, listings,
     ...(isWisePaymentsEnabled() ? { wiseDraftEnabled: true, wisePaymentsMode: getWisePaymentsMode() as "draft" | "hosted" } : {}),
+    ...(input.scope !== "available" && (!selected || selected.requesterId === userId) ? {
+      buyerCapacity: { used: db.purchaseRequests.filter(r => r.buyerId === userId && isOpenBuyerRequest(r)).length, maximum: MAX_BUYER_ACTIVE_REQUESTS },
+    } : {}),
     publishing: publicationLimits(db, userId, Date.now()).publishing,
     nextCursor: page.length < remaining.length ? page.at(-1)!.id : null };
 }

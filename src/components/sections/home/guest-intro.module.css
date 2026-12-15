@@ -1,0 +1,30 @@
+/* A compact layout for short phone screens. Never clip enlarged text. */
+@media (max-width: 639px) and (max-height: 740px) {
+  .intro {
+    gap: 0.75rem;
+    padding-block: 0.625rem 1rem;
+  }
+
+  .intro .summary {
+    margin-top: 0.5rem;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+  }
+
+  .intro .lesson,
+  .intro .topic {
+    min-height: 2.875rem;
+    padding: 0.5rem;
+    justify-content: center;
+  }
+
+  .intro .topic {
+    text-align: center;
+    align-items: center;
+  }
+
+  .topic svg,
+  .lesson svg:first-child {
+    display: none;
+  }
+}

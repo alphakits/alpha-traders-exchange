@@ -42,15 +42,15 @@ function createRequest(clientOperationId?: string) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      clientOperationId, availableAmount: "100",
+      clientOperationId, availableAmount: "400",
       price: "3.20",
       currency: "ILS",
       network: "TRC20",
       paymentMethods: ["Bank Transfer"],
       bankAccountId: "bank-1",
       bankName: "Bank Hapoalim",
-      minimumTrade: "25",
-      maximumTrade: "100",
+      minimumTrade: "200",
+      maximumTrade: "400",
       acceptedCommissionPolicy: true,
     }),
   });

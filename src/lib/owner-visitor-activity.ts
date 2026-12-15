@@ -18,12 +18,18 @@ export type VisitorEvent = { id: string; at: string; kind: "page" | "action"; la
 export type VisitorTimeline = { events: VisitorEvent[]; nextCursor: string | null; asOf: string };
 
 export function analyticsPageLabel(path: string, locale: "ar" | "en") {
-  const normalized = path.split(/[?#]/, 1)[0].replace(/^\/(en|ar)(\/|$)/, "/").replace(/\/+$/, "") || "/";
+  const normalized = path.split(/[?#]/, 1)[0].replace(/^\/(en|ar|he)(\/|$)/, "/").replace(/\/+$/, "") || "/";
   const sections: Record<string, [string, string]> = {
     "/": ["Home", "الرئيسية"], "/usdt-exchange": ["Alpha Exchange", "Alpha Exchange"],
     "/prop-firms": ["Prop Firms", "الشركات المموّلة"], "/academy": ["Academy", "الأكاديمية"],
     "/ict-mentorship": ["ICT Mentorship", "ICT Mentorship"], "/news": ["News", "الأخبار"],
     "/learn-with-mark": ["Learn with Mark", "تعلّم مع مارك"], "/learn-trading-free": ["Free trading course", "دورة التداول المجانية"],
+    "/start": ["Guide directory", "دليل البداية"],
+    "/trading-journal": ["Trading journal guide", "دليل سجل التداول"],
+    "/journal": ["Private trading journal", "سجل التداول الخاص"],
+    "/crypto-for-beginners": ["Crypto for beginners", "العملات الرقمية للمبتدئين"],
+    "/buy-usdt-israel": ["Buy USDT guide", "دليل شراء USDT"],
+    "/sell-usdt-israel": ["Sell USDT guide", "دليل بيع USDT"],
     "/community": ["Community", "المجتمع"], "/contact": ["Contact", "التواصل"],
     "/login": ["Sign in", "تسجيل الدخول"], "/register": ["Registration", "التسجيل"],
     "/account": ["My account", "الحساب"], "/admin": ["Owner dashboard", "لوحة المالك"],

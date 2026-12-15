@@ -28,6 +28,7 @@ import {
   shouldShowTradeRoomNewMessageIndicator,
   shouldIgnoreRegressiveSnapshot,
   tradeRoomSnapshotSignature,
+  tradeRoomSellerCapacityIssue,
   tradeRoomChatAttemptSignature,
 } from "./trade-room-page";
 
@@ -265,6 +266,29 @@ describe("Trade Room client stability helpers", () => {
     const incoming = room({ updatedAt: "2026-08-22T12:00:00.000Z" });
 
     expect(shouldIgnoreRegressiveSnapshot(current, incoming, false)).toBe(true);
+  });
+
+  it("refreshes acceptance when the seller fills a slot on another listing", () => {
+    const pending = room({ status: "pending" });
+    const withCount = (sellerActiveTradeCount: number) => ({
+      ...pending,
+      listing: { sellerActiveTradeCount } as NonNullable<TradeRoomSnapshot["listing"]>,
+    });
+    const available = withCount(2);
+    const full = withCount(3);
+    expect(shouldIgnoreRegressiveSnapshot(available, full, false)).toBe(false);
+    expect(tradeRoomSnapshotSignature(full)).not.toBe(tradeRoomSnapshotSignature(available));
+    expect(tradeRoomSellerCapacityIssue(pending.request, 2, "en")).toBeNull();
+    expect(tradeRoomSellerCapacityIssue(pending.request, 3, "en")).toMatch(/active trade limit/);
+    expect(tradeRoomSellerCapacityIssue(pending.request, 3, "ar")).toContain("الحد الأقصى للصفقات النشطة");
+    expect(tradeRoomSellerCapacityIssue(pending.request, 3, "he")).toMatch(/העסקאות הפעילות/);
+  });
+
+  it("counts a pending Buy Request's own reservation once and leaves existing trades usable", () => {
+    const reserved = { ...room({ status: "pending" }).request, usdtDemandId: "demand-1" };
+    expect(tradeRoomSellerCapacityIssue(reserved, 3, "en")).toBeNull();
+    expect(tradeRoomSellerCapacityIssue(reserved, 4, "en")).toMatch(/active trade limit/);
+    expect(tradeRoomSellerCapacityIssue(room({ status: "accepted" }).request, 3, "en")).toBeNull();
   });
 
   it("includes every message delivery/read state in the snapshot signature", () => {

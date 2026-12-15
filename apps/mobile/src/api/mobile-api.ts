@@ -60,6 +60,7 @@ export class MobileApiError extends Error {
     readonly code: MobileApiErrorCode,
     readonly status: number,
     readonly requestId?: string,
+    readonly purchaseRequestId?: string,
   ) {
     super(message);
     this.name = "MobileApiError";
@@ -136,7 +137,7 @@ async function mobileRequest<T>(path: string, options: MobileRequestOptions): Pr
     }
     if (!response.ok) {
       const apiError = payload as ({
-        error?: string | { code?: MobileApiErrorCode; message?: string };
+        error?: string | { code?: MobileApiErrorCode; message?: string; purchaseRequestId?: string };
         code?: string;
         message?: string;
         requestId?: string;
@@ -152,6 +153,7 @@ async function mobileRequest<T>(path: string, options: MobileRequestOptions): Pr
         nestedError?.code ?? "INVALID_REQUEST",
         response.status,
         apiError?.requestId ?? response.headers.get("x-request-id") ?? requestId,
+        nestedError?.purchaseRequestId,
       );
     }
     return payload as T;

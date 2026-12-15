@@ -1,8 +1,8 @@
 "use client";
 
 import { currencyText } from "@/components/ui/currency-text";
-import { useState, type FormEvent } from "react";
-import { calculateCardlessUsdtAmount, calculateTradePaymentTotal, parseCardlessCashAmount } from "@alpha-traders/contracts";
+import { useMemo, useState, type FormEvent } from "react";
+import { MINIMUM_LISTING_USDT, calculateCardlessUsdtAmount, calculateTradePaymentTotal, getCardlessCashAmountOptions, parseCardlessCashAmount } from "@alpha-traders/contracts";
 import { formatIls, formatUsdt } from "@/lib/usdt-demand-format";
 import type { DemandTerms, DemandWorkspace } from "@/types/usdt-demand";
 import { GroupedDecimalInput } from "./usdt-number-input";
@@ -29,7 +29,6 @@ export type RequestFormProps = {
 
 const paymentMethods: DemandTerms["paymentMethod"][] = ["Bank Transfer", "Cardless ATM Withdrawal", "Face-to-Face (Meet in Person)"];
 const networks: DemandTerms["network"][] = ["TRC20", "BEP20", "ERC20", "SOL"];
-const cashOptions = Array.from({ length: 100 }, (_, index) => String((index + 1) * 100));
 const amountPattern = /^\d{1,9}(?:\.\d{1,6})?$/;
 const pricePattern = /^\d{1,4}(?:\.\d{1,2})?$/;
 const cityPattern = /^[\p{L}\p{M}\s.,'’\-]*$/u;
@@ -58,7 +57,12 @@ export function RequestForm({ ar, terms, setTerms, cash, setCash, reference, wis
   const wise = terms.bankTransferProvider === "wise";
   const prefix = wise ? "USD " : "₪";
   const formTerms = { ...terms, amount: atm ? calculateCardlessUsdtAmount(cash, terms.price, true) ?? "" : terms.amount };
-  const amountValid = amountPattern.test(formTerms.amount) && /[1-9]/.test(formTerms.amount);
+  const cashOptions = useMemo(() => atm
+    ? getCardlessCashAmountOptions(terms.price, MINIMUM_LISTING_USDT, "999999999.999999", true)
+    : [], [atm, terms.price]);
+  const cashAvailable = cashOptions.some(option => option.ilsAmount === cash);
+  const amountEntered = amountPattern.test(formTerms.amount) && /[1-9]/.test(formTerms.amount);
+  const amountValid = amountEntered && Number(formTerms.amount) >= MINIMUM_LISTING_USDT && (!atm || cashAvailable);
   const priceValid = pricePattern.test(terms.price) && /[1-9]/.test(terms.price);
   const priceCents = priceValid ? cents(terms.price) : null;
   const minimum = reference ? cents(reference.minimum) : null;
@@ -69,7 +73,9 @@ export function RequestForm({ ar, terms, setTerms, cash, setCash, reference, wis
   const totalCents = total ? cents(total) : null;
   const city = terms.city.trim();
   const cityValid = !meeting || (city.length >= 2 && city.length <= 80 && cityPattern.test(city) && /\p{L}/u.test(city));
-  const amountError = amountValid ? "" : atm
+  const amountError = amountValid ? "" : amountEntered
+    ? text(`Request at least ${MINIMUM_LISTING_USDT} USDT.`, `اطلب ${MINIMUM_LISTING_USDT} USDT على الأقل.`)
+    : atm
     ? text("Choose an ATM cash total and a valid price to calculate your USDT.", "اختر إجمالي النقد وسعرًا صالحًا لحساب كمية USDT.")
     : text("Enter a positive USDT amount, with up to 9 whole digits and 6 decimal places.", "أدخل كمية USDT أكبر من صفر، حتى 9 أرقام صحيحة و6 منازل عشرية.");
   const priceError = !priceValid
@@ -136,13 +142,16 @@ export function RequestForm({ ar, terms, setTerms, cash, setCash, reference, wis
           <p className="mt-2 text-xs leading-5 text-gray-400">{text("Use the network supported by your receiving wallet.", "اختر الشبكة التي تدعمها محفظتك المستلمة.")}</p>
         </div>
         {atm ? <div><label htmlFor="request-cash" className="text-sm font-medium">{currencyText(text("ATM cash total incl. 1% fee (ILS)", "إجمالي النقد شامل رسوم 1% (شيكل)"))}</label>
-          <select id="request-cash" className={moneyField} value={cash} onChange={event => setCash(event.target.value)} aria-describedby="request-amount-help">{cashOptions.map(amount => <option className="currency-money" key={amount} value={amount}>₪{formatIls(amount)}</option>)}</select>
-          <p id="request-amount-help" className="mt-2 text-xs leading-5 text-gray-400">{currencyText(text("Choose the exact cash amount. Your USDT is calculated after including the buyer fee.", "اختر مبلغ النقد بالضبط. تُحسب كمية USDT بعد احتساب رسوم المشتري."))}</p>
-          <p className="mt-2 text-sm text-emerald-300"><bdi className="currency-money" dir="ltr">{formatUsdt(formTerms.amount)} USDT</bdi></p>
+          <select id="request-cash" className={moneyField} value={cashAvailable ? cash : ""} disabled={!cashOptions.length} onChange={event => setCash(event.target.value)} aria-describedby="request-amount-help" aria-invalid={!cashAvailable || undefined}>
+            {!cashAvailable && <option value="" disabled>{text("Choose a cash total", "اختر مبلغ السحب")}</option>}
+            {cashOptions.map(({ ilsAmount }) => <option className="currency-money" key={ilsAmount} value={ilsAmount}>₪{formatIls(ilsAmount)}</option>)}
+          </select>
+          <p id="request-amount-help" className="mt-2 text-xs leading-5 text-gray-400">{currencyText(text(`Choose a cash total that buys at least ${MINIMUM_LISTING_USDT} USDT after the buyer fee.`, `اختر مبلغ سحب يشتري ${MINIMUM_LISTING_USDT} USDT على الأقل بعد رسوم المشتري.`))}</p>
+          {cashAvailable && <p className="mt-2 text-sm text-emerald-300"><bdi className="currency-money" dir="ltr">{formatUsdt(formTerms.amount)} USDT</bdi></p>}
         </div> : <div><label htmlFor="request-amount" className="text-sm font-medium">{currencyText(text("Amount (USDT)", "المبلغ (USDT)"))}</label>
           <GroupedDecimalInput key={amountKey} id="request-amount" className={moneyField} required value={terms.amount} onValueChange={amount => { setTerms({ ...terms, amount }); setSubmissionError(""); }} maxIntegerDigits={9} maxFractionDigits={6} placeholder="5,000" autoComplete="off" aria-describedby="request-amount-help" aria-invalid={Boolean(terms.amount && amountError) || undefined} />
           <div role="group" className="mt-2 flex flex-wrap gap-2" aria-label={text("Quick amounts", "كميات سريعة")}>{["500", "1000", "5000"].map(amount => <button key={amount} type="button" className="min-h-11 rounded-lg border border-blue-400/30 bg-blue-400/[0.06] px-3 text-xs tabular-nums text-emerald-300 hover:border-blue-300/60 hover:bg-blue-400/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300" onClick={() => { setTerms({ ...terms, amount }); setAmountKey(key => key + 1); setSubmissionError(""); }}>{formatUsdt(amount)} USDT</button>)}</div>
-          <p id="request-amount-help" className="mt-2 text-xs leading-5 text-gray-400">{currencyText(text("Enter the full amount you want to receive, with up to 6 decimal places.", "أدخل كامل الكمية التي تريد استلامها، حتى 6 منازل عشرية."))}</p>
+          <p id="request-amount-help" className="mt-2 text-xs leading-5 text-gray-400">{currencyText(text(`Enter at least ${MINIMUM_LISTING_USDT} USDT, with up to 6 decimal places.`, `أدخل ${MINIMUM_LISTING_USDT} USDT على الأقل، حتى 6 منازل عشرية.`))}</p>
         </div>}
         <div><label htmlFor="request-price" className="text-sm font-medium">{currencyText(wise ? text("Requested price per USDT (USD)", "السعر المطلوب لكل USDT (USD)") : text("Requested price per USDT (ILS)", "السعر المطلوب لكل USDT (شيكل)"))}</label>
           <GroupedDecimalInput key={`${priceKey}:${wise}`} id="request-price" className={moneyField} required value={terms.price} onValueChange={price => { setTerms({ ...terms, price }); setSubmissionError(""); }} maxIntegerDigits={4} maxFractionDigits={2} placeholder={wise ? "1.00" : "3.30"} autoComplete="off" aria-describedby="request-price-help" aria-invalid={Boolean(terms.price && priceError) || undefined} />
@@ -157,7 +166,7 @@ export function RequestForm({ ar, terms, setTerms, cash, setCash, reference, wis
       <FeeBreakdown amount={amountValid ? formTerms.amount : ""} price={priceValid ? terms.price : ""} currency={wise ? "USD" : "ILS"} ar={ar} title={text("Estimated payment", "الدفع المتوقع")} />
     </fieldset>
     <div className="mt-6 rounded-xl border border-white/10 bg-black/20 p-4 text-xs leading-6 text-gray-400">
-      {editing ? <><p className="font-medium text-gray-200">{text("Editing is free and keeps your original expiry time. It does not use another request slot.", "التعديل مجاني ويحافظ على وقت الانتهاء الأصلي، ولا يستخدم فرصة نشر أخرى.")}</p><p>{text("Sellers must respond to the updated terms. Once you select a response and open a trade, the request is locked.", "يجب على البائعين الرد على الشروط المعدّلة. عند اختيار رد وفتح صفقة، يُقفل الطلب.")}</p></> : <><p>{text("Free to post · 12 hours per request · One open request at a time. A match is not guaranteed.", "النشر مجاني · 12 ساعة لكل طلب · طلب مفتوح واحد في كل مرة. إيجاد بائع غير مضمون.")}</p><p>{text("Two publications in any 24 hours, with 5 minutes between them. Publishing again uses a slot; cancelling does not return it.", "عمليتا نشر خلال أي 24 ساعة، مع 5 دقائق بينهما. النشر مجددًا يستخدم فرصة، والإلغاء لا يعيدها.")}</p></>}
+      {editing ? <><p className="font-medium text-gray-200">{text("Editing is free and keeps your original expiry time. It does not use another request slot.", "التعديل مجاني ويحافظ على وقت الانتهاء الأصلي، ولا يستخدم فرصة نشر أخرى.")}</p><p>{text("Sellers must respond to the updated terms. Once you select a response and open a trade, the request is locked.", "يجب على البائعين الرد على الشروط المعدّلة. عند اختيار رد وفتح صفقة، يُقفل الطلب.")}</p></> : <><p>{text("Free to post · 12 hours per request · One public post at a time. A match is not guaranteed.", "النشر مجاني · 12 ساعة لكل طلب · منشور واحد في كل مرة. إيجاد بائع غير مضمون.")}</p><p>{text("Two publications in any 24 hours, with 5 minutes between them. Publishing again uses a slot; cancelling does not return it.", "عمليتا نشر خلال أي 24 ساعة، مع 5 دقائق بينهما. النشر مجددًا يستخدم فرصة، والإلغاء لا يعيدها.")}</p></>}
       {publishing && <p className="mt-2 font-medium text-gray-200">{text(`${Math.max(0, Math.min(2, publishing.remaining))} of 2 request slots remaining in the last 24 hours.`, `متبقٍ ${Math.max(0, Math.min(2, publishing.remaining))} من أصل فرصتي نشر خلال آخر 24 ساعة.`)}</p>}
       {editing && expiresAt && <p className="mt-2">{text("Original expiry", "وقت الانتهاء الأصلي")}: <time dateTime={expiresAt}>{new Date(expiresAt).toLocaleString(ar ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" })}</time></p>}
     </div>

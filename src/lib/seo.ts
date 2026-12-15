@@ -1,3 +1,4 @@
+import { isHebrewGuide, type GuideLocale } from "@/lib/israel-guides";
 import type { Metadata } from "next";
 import type { AppLocale } from "@/i18n/routing";
 import { getSiteUrl } from "@/lib/site-url";
@@ -12,7 +13,7 @@ import { getPublicTrustFaqs } from "@/lib/public-trust";
 import { splitAccentText } from "@/lib/accent-text";
 
 const siteUrl = getSiteUrl();
-const DEFAULT_OG_IMAGE = `${siteUrl}/images/hero/hero-trading-office.png`;
+const DEFAULT_OG_IMAGE = `${siteUrl}/images/hero/hero-trading-office.webp`;
 
 export function buildPageMetadata({
   locale,
@@ -21,14 +22,19 @@ export function buildPageMetadata({
   path,
   ogImage,
 }: {
-  locale: AppLocale;
+  locale: GuideLocale;
   title: string;
   description: string;
   path: string;
   ogImage?: string;
 }): Metadata {
   const canonical = `${siteUrl}/${locale}${path}`;
-  const image = ogImage ?? DEFAULT_OG_IMAGE;
+  const hasHebrew = isHebrewGuide(`/he${path}`);
+  const card = hasHebrew || (locale !== "he" && path === "");
+  const image = ogImage ?? (card
+    ? `${siteUrl}/images/social/v1/${locale}${path || "/start"}.jpg`
+    : DEFAULT_OG_IMAGE);
+  const socialLocale = locale === "he" ? "he_IL" : locale === "ar" ? "ar_IL" : "en_US";
   return {
     title,
     description,
@@ -44,6 +50,7 @@ export function buildPageMetadata({
     alternates: {
       canonical,
       languages: {
+        ...(hasHebrew ? { he: `${siteUrl}/he${path}` } : {}),
         ar: `${siteUrl}/ar${path}`,
         en: `${siteUrl}/en${path}`,
         "x-default": `${siteUrl}/en${path}`,
@@ -54,14 +61,14 @@ export function buildPageMetadata({
       description,
       url: canonical,
       siteName: "Alpha Traders",
-      locale: locale === "ar" ? "ar_IL" : "en_US",
-      alternateLocale: locale === "ar" ? ["en_US"] : ["ar_IL"],
+      locale: socialLocale,
+      alternateLocale: ["ar_IL", "en_US", ...(hasHebrew ? ["he_IL"] : [])].filter(value => value !== socialLocale),
       type: "website",
       images: [
         {
           url: image,
-          width: 1200,
-          height: 630,
+          ...(ogImage || card ? { width: 1200, height: 630 } : { width: 1535, height: 1024 }),
+          ...(!ogImage && card ? {type: "image/jpeg"} : {}),
           alt: title,
         },
       ],
@@ -70,7 +77,7 @@ export function buildPageMetadata({
       card: "summary_large_image",
       title,
       description,
-      images: [image],
+      images: [{url: image, alt: title}],
     },
   };
 }
@@ -92,7 +99,8 @@ export function buildCourseSchema({
     inLanguage: locale,
     provider: {
       "@type": "Organization",
-      name: "Alpha Traders",
+      "@id": `${siteUrl}/#organization`,
+      name: BRAND_NAME,
       url: siteUrl,
     },
   };
@@ -108,7 +116,7 @@ export function buildSiteIdentitySchemas() {
       "@type": "Organization",
       "@id": organizationId,
       name: BRAND_NAME,
-      alternateName: [BRAND_PRIMARY_NAME, "Alpha Traders Academy & Exchange", "Alpha Exchange"],
+      alternateName: [BRAND_PRIMARY_NAME, "Alpha Exchange"],
       url: siteUrl,
       logo: {
         "@type": "ImageObject",
@@ -133,9 +141,9 @@ export function buildSiteIdentitySchemas() {
       "@type": "WebSite",
       "@id": websiteId,
       name: BRAND_NAME,
-      alternateName: [BRAND_PRIMARY_NAME, "Alpha Traders Academy & Exchange"],
+      alternateName: [BRAND_PRIMARY_NAME],
       url: siteUrl,
-      inLanguage: ["en", "ar"],
+      inLanguage: ["en", "ar", "he"],
       publisher: { "@id": organizationId },
     },
   ];

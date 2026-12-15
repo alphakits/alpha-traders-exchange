@@ -55,3 +55,17 @@ describe("English default and explicit language choices", () => {
     expect(signIn.searchParams.get("redirectTo")).toBe("/en/trade-room/trade-123?tab=messages");
   });
 });
+
+describe("Hebrew guide routing", () => {
+  it.each(["start", "learn-trading-free", "trading-journal", "buy-usdt-israel", "sell-usdt-israel", "crypto-for-beginners"])("preserves %s without changing the app language", async slug => {
+    const path = `/he/${slug}`;
+    const response = await middleware(request(path, `${LOCALE_CHOICE_COOKIE}=ar`));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-request-x-alpha-page-path")).toBe(path);
+    expect(response.cookies.get(LOCALE_CHOICE_COOKIE)).toBeUndefined();
+  });
+
+  it("keeps all other Hebrew paths outside the guide exception", async () => {
+    expect((await middleware(request("/he/dashboard"))).headers.get("location")).toBe(`${origin}/en/he/dashboard`);
+  });
+});

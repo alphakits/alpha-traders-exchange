@@ -282,14 +282,40 @@ it("holds a gateway error without a Meta rejection code for receipt reconciliati
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it("reports storage unavailable without the receipt migration", async () => {
-  await db.exec("alter table alpha_exchange.whatsapp_meta_receipts rename to missing_receipt_inbox");
+it.each([
+  ["receipt inbox", "alter table alpha_exchange.whatsapp_meta_receipts rename to missing_receipt_inbox"],
+  ["receipt key", "alter table alpha_exchange.whatsapp_meta_receipts drop constraint whatsapp_meta_receipts_pkey"],
+  ["status check", "alter table alpha_exchange.whatsapp_deliveries drop constraint whatsapp_deliveries_status_check"],
+  ["unique token index", "drop index alpha_exchange.whatsapp_meta_dispatch_token"],
+  ["index predicate", `drop index alpha_exchange.whatsapp_meta_dispatch_token;
+    create unique index whatsapp_meta_dispatch_token on alpha_exchange.whatsapp_deliveries (lease_token)
+    where status = 'accepted'`],
+] as const)("blocks direct and scheduled sends before any claim with a broken %s", async (_label, damage) => {
+  const item = await notification("partial-migration");
+  expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(true);
+  const connect = vi.spyOn(state.pool as { connect: () => Promise<unknown> }, "connect");
+  await db.exec("begin");
   try {
+    await db.exec(damage);
+    // Revert a failed SQL statement before probing the next entry point.
+    await db.exec("savepoint probe");
     expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(false);
+    await db.exec("rollback to savepoint probe");
+    await expect(deliverWhatsAppNotification(item)).rejects.toThrow();
+    await db.exec("rollback to savepoint probe");
+    await expect(runWhatsAppDeliverySweep()).rejects.toThrow();
+    await db.exec("rollback to savepoint probe");
+    expect(send).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
   } finally {
-    await db.exec("alter table alpha_exchange.missing_receipt_inbox rename to whatsapp_meta_receipts");
+    connect.mockRestore();
+    await db.exec("rollback");
   }
   expect((await getWhatsAppDeliveryOperationsSummary()).storageAvailable).toBe(true);
+  send.mockResolvedValueOnce(Response.json({ messages: [{ id: "wamid.restored" }] }));
+  expect(await deliverWhatsAppNotification(item)).toBe("accepted");
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it.each(["sent", "delivered", "read", "failed"] as const)(

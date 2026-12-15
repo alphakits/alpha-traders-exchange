@@ -5,10 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ requireApiAdmin: vi.fn() }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
 vi.mock("@/lib/api-auth", () => ({ requireApiAdmin: mocks.requireApiAdmin }));
 
 import { tradeRoomButtonEvidence } from "./fixtures/whatsapp-trade-room-button";
 import { GET } from "@/app/api/alpha-exchange/admin/whatsapp/readiness/route";
+import { getWhatsAppChannelStatus } from "@/lib/whatsapp-notifications";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -46,6 +48,21 @@ describe("WhatsApp readiness route", () => {
     expect(serialized).not.toContain("private-verify-token");
     expect(serialized).not.toContain("private-case-reference");
     expect(serialized).not.toMatch(/\b(?:usdt|crypto|amount|wallet|bank|payment|buyer|seller|buy|sell)\b/i);
+  });
+  it("keeps local delivery unavailable when the provider is configured but storage is missing", async () => {
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_PROVIDER", "meta");
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_SEND_ENABLED", "true");
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_POLICY_APPROVED", "true");
+    vi.stubEnv("ALPHA_EXCHANGE_WHATSAPP_CONSENT_UI_ENABLED", "true");
+    const result = await (await GET()).json();
+    expect(result.provider.readyToSend).toBe(true);
+    expect(result.operations.storageAvailable).toBe(false);
+    expect(result.mode).toBe("simulation_only");
+    expect(result.consent.available).toBe(false);
+    expect(result.endToEndVerified).toBe(false);
+    expect(await getWhatsAppChannelStatus("local-user")).toMatchObject({
+      available: false, sendingEnabled: false, reason: "storage_unavailable",
+    });
   });
   it("previews the configured URL-button shape without disclosing the evidence or declaring live verification", async () => {
     const evidence = tradeRoomButtonEvidence("123456789");

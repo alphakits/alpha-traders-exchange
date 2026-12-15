@@ -5,7 +5,7 @@ import { checkSharedRateLimit, resolveClientIp } from "@/lib/rate-limit";
 import { createSupabaseAuthClient, getSupabaseEmailRedirectUrl, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { logEvent } from "@/lib/structured-logging";
 import { assertNoDirectContactContent } from "@/lib/privacy-redaction";
-import { academyLoginPath, mentorshipLoginPath } from "@/lib/academy-entry";
+import { learningVerificationRedirect } from "@/lib/academy-entry";
 import { AUTH_WEAK_PASSWORD_COPY, authProviderLogMetadata, isAuthProviderRateLimitError, isWeakPasswordError } from "@/lib/auth-provider-errors";
 import { previewEmailRecipientFailure } from "@/lib/email-preview-safety";
 
@@ -223,11 +223,7 @@ export async function POST(request: NextRequest) {
       email,
       password,
       options: {
-        emailRedirectTo: body.intent === "mentorship"
-          ? new URL(mentorshipLoginPath(locale), getSupabaseEmailRedirectUrl(locale)).toString()
-          : body.intent === "learn"
-          ? new URL(academyLoginPath(locale), getSupabaseEmailRedirectUrl(locale)).toString()
-          : getSupabaseEmailRedirectUrl(locale),
+        emailRedirectTo: learningVerificationRedirect(locale, body.intent, getSupabaseEmailRedirectUrl(locale)),
         data: {
           full_name: fullName,
           preferred_locale: locale,

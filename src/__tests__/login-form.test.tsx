@@ -391,6 +391,30 @@ describe("LoginForm", () => {
     expect(screen.getByText("Your session expired. Please sign in again.")).toBeTruthy();
   });
 
+  it.each([
+    ["en", "/en/academy", "learn"],
+    ["ar", "/ar/learn-with-mark#mark-explains", "mentorship"],
+    ["en", "/en/usdt-exchange", undefined],
+    ["ar", "//outside.test/academy", undefined],
+  ] as const)("sends only a fixed verification intent for %s destination %s", async (locale, redirectTo, intent) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ requiresEmailVerification: true }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    const ar = locale === "ar";
+    const email = "learner@example.test";
+    render(<LoginForm locale={locale} redirectTo={redirectTo} />);
+    fireEvent.change(screen.getByLabelText(ar ? "البريد الإلكتروني" : "Email"), { target: { value: email } });
+    fireEvent.change(screen.getByLabelText(ar ? "كلمة المرور" : "Password"), { target: { value: "test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: ar ? "تسجيل الدخول" : "Login" }));
+    fireEvent.click(await screen.findByRole("button", { name: ar ? "إعادة إرسال بريد التحقق" : "Resend verification email" }));
+    await screen.findByText(ar ? /إذا كان الحساب موجودًا وغير موثق/ : /a new verification email has been sent/);
+    const [url, options] = fetchMock.mock.calls[1];
+    expect(url).toBe("/api/auth/verify-email/resend");
+    expect(options.headers["X-Locale"]).toBe(locale);
+    expect(JSON.parse(options.body)).toStrictEqual(intent ? { email, intent } : { email });
+  });
+
   it("keeps Arabic for verification-email resend actions", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({

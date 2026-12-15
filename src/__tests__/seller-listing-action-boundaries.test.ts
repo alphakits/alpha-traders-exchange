@@ -56,7 +56,7 @@ function approvedListing(overrides: Partial<Parameters<typeof createMarketplaceL
   return createMarketplaceListing({
     sellerId: SELLER_ID, sellerDisplayName: "Fixture seller", actorUserId: SELLER_ID,
     availableAmount: "1000", price: "3.30", currency: "ILS", network: "TRC20",
-    paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "1000",
+    paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "200", maximumTrade: "1000",
     responseTime: "5 min", acceptedCommissionPolicy: true, ...overrides,
   });
 }
@@ -106,6 +106,24 @@ describe("seller listing action boundaries", () => {
     expect(reviewed.ownerReviewedBy).toBeUndefined();
     expect(snapshot().notifications).toEqual(before.notifications);
     expect(snapshot().auditLogs).toEqual(before.auditLogs);
+  });
+
+  it("rejects a listing below 200 USDT without publishing or consuming the operation ID", async () => {
+    const clientOperationId = crypto.randomUUID();
+    const before = structuredClone(snapshot());
+    await expect(approvedListing({
+      clientOperationId, availableAmount: "199.999999", minimumTrade: "199.999999", maximumTrade: "199.999999",
+    })).rejects.toThrow(/at least 200 USDT/i);
+    await expect(approvedListing({ clientOperationId, minimumTrade: "100" })).rejects.toThrow(/at least 200 USDT/i);
+    expect(snapshot().marketplaceListings).toEqual(before.marketplaceListings);
+    expect(snapshot().notifications).toEqual(before.notifications);
+    expect(snapshot().auditLogs).toEqual(before.auditLogs);
+
+    const exact = { clientOperationId, availableAmount: "200", minimumTrade: "200", maximumTrade: "200" };
+    const published = await approvedListing(exact);
+    expect(published).toMatchObject({ availableAmount: "200", minimumTrade: "200", maximumTrade: "200" });
+    await expect(approvedListing(exact)).resolves.toMatchObject({ id: published.id });
+    expect(snapshot().marketplaceListings).toHaveLength(1);
   });
 
   it("only lets the authenticated seller publish their own listing", async () => {
@@ -276,7 +294,7 @@ describe("seller listing action boundaries", () => {
           await createMarketplaceListing({
             sellerId: SELLER_ID, sellerDisplayName: "Fixture seller", actorUserId: SELLER_ID,
             availableAmount: "900", price: "3.30", currency: "ILS", network: "TRC20",
-            paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "900",
+            paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "200", maximumTrade: "900",
             responseTime: "5 min", acceptedCommissionPolicy: true,
           });
         } else if (action === "quantity") {
@@ -316,7 +334,7 @@ describe("seller listing action boundaries", () => {
         await createMarketplaceListing({
           sellerId: SELLER_ID, sellerDisplayName: "Fixture seller", actorUserId: SELLER_ID,
           availableAmount: "900", price: "3.30", currency: "ILS", network: "TRC20",
-          paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "100", maximumTrade: "900",
+          paymentMethods: ["Face-to-Face (Meet in Person)"], minimumTrade: "200", maximumTrade: "900",
           responseTime: "5 min", acceptedCommissionPolicy: true,
         });
       } catch (error) { failure = error; }

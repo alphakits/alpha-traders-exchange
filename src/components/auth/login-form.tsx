@@ -74,6 +74,7 @@ export function LoginForm({
   sessionExpired?: boolean;
 }) {
   const isAr = locale === "ar";
+  const learningIntent = isMentorshipEntry(redirectTo) ? "mentorship" : isAcademyEntry(redirectTo) ? "learn" : undefined;
   const canonicalSession = useOptionalCanonicalSession();
   const recoveredUser = canonicalSession && !canonicalSession.isResolving && !canonicalSession.error ? canonicalSession.user : null;
   const redirectStartedRef = useRef(false);
@@ -249,7 +250,7 @@ export function LoginForm({
       const { response, payload } = await fetchClientJson<{ error?: unknown; message?: unknown } | null>("/api/auth/verify-email/resend", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Locale": locale },
-        body: JSON.stringify({ email: form.email }),
+        body: JSON.stringify({ email: form.email, intent: learningIntent }),
       }, 30_000);
       if (!response.ok) {
         setErrorMessage(isAr ? "فشل إرسال بريد التحقق." : clientResponseMessage(payload?.error, "Failed to resend verification email."));
@@ -416,7 +417,7 @@ export function LoginForm({
 
             <p className={`${isNativeApp ? appStyles.register : styles.register} mt-6 text-sm text-[#9CA3AF]`}>
               {isAr ? "ليس لديك حساب؟" : "Don’t have an account?"}{" "}
-              <Link href={isMentorshipEntry(redirectTo) ? "/register?intent=mentorship" : isAcademyEntry(redirectTo) ? "/register?intent=learn" : "/register"} className="inline-flex min-h-11 items-center rounded-md px-1 text-[#C9A227] transition hover:text-[#F4D87A] hover:underline">
+              <Link href={learningIntent ? `/register?intent=${learningIntent}` : "/register"} className="inline-flex min-h-11 items-center rounded-md px-1 text-[#C9A227] transition hover:text-[#F4D87A] hover:underline">
                 {isAr ? "أنشئ حسابًا" : "Create Account"}
               </Link>
             </p>

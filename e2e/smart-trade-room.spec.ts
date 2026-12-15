@@ -92,7 +92,7 @@ async function seed(page: Page, method: Method, status: PurchaseRequestStatus, r
   db.marketplaceListings = [{
     id: "smart-listing", sellerId: "smart-seller", sellerDisplayName: "Synthetic Seller",
     originalAmount: "1500", availableAmount: "1500", price: "3.30", currency: "ILS", network: "TRC20",
-    paymentMethod: method, paymentMethods: [method], minimumTrade: "50", maximumTrade: "1500",
+    paymentMethod: method, paymentMethods: [method], minimumTrade: "200", maximumTrade: "1500",
     status: status === "pending" ? "active" : "in_trade", approvalStatus: "approved",
     sellerBankAccountId: bank.id, bankAccountId: bank.id, bankName: bank.bankName,
     activeTradeRequestId: status === "pending" ? undefined : tradeId,

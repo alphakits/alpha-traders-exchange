@@ -66,6 +66,7 @@ export type DemandView = DemandTerms & {
   purchaseRequestId?: string;
   offers: Array<Pick<DemandOffer, "id" | "listingId" | "price" | "state" | "revision"> & {
     sellerName: string; isMine: boolean; available: boolean; createdAt?: string;
+    matchBlockCode?: "PURCHASE_REQUEST_ALREADY_SUBMITTED" | "ACTIVE_TRADE_EXISTS";
     seller?: DemandPublicIdentity;
   }>;
 };
@@ -78,5 +79,6 @@ export type DemandWorkspace = {
   requests: DemandView[];
   listings: Array<{ id: string; price: string; amount: string }>;
   nextCursor: string | null;
+  buyerCapacity?: { used: number; maximum: number };
   publishing?: { nextAllowedAt: string | null; remaining: number; openRequestId?: string | null };
 };

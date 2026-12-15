@@ -30,7 +30,7 @@ export async function GET() {
   const events = Object.keys(WHATSAPP_EVENT_TEMPLATES) as WhatsAppEventType[];
   const operations = await getWhatsAppDeliveryOperationsSummary();
   return NextResponse.json({
-    mode: provider.readyToSend ? "configuration_ready" : "simulation_only",
+    mode: provider.readyToSend && operations.storageAvailable ? "configuration_ready" : "simulation_only",
     readinessScope: "local_configuration_only",
     endToEndVerified: false,
     provider,
@@ -55,7 +55,7 @@ export async function GET() {
       },
     },
     consent: {
-      available: isWhatsAppChannelAvailable(),
+      available: operations.storageAvailable && isWhatsAppChannelAvailable(),
       version: CURRENT_WHATSAPP_CONSENT_VERSION,
     },
     operations,

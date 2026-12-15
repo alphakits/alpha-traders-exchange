@@ -55,6 +55,26 @@ describe("VerifyEmailPage localization", () => {
     expect(await screen.findByText(/إذا كان الحساب موجودًا وغير موثق/)).toBeTruthy();
   });
 
+  it.each([
+    ["ar", "intent=learn", true],
+    ["en", "intent=learn", true],
+    ["ar", "intent=other", false],
+    ["en", "intent=learn&intent=other", false],
+  ] as const)("returns to the Academy only for a single fixed %s intent %s", async (locale, query, learn) => {
+    mocks.locale = locale;
+    mocks.search = query + "&redirectTo=https://outside.test";
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<VerifyEmailPage />);
+    const email = "learner@example.test";
+    const target = learn ? `/login?redirectTo=%2F${locale}%2Facademy` : "/login";
+    expect(screen.getByRole("link").getAttribute("href")).toBe(target);
+    fireEvent.change(screen.getByLabelText(locale === "ar" ? "البريد الإلكتروني" : "Email"), { target: { value: email } });
+    fireEvent.click(screen.getByRole("button", { name: locale === "ar" ? "إعادة إرسال بريد التحقق" : "Resend verification email" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toStrictEqual(learn ? { email, intent: "learn" } : { email });
+  });
+
   it("sends the Arabic page locale when verifying an email link", async () => {
     mocks.search = "token=verification-token";
     const fetchMock = vi.fn().mockResolvedValue({

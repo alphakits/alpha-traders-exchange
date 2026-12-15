@@ -6,6 +6,8 @@ export const routing = defineRouting({
   localePrefix: "always",
   // The language switcher owns the explicit preference. Browser language and
   // legacy automatically inferred locale cookies must not override English.
+  // Page metadata owns hreflang, including guide-only Hebrew and the explicit English default.
+  alternateLinks: false,
   localeDetection: false,
   localeCookie: false,
 });

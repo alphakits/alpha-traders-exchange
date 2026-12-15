@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as sessionProvider from "@/components/auth/canonical-session-provider";
 import { CommissionCheckoutPanel } from "./commission-checkout-panel";
 import { CANONICAL_TRC20_COMMISSION_WALLET } from "@/lib/commission-config";
 const wallet = "0x7088a120cde7351dbf3e7831a9da3f74058c89a0";
@@ -579,4 +580,106 @@ it("does not steal keyboard focus if the seller interacts while the workspace is
     if (descriptor) Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
+});
+
+it("rechecks the authenticated balance after a payment event without submitting another payment", async () => {
+  const onSettled = vi.fn();
+  fetchMock.mockResolvedValue(response(waiting));
+  render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+  await screen.findByTestId("commission-payment-progress");
+  fireEvent(window, new Event("alpha-commission-changed"));
+  await flush();
+  expect(onSettled).not.toHaveBeenCalled();
+  expect(screen.getByTestId("commission-payment-progress")).toBeTruthy();
+  fetchMock.mockResolvedValue(response(automaticallyPaid));
+  fireEvent(window, new Event("alpha-commission-changed"));
+  await screen.findByTestId("commission-payment-success");
+  expect(screen.queryByText(wallet)).toBeNull();
+  await waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+  expect(fetchMock.mock.calls.every(([, options]) => !options?.method || options.method === "GET")).toBe(true);
+});
+
+it("shows an empty balance without inventing a verified payment when no checkout was issued", async () => {
+  const onSettled = vi.fn();
+  fetchMock.mockResolvedValue(response({ ...ready, legacyPaymentInstructionsRetired: true, pendingCount: 0, totalDueUsdt: 0 }));
+  render(<CommissionCheckoutPanel isAr={false} embedded onSettled={onSettled} />);
+  await screen.findByText("No commission due");
+  expect(screen.queryByTestId("commission-payment-success")).toBeNull();
+  expect(screen.queryByTestId("commission-balance-summary")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(onSettled).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("restores only a seller's supported draft network and then reopens the issued checkout without a second POST (Arabic=%s)", async isAr => {
+  const session = vi.spyOn(sessionProvider, "useOptionalCanonicalSession");
+  const signIn = (id: string) => session.mockReturnValue({ user: { id } } as ReturnType<typeof sessionProvider.useOptionalCanonicalSession>);
+  const key = "alpha:commission:network:seller";
+  signIn("seller");
+  try {
+    fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["TRC20", "BEP20", "ERC20"] }));
+    const first = render(<CommissionCheckoutPanel isAr={isAr} embedded />);
+    fireEvent.click(await screen.findByRole("button", { name: "ERC20" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(window.localStorage.getItem(key)).toBe("ERC20");
+    first.unmount();
+    signIn("another");
+    const other = render(<CommissionCheckoutPanel isAr={isAr} />);
+    expect((await screen.findByRole("button", { name: "TRC20" })).getAttribute("aria-pressed")).toBe("true");
+    other.unmount();
+    signIn("seller");
+    const reopened = render(<CommissionCheckoutPanel isAr={isAr} />);
+    expect((await screen.findByRole("button", { name: "ERC20" })).getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "BEP20" }));
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fetchMock.mockResolvedValueOnce(response({ status: "waiting" }, 201))
+      .mockResolvedValue(response({ ...waiting, canChangeNetwork: true }));
+    fireEvent.click(screen.getByRole("button", { name: isAr ? "عرض تعليمات الدفع" : "Get payment instructions" }));
+    await screen.findByText(wallet);
+    expect(window.localStorage.getItem(key)).toBeNull();
+    reopened.unmount();
+    render(<CommissionCheckoutPanel isAr={isAr} embedded />);
+    await screen.findByText(wallet);
+    expect(screen.getByTestId("commission-exact-receive-amount").textContent).toBe("39.000000 USDT");
+    expect(screen.getByRole("button", { name: isAr ? "تغيير الشبكة" : "Change network" })).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(1);
+  } finally { window.localStorage.removeItem(key); }
+});
+
+it("on browser back, drops stale instructions and reloads the confirmed payment without posting", async () => {
+  fetchMock.mockResolvedValue(response(waiting));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  await screen.findByText(wallet);
+  fetchMock.mockResolvedValue(response(automaticallyPaid));
+  act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  expect(screen.queryByText(wallet)).toBeNull();
+  await screen.findByTestId("commission-payment-success");
+  expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(0);
+});
+
+it("never restores another seller's instructions or offers a switch during verification", async () => {
+  vi.spyOn(sessionProvider, "useOptionalCanonicalSession").mockReturnValue({ user: { id: "seller" } } as ReturnType<typeof sessionProvider.useOptionalCanonicalSession>);
+  fetchMock.mockResolvedValue(response({ ...waiting, checkout: { ...waiting.checkout, sellerId: "another" } }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(wallet)).toBeNull();
+  fetchMock.mockResolvedValue(response({ ...waiting, canChangeNetwork: true, verificationCode: "receipt_pending" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+  await screen.findByTestId("commission-payment-progress");
+  expect(screen.queryByRole("button", { name: "Change network" })).toBeNull();
+});
+
+it("invalidates consent when the selected network becomes unavailable during a refresh", async () => {
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["BEP20", "ERC20"] }));
+  render(<CommissionCheckoutPanel isAr={false} />);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  expect((screen.getByRole("button", { name: "Get payment instructions" }) as HTMLButtonElement).disabled).toBe(false);
+  fetchMock.mockResolvedValue(response({ ...ready, allowedNewNetworks: ["ERC20"] }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh payment status" }));
+  await waitFor(() => expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("ERC20"));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("button", { name: "Get payment instructions" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fetchMock.mock.calls.filter(call => call[1]?.method === "POST")).toHaveLength(0);
 });

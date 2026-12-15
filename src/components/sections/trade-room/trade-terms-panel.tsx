@@ -4,6 +4,7 @@ import { useTradeRoomLocale } from "@/components/sections/trade-room/trade-room-
 
 import { roomText } from "@/lib/trade-room-copy";
 
+import { tradeAmountLimitIssue } from "@/lib/listing-trade-limits";
 import { areTradeAmountsLocked } from "@/lib/trade-amount-lock";
 import { isKnownTradeRoomStatus } from "@/lib/smart-trade-guidance";
 import { currencyText, moneyText } from "@/components/ui/currency-text";
@@ -51,9 +52,9 @@ function TradeTermsComparison({ request, terms, isAr }: {
   </div>;
 }
 
-export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disabled, liveListingPrice, maximumCounterUsdt, onUpdated, onRefreshed, onBusyChange, onPreviewChange }: {
+export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disabled, liveListingPrice, minimumTrade, maximumCounterUsdt, sellerCapacityIssue, onUpdated, onRefreshed, onBusyChange, onPreviewChange }: {
   request: PurchaseRequest; actorId: string; isAr: boolean; disabled?: boolean; liveListingPrice?: string;
-  maximumCounterUsdt?: string;
+  minimumTrade?: string; maximumCounterUsdt?: string; sellerCapacityIssue?: string | null;
   onUpdated: (request: PurchaseRequest) => void; onRefreshed?: (request: PurchaseRequest) => void; onBusyChange?: (busy: boolean) => boolean | void;
   onPreviewChange?: (preview: TradeTermsDraftPreview | null) => void;
 }) {
@@ -92,12 +93,17 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
   const counterIssue = counter ? tradeCounterPriceIssue(request, value, liveListingPrice, roomLocale) : null;
   const quote = counterIssue ? null : calculateTradeTermsQuote(request, calculationAction, value,
     counter && cardless && cardlessCashAmount ? { cardlessCashAmount } : undefined);
-  const quoteIssue = quote ? tradeTermsQuoteValidationIssue(request, quote, roomLocale) : null;
+  const limitIssue = (amount: string) => tradeAmountLimitIssue(amount, minimumTrade, maximumCounterUsdt, roomLocale);
+  // Accepting a counter starts the trade. A correction only updates the agreed amount.
+  const proposalIssue = pending && !proposal.partialDelivery
+    ? (proposal.kind === "counter_offer" ? sellerCapacityIssue : null) ?? limitIssue(proposal.usdtAmount)
+    : null;
+  const quoteIssue = quote ? limitIssue(quote.usdtAmount) ?? tradeTermsQuoteValidationIssue(request, quote, roomLocale) : null;
   const correctedAmount = quote?.usdtAmount;
   const correctedTotal = quote?.fiatAmount;
   const correctedPrice = quote?.pricePerUsdt;
   const cashOptions = counter && cardless && correctedPrice
-    ? getCardlessCashAmountOptions(correctedPrice, "0", maximumCounterUsdt ?? "999999999", includesBuyerFee) : [];
+    ? getCardlessCashAmountOptions(correctedPrice, minimumTrade || "0", maximumCounterUsdt ?? "999999999", includesBuyerFee) : [];
   const previewActive = seller && editing && !pending && canCorrect && ((editorKind === "amount" && !quantityFixed) || counter);
   useEffect(() => {
     onPreviewChange?.(previewActive && correctedAmount && correctedTotal && correctedPrice
@@ -119,6 +125,7 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
   async function submit(action: string) {
     if (disabled || inFlight.current) return;
     if (paymentLocked && !["withdraw_terms", "decline_terms"].includes(action)) return;
+    if (["accept_counter_offer", "accept_amount"].includes(action) && (proposalIssue || counterProposalLocked)) return;
     if (["counter_offer", "accept_counter_offer"].includes(action) && !canCounter) return;
     if (limitReached && ["propose_amount", "propose_ils_amount", "counter_offer"].includes(action)) return;
     if (["counter_offer", "propose_amount", "propose_ils_amount"].includes(action) && (!quote || quoteIssue)) return;
@@ -174,8 +181,8 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
           ? text("The trade was updated. Your draft is saved—review it, then send again.", "تحدّثت الصفقة. مسودتك محفوظة؛ راجعها ثم أرسل من جديد.", "העסקה עודכנה. הטיוטה נשמרה; בדקו אותה ושלחו שוב.")
         : ["seller-not-ready", "commission-due", "SELLER_COMMISSION_DUE"].includes(failureCode)
           ? text("The seller must settle the pending commission before this trade can start. The offer is saved.", "على البائع تسديد العمولة المستحقة لبدء الصفقة. العرض محفوظ.", "על המוכר להסדיר את העמלה הפתוחה לפני התחלת העסקה. ההצעה נשמרה.")
-        : failureCode === "buyer-active-trade-exists"
-          ? text("Complete or cancel your other active trade before accepting this offer.", "أكمل أو ألغِ صفقتك النشطة الأخرى قبل قبول هذا العرض.", "יש להשלים או לבטל את העסקה הפעילה האחרת לפני אישור ההצעה.")
+        : ["buyer-active-trade-exists", "ACTIVE_TRADE_EXISTS", "PURCHASE_REQUEST_ALREADY_SUBMITTED"].includes(failureCode)
+          ? text("Review your open purchases. You can have up to 3 open requests, one per seller, including price offers.", "راجع مشترياتك المفتوحة. يمكنك فتح 3 طلبات كحد أقصى، طلب واحد لكل بائع، بما فيها عروض الأسعار.", "בדקו את הרכישות הפתוחות שלכם. אפשר לפתוח עד 3 בקשות, אחת לכל מוכר, כולל הצעות מחיר.")
         : failureCode === "trade-disputed" || /Resolve the dispute/i.test(message)
           ? text("This trade is paused while the dispute is reviewed.", "الصفقة متوقفة لحين مراجعة النزاع.", "העסקה מושהית עד לבדיקת המחלוקת.")
         : /available balance|trade limits|no longer available|listing-amount-unavailable/.test(message + failureCode)
@@ -218,6 +225,7 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
       : (roomLocale === "he" ? <>עדכונים שנוצלו: <bdi dir="ltr">{adjustmentCount} / 2</bdi></> : isAr ? <>التعديلات المستخدمة: <bdi dir="ltr">{adjustmentCount} / 2</bdi></> : `${adjustmentCount} / 2 adjustments used`)}</p> : null}
     {pending ? <>
       {paymentLocked || counterProposalLocked ? <p role="status" className="text-sm">{paymentLocked ? lockedMessage : counterLockedMessage}</p> : null}
+      {proposalIssue ? <p role="status" className="text-sm text-amber-200">{currencyText(proposalIssue)}</p> : null}
       <TradeTermsComparison request={request} terms={proposal} isAr={isAr} />
       <TradeFinancialBreakdown terms={{ ...request, ...proposal }} currency={request.currency} isAr={isAr} seller={seller} />
       {cardless && proposal.kind === "counter_offer" ? <p className="text-sm text-[#FDE68A]">{Number(proposal.fiatAmount) === Number(request.fiatAmount)
@@ -230,7 +238,7 @@ export function TradeTermsPanel({ request: suppliedRequest, actorId, isAr, disab
         : text("Accept to update the amount. Declining keeps the current terms.", "بالموافقة يتم تحديث المبلغ. الرفض يُبقي الشروط الحالية.", "אישור יעדכן את הסכום. דחייה משאירה את התנאים הנוכחיים.")}</p> : null}
       <div className="flex flex-wrap gap-2" aria-busy={busy}>
         {seller ? <Button disabled={disabled || busy} variant="exchange-secondary" onClick={() => void submit("withdraw_terms")}>{activeAction === "withdraw_terms" ? text("Withdrawing…", "جارٍ سحب العرض…", "מבטלים את ההצעה…") : roomText(roomLocale, isAr ? "سحب الاقتراح" : "Withdraw proposal", "Withdraw proposal")}</Button> : <>
-          <Button variant="exchange" disabled={disabled || busy || paymentLocked || counterProposalLocked} onClick={() => void submit(proposal.kind === "counter_offer" ? "accept_counter_offer" : "accept_amount")}>{activeAction === "accept_counter_offer" || activeAction === "accept_amount" ? text("Accepting…", "جارٍ الموافقة…", "מאשרים…") : roomText(roomLocale, isAr ? "موافقة على الشروط" : "Accept these terms", "Accept these terms")}</Button>
+          <Button variant="exchange" disabled={disabled || busy || paymentLocked || counterProposalLocked || Boolean(proposalIssue)} onClick={() => void submit(proposal.kind === "counter_offer" ? "accept_counter_offer" : "accept_amount")}>{activeAction === "accept_counter_offer" || activeAction === "accept_amount" ? text("Accepting…", "جارٍ الموافقة…", "מאשרים…") : roomText(roomLocale, isAr ? "موافقة على الشروط" : "Accept these terms", "Accept these terms")}</Button>
           <Button disabled={disabled || busy} variant="exchange-secondary" onClick={() => void submit("decline_terms")}>{activeAction === "decline_terms" ? text("Declining…", "جارٍ رفض العرض…", "דוחים את ההצעה…") : roomText(roomLocale, isAr ? "رفض الاقتراح" : "Decline proposal", "Decline proposal")}</Button>
         </>}
       </div>

@@ -1,7 +1,9 @@
 "use client";
+import { DEFAULT_LISTING_MINIMUM, sellerListingRangeIssue } from "@/lib/seller-listing-client";
+import { sellerAtmRangeNotice } from "@/lib/listing-trade-limits";
 import { CreateListingLabel } from "@/components/ui/create-listing-label";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
+import { listingMaximumTracksAvailableAmount, type sellerRatingDisplay, type sellerScoreDisplay } from "@alpha-traders/contracts";
 import { WiseAccountSelect, type WiseAccountSummary } from "./wise-account-select";
 import { UserPresence } from "@/components/ui/user-presence";
 
@@ -93,6 +95,7 @@ export type ListingCreateForm = {
   wiseAccountId?: string;
   minimumTrade: string;
   maximumTrade: string;
+  maximumTradeFollowsAmount?: boolean;
   sellerDescription: string;
 };
 
@@ -447,9 +450,12 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
   const [commissionAmountCopied, setCommissionAmountCopied] = useState(false);
 
   const bankSelectionLimit = getListingBankSelectionLimit(listingCreateSelectedMethods);
-  const amountStepReady = listingCreateAmount > 0 && listingCreatePrice > 0
+  const rangeIssue = sellerListingRangeIssue(listingCreateForm, isAr);
+  const amountStepReady = !rangeIssue && listingCreateAmount > 0 && listingCreatePrice > 0
     && !listingCreatePriceInvalid && !listingCreateTradeRangeInvalid;
+  const atmNotice = amountStepReady ? sellerAtmRangeNotice({ ...listingCreateForm, minimumTrade: listingCreateForm.minimumTrade || DEFAULT_LISTING_MINIMUM }, listingCreateSelectedMethods, isAr) : null;
   const paymentStepReady = listingCreateSelectedMethods.length > 0
+    && !(atmNotice && listingCreateSelectedMethods.length === 1)
     && (!listingCreateRequiresBank || listingCreateSelectedBanks.length > 0)
     && (!listingCreateRequiresBankAccount || Boolean(listingCreateForm.bankAccountId))
     && !listingCreateBankAccountMismatch
@@ -551,7 +557,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             )) : null}
           </div>
 
-          <Card id="commission-status" tabIndex={-1} hidden={commissionPayOpen || commissionCheckoutOpen} className={cn("order-15 scroll-mt-48 border-white/10 bg-[#0B0B0B]/90", (commissionPayOpen || commissionCheckoutOpen) && "hidden")}>
+          <Card id="commission-status" tabIndex={-1} hidden={commissionPayOpen || commissionCheckoutOpen} className={cn("scroll-mt-48 border-white/10 bg-[#0B0B0B]/90", sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? "order-first" : "order-15", (commissionPayOpen || commissionCheckoutOpen) && "hidden")}>
             <CardContent className="space-y-3 p-4 sm:p-5">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -580,7 +586,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             </CardContent>
           </Card>
           {commissionPayOpen || commissionCheckoutOpen ? (
-            <section id="commission-payment" tabIndex={-1} className="order-16 scroll-mt-48">
+            <section id="commission-payment" tabIndex={-1} className="order-first scroll-mt-48">
               <CommissionCheckoutPanel isAr={isAr} embedded onSettled={onCommissionSettled} />
               {commissionPayOpen && showPreviousPaymentInstructions ? <details data-testid="commission-previous-payment-instructions" className="mt-4 rounded-2xl border border-white/15 p-4">
                 <summary className="cursor-pointer text-sm text-amber-200">{isAr ? "أرسلت دفعة بالفعل؟ متابعة تعليمات الدفع السابقة" : "Already sent a payment? Check previous payment instructions"}</summary>
@@ -1094,6 +1100,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   if (canAdvanceListing && !listingCreationBlocked) changeListingStep(listingStep === 1 ? 2 : 3);
                   return;
                 }
+                if (rangeIssue) { event.preventDefault(); return; }
                 void handleSellerListingCreateSubmit(event);
               }}>
                 <ol hidden={listingCreateResult?.tone === "success"} aria-label={isAr ? "خطوات إنشاء العرض" : "Create listing steps"} className={cn("grid grid-cols-3 gap-2", listingCreateResult?.tone === "success" && "hidden")}>
@@ -1117,10 +1124,17 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <FieldLabel className="text-sm normal-case tracking-normal" htmlFor="create-available" required>{currencyText(isAr ? "USDT المتاح" : "Available USDT")}</FieldLabel>
                   <GroupedDecimalInput
                     id="create-available"
+                    aria-invalid={rangeIssue?.field === "availableAmount" || undefined}
+                    aria-describedby={rangeIssue?.field === "availableAmount" ? "create-range-issue" : undefined}
                     placeholder={isAr ? "مثال: 25,000" : "e.g. 25,000"}
                     value={listingCreateForm.availableAmount}
                     onValueChange={(nextAmount) => {
-                      setListingCreateForm((prev) => ({ ...prev, availableAmount: nextAmount, maximumTrade: nextAmount }));
+                      setListingCreateForm((prev) => {
+                        // Keep an explicit cap even if an intermediate keystroke matches it.
+                        const followsAmount = !prev.maximumTrade || (prev.maximumTradeFollowsAmount ?? listingMaximumTracksAvailableAmount(prev));
+                        return { ...prev, availableAmount: nextAmount, maximumTradeFollowsAmount: followsAmount,
+                          maximumTrade: followsAmount ? nextAmount : prev.maximumTrade };
+                      });
                     }}
                     inputMode="decimal"
                     aria-required
@@ -1175,17 +1189,20 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <h5 className="border-t border-white/10 pt-4 text-sm font-semibold text-white">{currencyText(isAr ? "حدود الطلب (USDT)" : "Order limits (USDT)")}</h5>
                     <div className="grid min-w-0 gap-4 sm:grid-cols-2">
                 <div className="min-w-0 space-y-2">
-                  <FieldLabel className="text-sm normal-case tracking-normal" htmlFor="create-min-trade" required>{currencyText(isAr ? "أدنى صفقة (USDT)" : "Minimum Trade (USDT)")}</FieldLabel>
+                  <FieldLabel className="text-sm normal-case tracking-normal" htmlFor="create-min-trade">{currencyText(isAr ? "أدنى صفقة (USDT)" : "Minimum Trade (USDT)")}</FieldLabel>
                   <GroupedDecimalInput
                     id="create-min-trade"
-                    placeholder={isAr ? "أدنى مبلغ" : "Smallest amount"}
+                    placeholder={DEFAULT_LISTING_MINIMUM}
                     value={listingCreateForm.minimumTrade}
                     onValueChange={(minimumTrade) => setListingCreateForm((prev) => ({ ...prev, minimumTrade }))}
                     inputMode="decimal"
-                    aria-required
-                    className={`currency-money ${cn("h-12 text-base md:h-11 md:text-base", requiredFieldClasses({ value: listingCreateForm.minimumTrade, required: true }))}`}
+                    aria-invalid={rangeIssue?.field === "minimumTrade" || undefined}
+                    aria-describedby={rangeIssue?.field === "minimumTrade" ? "create-minimum-help create-range-issue" : "create-minimum-help"}
+                    className="currency-money h-12 text-base md:h-11 md:text-base"
                   />
-                  <p className="text-sm text-[#9CA3AF]">{isAr ? "أصغر طلب تقبله." : "Smallest order you accept."}</p>
+                  <p id="create-minimum-help" className="text-sm text-[#9CA3AF]">{currencyText(isAr
+                    ? `الحد الأدنى ${DEFAULT_LISTING_MINIMUM} USDT. اترك الحقل فارغًا لاعتماده أو أدخل مبلغًا أعلى.`
+                    : `Leave blank for the ${DEFAULT_LISTING_MINIMUM} USDT minimum or enter a higher amount.`, { preserveMoneyPrecision: true })}</p>
                 </div>
                 <div className="min-w-0 space-y-2">
                   <FieldLabel className="text-sm normal-case tracking-normal" htmlFor="create-max-trade" required>{currencyText(isAr ? "أقصى صفقة (USDT)" : "Maximum Trade (USDT)")}</FieldLabel>
@@ -1196,26 +1213,30 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     onValueChange={(normalizedMax) => setListingCreateForm((prev) => {
                       const listedAmount = toNumber(prev.availableAmount);
                       if (listedAmount <= 0) {
-                        return { ...prev, maximumTrade: "" };
+                        return { ...prev, maximumTrade: "", maximumTradeFollowsAmount: true };
                       }
                       const requestedMax = toNumber(normalizedMax);
                       if (!normalizedMax || normalizedMax.endsWith(".") || requestedMax <= listedAmount) {
-                        return { ...prev, maximumTrade: normalizedMax };
+                        return { ...prev, maximumTrade: normalizedMax,
+                          maximumTradeFollowsAmount: listingMaximumTracksAvailableAmount({ availableAmount: prev.availableAmount, maximumTrade: normalizedMax }) };
                       }
-                      return { ...prev, maximumTrade: normalizeTradeAmountInput(listedAmount) };
+                      return { ...prev, maximumTrade: normalizeTradeAmountInput(listedAmount), maximumTradeFollowsAmount: true };
                     })}
                     inputMode="decimal"
                     aria-required
-                    aria-invalid={listingCreateTradeRangeInvalid || undefined}
-                    className={`currency-money ${cn("h-12 text-base md:h-11 md:text-base", requiredFieldClasses({ value: listingCreateForm.maximumTrade, required: true, invalid: listingCreateTradeRangeInvalid }))}`}
+                    aria-invalid={rangeIssue?.field === "maximumTrade" || undefined}
+                    aria-describedby={rangeIssue?.field === "maximumTrade" ? "create-range-issue" : undefined}
+                    className={`currency-money ${cn("h-12 text-base md:h-11 md:text-base", requiredFieldClasses({ value: listingCreateForm.maximumTrade, required: true, invalid: rangeIssue?.field === "maximumTrade" }))}`}
                   />
                   <p className="text-sm text-[#9CA3AF]">{currencyText(isAr ? "لا يتجاوز كمية USDT المتاحة." : "Cannot exceed available USDT.")}</p>
                 </div>
                     </div>
+                    {rangeIssue ? <p id="create-range-issue" role="alert" className="mt-2 text-sm text-amber-200">{currencyText(rangeIssue.message, { preserveMoneyPrecision: true })}</p> : null}
                   </ListingCreateSection>
                   <ListingCreateSection hidden={listingStep !== 2} id="create-payment-heading" number={2} icon={<WalletCards className="h-4 w-4" />} title={isAr ? "طرق الدفع" : "Payment methods"}>
                 <div className="min-w-0 space-y-3">
                   <FieldLabel className="text-sm normal-case tracking-normal" required>{isAr ? "طريقة الدفع" : "Payment Method"}</FieldLabel>
+                  {atmNotice ? <p role="status" className="mt-2 text-sm text-amber-200">{currencyText(atmNotice)}</p> : null}
                   <div className="mt-3 grid gap-2 2xl:grid-cols-3">
                     {MARKETPLACE_PAYMENT_METHODS.map((method) => {
                       const selected = listingCreateSelectedMethods.includes(method);
@@ -1360,7 +1381,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{isAr ? "حدود الصفقة" : "Trade range"}</dt>
-                      <dd data-testid="create-summary-range" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.minimumTrade || "0", { preserveMoneyPrecision: true })} – {moneyText(listingCreateForm.maximumTrade || listingCreateForm.availableAmount || "0", { preserveMoneyPrecision: true })} {currencyText("USDT")}</dd>
+                      <dd data-testid="create-summary-range" dir="ltr" className="min-w-0 break-words font-medium">{moneyText(listingCreateForm.minimumTrade || DEFAULT_LISTING_MINIMUM, { preserveMoneyPrecision: true })} – {moneyText(listingCreateForm.maximumTrade || listingCreateForm.availableAmount || "0", { preserveMoneyPrecision: true })} {currencyText("USDT")}</dd>
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt className="text-[#9CA3AF]">{isAr ? "الشبكة" : "Network"}</dt>
@@ -1409,7 +1430,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                         {moneyText(!isWiseListing && !marketReferenceAvailable ? (isAr ? "بانتظار سعر USD/ILS محدّث" : "Waiting for a fresh USD/ILS quote") : listingCreatePriceInvalid ? (isAr ? `السعر يتجاوز الحد الأقصى المسموح (${formatIls(maxAllowedListingPrice)})` : `Price exceeds maximum allowed (${formatIls(maxAllowedListingPrice)})`) : (isAr ? "راجع التفاصيل أدناه قبل الإرسال" : "Check the details below before submitting"))}
                       </p>
                       {!listingCreateSelectedMethods.length ? <p className="text-amber-200">{isAr ? "اختر طريقة دفع واحدة على الأقل." : "Choose at least one payment method."}</p> : null}
-                      {listingCreateTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب أن يكون الحد الأقصى للصفقة أكبر من الحد الأدنى وألا يتجاوز كمية USDT المتاحة." : "Maximum trade must be greater than minimum trade and less than or equal to available USDT.")}</p> : null}
+                      {listingCreateTradeRangeInvalid ? <p className="text-amber-200">{currencyText(isAr ? "يجب ألّا يقلّ الحد الأقصى عن الحد الأدنى وألّا يتجاوز كمية USDT المتاحة." : "The maximum must be at least the minimum and cannot exceed available USDT.")}</p> : null}
                       {listingCreateRequiresBank && !listingCreateSelectedBanks.length ? <p className="text-amber-200">{isAr ? "اختر بنكاً مدعوماً واحداً على الأقل قبل الإرسال." : "Select at least one supported bank before submitting."}</p> : null}
                       {listingCreateRequiresBankAccount && !listingCreateForm.bankAccountId ? <p className="text-amber-200">{isAr ? "اختر حساباً بنكياً واحداً لاستلام الدفعات قبل الإرسال." : "Select one payout bank account before submitting."}</p> : null}
                       {listingCreateBankAccountMismatch ? (
@@ -1466,7 +1487,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                     {!listingCreationBlocked ? <Button type="button" variant="exchange-secondary" className="min-h-12 w-full seller-cta" onClick={() => { setListingCreateResult(null); changeListingStep(1); }}><CreateListingLabel>{isAr ? "إنشاء عرض آخر" : "Create another listing"}</CreateListingLabel></Button> : null}
                   </div>
                 ) : <div className="space-y-2">
-                  <Button variant="exchange" type="submit" className="min-h-12 w-full whitespace-normal px-4 py-3 seller-cta" disabled={isListingCreateSubmitDisabled || listingActionKey === "create:new"}>
+                  <Button variant="exchange" type="submit" className="min-h-12 w-full whitespace-normal px-4 py-3 seller-cta" disabled={Boolean(rangeIssue) || isListingCreateSubmitDisabled || listingActionKey === "create:new"}>
                     {listingActionKey === "create:new" ? (isAr ? "جارٍ النشر..." : "Publishing...") : <CreateListingLabel>{isAr ? "نشر العرض" : "Publish listing"}</CreateListingLabel>}
                   </Button>
                   <p className="text-center text-sm leading-5 text-[#9CA3AF]">{isAr ? "سيظهر عرضك للمشترين فور نشره." : "Buyers can see your listing as soon as you publish."}</p>

@@ -15,7 +15,8 @@ export function LearningShareActions({ locale, destination = "mentorship", refer
   const language = locale === "ar" ? "ar" : "en";
   const isAr = language === "ar";
   const showReward = destination === "mentorship" && referralReward;
-  const [canShare, setCanShare] = useState(false);
+  // The WhatsApp link works in the initial HTML. Clipboard and native sharing need JavaScript.
+  const [canShare, setCanShare] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<"copied" | "fallback" | null>(null);
   // Fixed public links: never share the current URL, account identifiers or form values.
@@ -76,7 +77,7 @@ export function LearningShareActions({ locale, destination = "mentorship", refer
     </>}
     <div className={showReward ? styles.actions : "mt-4 flex flex-wrap gap-3"}>
       <a href={`https://wa.me/?text=${encodeURIComponent(`${description}\n\n${url}`)}`} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: showReward ? "default" : "secondary", className: "whitespace-normal text-center" })}>{isAr ? "شارك على واتساب" : "Share on WhatsApp"}</a>
-      <button type="button" onClick={copyLink} className={buttonVariants({ variant: "secondary" })}>{isAr ? "انسخ الرابط" : "Copy link"}</button>
+      {canShare !== null && <button type="button" onClick={copyLink} className={buttonVariants({ variant: "secondary" })}>{isAr ? "انسخ الرابط" : "Copy link"}</button>}
       {canShare ? <button type="button" onClick={share} disabled={busy} className={buttonVariants({ variant: "ghost" })}>{isAr ? "خيارات المشاركة" : "More share options"}</button> : null}
     </div>
     <p role="status" aria-live="polite" className="mt-3 text-sm text-[#D1D5DB]">{feedback === "copied" ? (isAr ? "تم نسخ الرابط." : "Link copied.") : feedback === "fallback" ? (isAr ? "يمكنك تحديد الرابط أدناه ونسخه، أو استخدام واتساب." : "Select and copy the link below, or use WhatsApp.") : ""}</p>

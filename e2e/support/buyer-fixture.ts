@@ -202,7 +202,7 @@ function seedEligibleListing(db: Record<string, unknown>, now: string) {
       paymentMethods: ["Bank Transfer"],
       bankAccountId: FIXTURE_BANK_ACCOUNT_ID,
       bankName: "Bank Hapoalim",
-      minimumTrade: "100",
+      minimumTrade: "200",
       maximumTrade: "1000",
       expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
       sellerDescription: "E2E listing for buyer performance validation.",

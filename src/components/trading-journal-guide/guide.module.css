@@ -1,0 +1,86 @@
+.example {
+  border-radius: 1.5rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid var(--border-accent);
+  background: linear-gradient(130deg, #1d1b14, #0d0e0e 60%);
+  line-height: 1.75;
+}
+
+.ledger {
+  width: 100%;
+  margin-block: 1.25rem;
+  line-height: 1.5;
+  font-size: clamp(.875rem, 2vw, 1rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger :is(th, td) {
+  width: 32%;
+  padding: .75rem .125rem;
+  border-bottom: 1px solid rgb(255 255 255 / 13%);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.ledger th:first-child {
+  width: 36%;
+  text-align: start;
+  color: #d1d5db;
+  font-weight: 500;
+}
+
+.ledger thead, .ledger tfoot {
+  color: #f3d889;
+  font-weight: 700;
+}
+
+.ledger tfoot {
+  background: rgb(218 185 97 / 6%);
+}
+
+.answer summary {
+  padding-block: .75rem;
+  color: #f3d889;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.answer[open] {
+  margin-bottom: .5rem;
+}
+
+.answer summary:focus-visible, .link:focus-visible {
+  outline: 2px solid #f3d889;
+  outline-offset: 3px;
+  border-radius: .25rem;
+}
+
+.steps {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.steps li {
+  display: flex;
+  gap: 1rem;
+}
+
+.steps span {
+  color: #f3d889;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.75rem;
+  font-weight: 600;
+}
+
+.link {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  color: #e5ca77;
+  text-decoration: underline;
+  text-underline-offset: .25rem;
+}
+
+.answer summary:hover, .link:hover {
+  color: white;
+}

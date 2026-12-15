@@ -1,5 +1,5 @@
 import { calculateTradePaymentTotal } from "./marketplace-fees";
-import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount } from "./trade-amount";
+import { canonicalizeNonNegativeTradeAmount, canonicalizeTradeAmount, effectiveListingMinimum } from "./trade-amount";
 
 export type CardlessVerificationKind = "id_number" | "date_of_birth";
 
@@ -17,12 +17,10 @@ export function parseCardlessCashAmount(value: unknown) {
   return amount >= 100 && amount <= 10000 && amount % 100 === 0 ? amount.toFixed(2) : null;
 }
 
-/** ATM requests use the bank-code quantity; the seller must accept that quantity.
- * The ordinary listing minimum still applies to every other payment method.
- * The ATM parser, exact total check and inventory cap remain mandatory.
- */
-export function getPurchaseMinimumTrade(listedMinimum: string | number, isCardless: boolean) {
-  return isCardless ? 0 : Math.max(0, Number(canonicalizeNonNegativeTradeAmount(listedMinimum) ?? 0));
+/** The seller's USDT floor applies after conversion, including ATM and mixed listings. */
+export function getPurchaseMinimumTrade(listedMinimum: string | number) {
+  const minimum = effectiveListingMinimum(listedMinimum);
+  return minimum === null ? Number.POSITIVE_INFINITY : Number(minimum);
 }
 
 export function cardlessPaymentAmountNotice(value: unknown, expectedTotal: string, locale = "en") {
@@ -53,7 +51,7 @@ export function calculateCardlessUsdtAmount(cash: unknown, price: string, includ
 }
 
 /** Only offer bank cash amounts whose rounded USDT fits the actual listing limits. */
-export function getCardlessCashAmountOptions(price: string, minimumUsdt: string | number, maximumUsdt: string | number, includesBuyerFee = false) {
+export function getCardlessCashAmountOptions(price: string, minimumUsdt: string | number, maximumUsdt: string | number, includesBuyerFee = false, firstOnly = false) {
   const minimum = canonicalizeNonNegativeTradeAmount(minimumUsdt);
   const maximum = canonicalizeTradeAmount(maximumUsdt);
   if (minimum === null || maximum === null) return [];
@@ -69,7 +67,11 @@ export function getCardlessCashAmountOptions(price: string, minimumUsdt: string 
     const usdtAmount = calculateCardlessUsdtAmount(String(cash), price, includesBuyerFee);
     if (usdtAmount === null) continue;
     const amount = micros(usdtAmount);
-    if (amount > BigInt(0) && amount >= min && amount <= max) options.push({ ilsAmount: String(cash), usdtAmount });
+    if (amount > max) break;
+    if (amount > BigInt(0) && amount >= min) {
+      options.push({ ilsAmount: String(cash), usdtAmount });
+      if (firstOnly) break;
+    }
   }
   return options;
 }

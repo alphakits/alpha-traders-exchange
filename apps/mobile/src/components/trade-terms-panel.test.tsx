@@ -208,3 +208,34 @@ it.each([false, true])("keeps the native seller adjustment control visible and l
   expect(onAction).not.toHaveBeenCalled();
   expect(screen.queryByRole("textbox")).toBeNull();
 });
+
+it("filters ATM counter cash at the proposed rate using both listing limits", () => {
+  const trade = { ...base, priceMode: "buyer_offer" as const, listingPriceAtRequest: "3.50",
+    liveMinimumCounterUsdt: "500", liveMaximumCounterUsdt: "550" };
+  render(<TradeTermsPanel trade={trade} isAr={false} disabled={false} onAction={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Counter price ILS"), { target: { value: "3.40" } });
+  const send = screen.getByRole("button", { name: "Send counter-offer" }) as HTMLButtonElement;
+  expect(send.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Optional: choose an ATM cash total" }));
+  expect(screen.queryByRole("radio", { name: "Select ATM cash total ILS 1700.00" })).toBeNull();
+  expect(screen.queryByRole("radio", { name: "Select ATM cash total ILS 1900.00" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Select ATM cash total ILS 1800.00" }));
+  expect(send.disabled).toBe(false);
+});
+
+it("checks both boundaries before proposing a correction and keeps decline available for stale terms", () => {
+  const trade = { ...base, status: "accepted" as const, paymentMethod: "Bank Transfer",
+    liveMinimumCounterUsdt: "500", liveMaximumCounterUsdt: "600" };
+  const onAction = vi.fn();
+  const view = render(<TradeTermsPanel trade={trade} isAr={false} disabled={false} onAction={onAction} />);
+  const submit = screen.getByRole("button", { name: "Propose corrected amount" }) as HTMLButtonElement;
+  for (const [value, valid] of [["499.999999", false], ["500", true], ["600", true], ["600.000001", false]] as const) {
+    fireEvent.change(screen.getByLabelText("Correct USDT amount"), { target: { value } });
+    expect(submit.disabled).toBe(!valid);
+  }
+  const termsProposal = { id: "proposal", status: "pending" as const, kind: "amount_correction" as const,
+    usdtAmount: "499", pricePerUsdt: "3.10", fiatAmount: "1562.37", createdAt: trade.updatedAt };
+  view.rerender(<TradeTermsPanel trade={{ ...trade, side: "buyer", termsProposal }} isAr={false} disabled={false} onAction={onAction} />);
+  expect((screen.getByRole("button", { name: "Accept these terms" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Decline proposal" }) as HTMLButtonElement).disabled).toBe(false);
+});
