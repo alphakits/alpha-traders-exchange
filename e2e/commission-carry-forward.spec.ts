@@ -79,6 +79,18 @@ for (const locale of ["en", "ar"] as const) {
       const network = page.getByRole("combobox", { name: locale === "en" ? "Network" : "الشبكة", exact: true });
       await expect(network).toHaveCSS("appearance", "none");
       await capture(surface.getByTestId("commission-balance-summary"), `commission-next-${device}-${locale}.png`);
+      // The visible network buttons precede the native keyboard selector.
+      // Tab to the selector to reveal it before verifying its viewport position.
+      const networks = surface.getByRole("group", { name: locale === "en" ? "Available networks" : "الشبكات المتاحة", exact: true });
+      const tron = networks.getByRole("button", { name: "TRC20", exact: true });
+      const bnb = networks.getByRole("button", { name: "BEP20", exact: true });
+      await expect(tron).toBeVisible();
+      await expect(tron).toBeEnabled();
+      await expect(bnb).toBeVisible();
+      await expect(bnb).toBeEnabled();
+      await capture(networks, `commission-buttons-${device}-${locale}.png`);
+      await bnb.press("Tab");
+      await expect(network).toBeFocused();
       await capture(network, `commission-network-${device}-${locale}.png`);
     });
   }

@@ -92,7 +92,12 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
     const locale = choice === "ar" || choice === "en" ? choice : routing.defaultLocale;
     const localizedUrl = request.nextUrl.clone();
     localizedUrl.pathname = `/${locale}${pathname === "/" ? "" : pathname}`;
-    const response = NextResponse.redirect(localizedUrl);
+    // Align the public root with the default homepage canonical. Keep
+    // personalized and query-bearing redirects temporary.
+    const canonicalHome = pathname === "/" && !request.nextUrl.search
+      && (request.method === "GET" || request.method === "HEAD")
+      && !request.cookies.has(LOCALE_CHOICE_COOKIE) && !request.cookies.has(AUTH_COOKIE_NAME);
+    const response = NextResponse.redirect(localizedUrl, canonicalHome ? 308 : 307);
     response.headers.set("Cache-Control", "private, no-store");
     response.headers.set("Vary", "Cookie");
     return response;

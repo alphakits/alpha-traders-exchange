@@ -7,8 +7,9 @@ import { AUTH_COOKIE_NAME } from "@/lib/auth-constants";
 
 const origin = "https://www.alphatraders.co.il";
 
-function request(path: string, cookie = "") {
+function request(path: string, cookie = "", method = "GET") {
   return new NextRequest(`${origin}${path}`, {
+    method,
     headers: { "accept-language": "ar,ar-IL;q=0.9,en;q=0.5", cookie },
   });
 }
@@ -28,9 +29,35 @@ describe("English default and explicit language choices", () => {
     expect(response.headers.get("vary")).toBe("Cookie");
   });
 
+  it.each(["GET", "HEAD"])("permanently redirects a clean anonymous %s to the canonical home", async method => {
+    const response = await middleware(request("/", "", method));
+    expect(response.status).toBe(308);
+    expect(response.headers.get("location")).toBe(`${origin}/en`);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("vary")).toBe("Cookie");
+  });
+
+  it.each([
+    ["/", `${AUTH_COOKIE_NAME}=test-session`, "GET", "/en"],
+    ["/", `${LOCALE_CHOICE_COOKIE}=ar`, "HEAD", "/ar"],
+    ["/", `${LOCALE_CHOICE_COOKIE}=invalid`, "GET", "/en"],
+    ["/", "", "POST", "/en"],
+    ["/?utm_source=community", "", "GET", "/en?utm_source=community"],
+    ["/start", "", "GET", "/en/start"],
+    ["/login", "", "GET", "/en/login"],
+  ])("keeps the redirect temporary for %s with cookie %s and method %s", async (path, cookie, method, destination) => {
+    const response = await middleware(request(path, cookie, method));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(origin + destination);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("vary")).toBe("Cookie");
+  });
+
   it.each([["ar", false], ["en", false], ["ar", true], ["en", true]])("keeps an explicit %s choice with signed-in=%s", async (locale, signedIn) => {
     const cookie = `${signedIn ? `${AUTH_COOKIE_NAME}=test-session; ` : ""}${LOCALE_CHOICE_COOKIE}=${locale}; NEXT_LOCALE=ar`;
-    expect((await middleware(request("/", cookie))).headers.get("location")).toBe(`${origin}/${locale}`);
+    const home = await middleware(request("/", cookie));
+    expect(home.status).toBe(307);
+    expect(home.headers.get("location")).toBe(`${origin}/${locale}`);
     expect((await middleware(request("/login?redirectTo=%2Fdashboard%2Fseller", cookie))).headers.get("location"))
       .toBe(`${origin}/${locale}/login?redirectTo=%2Fdashboard%2Fseller`);
   });
