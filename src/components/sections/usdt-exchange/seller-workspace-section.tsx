@@ -564,7 +564,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
                   <h3 className="flex items-center gap-2 text-base font-semibold text-white"><span aria-hidden="true">💳</span>{sellerCommissionStatus?.status === "overdue" ? (isAr ? "العمولة متأخرة" : "Commission Overdue") : sellerCommissionStatus?.status === "pending" ? (isAr ? "عمولة مستحقة" : "Commission Due") : (isAr ? "العمولة" : "Commission")}</h3>
                   <p className="mt-1 text-xs leading-5 text-[#D1D5DB]">{sellerCommissionStatus?.status === "clear"
                     ? (isAr ? "لا توجد عمولة مستحقة حالياً. لا يلزمك دفع أي عمولة حالياً." : "No commission due. No commission payment is required now.")
-                    : (isAr ? "افتح الدفع لاختيار الشبكة أو استرجاع عنوان المحفظة والمبلغ الدقيق." : "Open checkout to choose a network or see your saved address and exact amount.")}</p>
+                    : (isAr ? "اختر الشبكة وتابع الدفع من مكان واحد." : "Choose your network and follow payment in one place.")}</p>
                 </div>
                 {sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? <p className="shrink-0 text-lg font-bold text-emerald-300">{moneyText(formatUsdt(commissionTotalAmountDue))}</p> : null}
                 {sellerCommissionStatus?.status === "clear" ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300" aria-hidden="true" /> : null}
