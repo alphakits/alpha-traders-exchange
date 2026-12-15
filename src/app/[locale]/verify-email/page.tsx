@@ -15,6 +15,9 @@ export default function VerifyEmailPage() {
   const isAr = locale === "ar";
   const sessionUser = useOptionalCanonicalSession()?.user;
   const searchParams = useSearchParams();
+  const intents = searchParams.getAll("intent");
+  const learning = intents.length === 1 && intents[0] === "learn";
+  const signIn = learning ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/academy` })}` : "/login";
   const token = searchParams.get("token") ?? "";
   const tokenHash = searchParams.get("token_hash") ?? "";
   const tokenType = searchParams.get("type") ?? "signup";
@@ -60,10 +63,10 @@ export default function VerifyEmailPage() {
   useEffect(() => {
     if (!isVerified) return;
     const timer = window.setTimeout(() => {
-      window.location.assign(`/${locale}/login`);
+      window.location.assign(`/${locale}${signIn}`);
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [isVerified, locale]);
+  }, [isVerified, locale, signIn]);
 
   async function handleResend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,7 +78,7 @@ export default function VerifyEmailPage() {
       const response = await fetch("/api/auth/verify-email/resend", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Locale": locale },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify(learning ? { email, intent: "learn" } : { email }),
       });
       const payload = (await response.json()) as { error?: string; message?: string };
       if (!response.ok) {
@@ -129,7 +132,7 @@ export default function VerifyEmailPage() {
         {statusMessage ? <p className="mt-4 text-sm text-emerald-300" role="status" aria-live="polite">{statusMessage}</p> : null}
 
         <p className="mt-6 text-sm text-[#9CA3AF]">
-          <Link href={sessionUser ? "/profile" : "/login"} className="text-[#C9A227] hover:underline">
+          <Link href={sessionUser ? "/profile" : signIn} className="text-[#C9A227] hover:underline">
             {sessionUser ? (isAr ? "العودة إلى حسابي" : "Back to My Account") : (isAr ? "العودة إلى تسجيل الدخول" : "Back to Sign In")}
           </Link>
         </p>
