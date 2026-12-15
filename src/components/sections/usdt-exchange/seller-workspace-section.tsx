@@ -557,14 +557,14 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             )) : null}
           </div>
 
-          <Card id="commission-status" tabIndex={-1} hidden={commissionPayOpen || commissionCheckoutOpen} className={cn("order-15 scroll-mt-48 border-white/10 bg-[#0B0B0B]/90", (commissionPayOpen || commissionCheckoutOpen) && "hidden")}>
+          <Card id="commission-status" tabIndex={-1} hidden={commissionPayOpen || commissionCheckoutOpen} className={cn("scroll-mt-48 border-white/10 bg-[#0B0B0B]/90", sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? "order-first" : "order-15", (commissionPayOpen || commissionCheckoutOpen) && "hidden")}>
             <CardContent className="space-y-3 p-4 sm:p-5">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="flex items-center gap-2 text-base font-semibold text-white"><span aria-hidden="true">💳</span>{sellerCommissionStatus?.status === "overdue" ? (isAr ? "العمولة متأخرة" : "Commission Overdue") : sellerCommissionStatus?.status === "pending" ? (isAr ? "عمولة مستحقة" : "Commission Due") : (isAr ? "العمولة" : "Commission")}</h3>
                   <p className="mt-1 text-xs leading-5 text-[#D1D5DB]">{sellerCommissionStatus?.status === "clear"
                     ? (isAr ? "لا توجد عمولة مستحقة حالياً. لا يلزمك دفع أي عمولة حالياً." : "No commission due. No commission payment is required now.")
-                    : (isAr ? "اختر الشبكة وتابع الدفع من مكان واحد." : "Choose your network and follow payment in one place.")}</p>
+                    : (isAr ? "افتح الدفع لاختيار الشبكة أو استرجاع عنوان المحفظة والمبلغ الدقيق." : "Open checkout to choose a network or see your saved address and exact amount.")}</p>
                 </div>
                 {sellerCommissionStatus?.status === "overdue" || sellerCommissionStatus?.status === "pending" ? <p className="shrink-0 text-lg font-bold text-emerald-300">{moneyText(formatUsdt(commissionTotalAmountDue))}</p> : null}
                 {sellerCommissionStatus?.status === "clear" ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300" aria-hidden="true" /> : null}
@@ -586,7 +586,7 @@ export function SellerWorkspaceSection(props: SellerWorkspaceSectionProps) {
             </CardContent>
           </Card>
           {commissionPayOpen || commissionCheckoutOpen ? (
-            <section id="commission-payment" tabIndex={-1} className="order-16 scroll-mt-48">
+            <section id="commission-payment" tabIndex={-1} className="order-first scroll-mt-48">
               <CommissionCheckoutPanel isAr={isAr} embedded onSettled={onCommissionSettled} />
               {commissionPayOpen && showPreviousPaymentInstructions ? <details data-testid="commission-previous-payment-instructions" className="mt-4 rounded-2xl border border-white/15 p-4">
                 <summary className="cursor-pointer text-sm text-amber-200">{isAr ? "أرسلت دفعة بالفعل؟ متابعة تعليمات الدفع السابقة" : "Already sent a payment? Check previous payment instructions"}</summary>
