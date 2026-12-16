@@ -1,0 +1,157 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Health, Read } from "./types";
+import { hash, validLink } from "./store";
+
+export class Problem extends Error {
+  constructor(public label:string,public delay=0){super(label);}
+}
+export function delayFor(minimum:number, failures:number, empty:number, retry=0) {
+  const ms=failures?Math.max(minimum,Math.min(3600000,5000*2**Math.min(10,failures-1)))
+    : minimum*(1+Math.min(4,Math.floor(empty/6))*.25);
+  return Math.max(retry,Math.ceil(ms*(1+Math.random()*.08)));
+}
+export function retryAfter(value:string|null) {
+  if(!value) return 0;
+  const ms=/^\d+$/.test(value)?Number(value)*1000:Date.parse(value)-Date.now();
+  return Number.isFinite(ms)?Math.max(0,ms):0;
+}
+export function dailyLimit(name:string,ceiling:number) {
+  const n=Number(process.env[name]);
+  return Number.isSafeInteger(n)&&n>=0?Math.min(n,ceiling):ceiling;
+}
+export class Meter {
+  requests=0;
+  bytes=0;
+  day=new Date().toISOString().slice(0,10);
+  readonly maxBytes=dailyLimit("INTELLIGENCE_MAX_DAILY_BYTES",1073741824);
+  readonly maxCalls=dailyLimit("INTELLIGENCE_MAX_DAILY_REQUESTS",60000);
+  rotateDay(){
+    const today=new Date().toISOString().slice(0,10);
+    if(this.day!==today){this.day=today;this.bytes=this.requests=0;}
+  }
+  charge(h:Health,bytes?:number){
+    this.rotateDay();
+    if(this.bytes>=this.maxBytes || (bytes===undefined&&this.requests>=this.maxCalls))
+      throw new Problem("Daily limit",Date.parse(this.day)+86400000-Date.now());
+    if(bytes===undefined){h.requests++;this.requests++;}
+    else {
+      // Include the packet already received in usage, but reject its payload
+      // if it crosses the daily allowance.
+      this.bytes+=bytes;h.bytes+=bytes;
+      if(this.bytes>this.maxBytes)throw new Problem("Daily limit",Date.parse(this.day)+86400000-Date.now());
+    }
+  }
+}
+
+// Only source adapters provide URLs. Never follow redirects with credentials or
+// retain full URLs in diagnostics. Revalidate small documents using ETag.
+export class Transport {
+  private cache=new Map<string,{etag:string;body:string}>();
+  private slots=new Map<string,number>();
+  private gates=new Map<string,Promise<void>>();
+  private pausedUntil=new Map<string,number>();
+  constructor(readonly meter:Meter,private request=fetch){}
+
+  cooldowns():Record<string,number>{
+    const now=Date.now();
+    for(const [host,until] of this.pausedUntil)if(until<=now)this.pausedUntil.delete(host);
+    return Object.fromEntries(this.pausedUntil);
+  }
+  restoreCooldowns(data:unknown){
+    if(!data||typeof data!=="object"||Array.isArray(data))return;
+    const now=Date.now();
+    for(const [host,until] of Object.entries(data)){
+      if(host.length>253||!host.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))continue;
+      if(typeof until!=="number"||!Number.isSafeInteger(until)||until<=now||until>8.64e15)continue;
+      const key=host.toLowerCase();
+      this.pausedUntil.set(key,Math.max(until,this.pausedUntil.get(key)??0));
+    }
+  }
+  private checkCooldown(host:string){
+    const remaining=(this.pausedUntil.get(host)??0)-Date.now();
+    if(remaining>0)throw new Problem("Provider cooldown",remaining);
+    this.pausedUntil.delete(host);
+  }
+
+  // Serialise starts through receipt of response headers. A second adapter on
+  // this host must see the first adapter's Retry-After even when the response
+  // arrives after normal request spacing. Long delays go back to the scheduler.
+  private async dispatch(host:string,send:()=>Promise<Response>){
+    this.checkCooldown(host);
+    const previous=this.gates.get(host);
+    const deadline=Date.now()+15000;
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    this.gates.set(host,gate);
+    try{
+      if(previous)await previous;
+      this.checkCooldown(host);
+      const slot=Math.max(Date.now(),this.slots.get(host)??0);
+      if(slot>deadline)throw new Problem("Provider queue busy",slot-Date.now());
+      const wait=slot-Date.now();
+      if(wait>0)await sleep(wait);
+      this.checkCooldown(host);
+      this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:300));
+      const response=await send();
+      if(response.status===429||response.status===503){
+        const delay=retryAfter(response.headers.get("retry-after"))||5000;
+        const until=Math.min(8.64e15,Date.now()+delay);
+        this.pausedUntil.set(host,Math.max(until,this.pausedUntil.get(host)??0));
+        void response.body?.cancel().catch(()=>{});
+        throw new Problem("HTTP "+response.status,delay);
+      }
+      return response;
+    }finally{
+      if(this.gates.get(host)===gate)this.gates.delete(host);
+      release();
+    }
+  }
+  reader(h:Health,active:()=>boolean=()=>true):Read {
+    let calls=0;
+    return async (url,headers={},rpcBody)=>{
+      if(rpcBody!==undefined){
+        if(url!=="https://eth.drpc.org" || Buffer.byteLength(rpcBody)>8192)throw new Problem("Invalid RPC destination");
+        const parsed=JSON.parse(rpcBody);
+        const methods=Array.isArray(parsed)?parsed:[parsed];
+        if(!methods.length||methods.length>5||methods.some(m=>m?.jsonrpc!=="2.0"||!["eth_getLogs","eth_chainId","eth_blockNumber"].includes(m.method)))
+          throw new Problem("Invalid RPC method");
+      }
+      if(++calls>10||!validLink(url)) throw new Problem("Request rejected");
+      const host=new URL(url).hostname;
+      const key=hash(url+JSON.stringify(headers));
+      const cached=rpcBody===undefined?this.cache.get(key):undefined;
+      const response=await this.dispatch(host,()=>{
+        // The worker may have retired while queued for a shared provider.
+        if(!active())throw new Problem("Worker lease unavailable");
+        this.meter.charge(h);
+        return this.request(url,{...(rpcBody!==undefined?{method:"POST",body:rpcBody}:{}),redirect:"error",signal:AbortSignal.timeout(12000),headers:{
+          "User-Agent":"AlphaIntelligence/1.0 (+https://www.alphatraders.co.il)",...headers,...(rpcBody!==undefined?{"Content-Type":"application/json"}:{}),
+          ...(cached?{"If-None-Match":cached.etag}:{})}});
+      });
+      if(response.status===304&&cached)return cached.body;
+      if(!response.ok||!response.body){
+        await response.body?.cancel();
+        throw new Problem("HTTP "+response.status,retryAfter(response.headers.get("retry-after")));
+      }
+      const chunks:Buffer[]=[];
+      let size=0;
+      const reader=response.body.getReader();
+      try{
+        while(true){
+          const {done,value}=await reader.read();
+          if(done)break;
+          if(!active())throw new Problem("Worker lease unavailable");
+          this.meter.charge(h,value.length);
+          size+=value.length;
+          if(size>2097152)throw new Problem("Response too large");
+          chunks.push(Buffer.from(value));
+        }
+      }finally{await reader.cancel().catch(()=>{});}
+      const body=Buffer.concat(chunks).toString("utf8");
+      const etag=response.headers.get("etag");
+      this.cache.delete(key);
+      if(rpcBody===undefined&&etag&&size<=200000&&this.cache.size<80)this.cache.set(key,{etag,body});
+      return body;
+    };
+  }
+}

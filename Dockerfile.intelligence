@@ -1,0 +1,47 @@
+# The worker uses the same pinned Node release as the Railway web image.
+FROM docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+# Keep the reviewed lockfile intact. npm ci installs only the runtime graph
+# reachable from the four selected dependencies. Never run package hooks.
+RUN node -e "const {dependencies, scripts: {intelligence}} = require('./package.json'); \
+    const names = ['fast-xml-parser','pg','tsx','web-push']; \
+    const selected = Object.fromEntries(names.map(name => [name, dependencies[name]])); \
+    require('node:fs').writeFileSync('package.json', JSON.stringify({name:'alpha-intelligence', \
+    private:true, scripts:{intelligence}, dependencies:selected}))" && \
+    npm ci --legacy-peer-deps --ignore-scripts --omit=dev --no-audit --no-fund && \
+    npm ls --omit=dev --depth=0
+COPY scripts/patch-dependency-security.mjs scripts/installed-package-copies.mjs ./scripts/
+COPY patches/security-dependencies.json ./patches/
+# Apply the platform's checksum-verified Web Push backport. The separate Expo
+# and web dependency trees (including braces and node-forge) are absent.
+RUN node -e "const fs = require('node:fs'), path = './patches/security-dependencies.json'; \
+    const manifest = require(path); \
+    manifest.packages = manifest.packages.filter(p => p.name === 'web-push'); \
+    if (manifest.packages.length !== 1) throw Error('Missing reviewed Web Push patch'); \
+    fs.writeFileSync(path, JSON.stringify(manifest))" && \
+    node scripts/patch-dependency-security.mjs && node scripts/patch-dependency-security.mjs --check
+
+FROM docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS worker
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY scripts/intelligence/run.ts scripts/intelligence/sources.ts ./scripts/intelligence/
+COPY src/lib/postgres-transaction.ts src/lib/push-signing.ts src/lib/crypto-market-data.ts ./src/lib/
+COPY src/lib/economic-news/official-sources.ts ./src/lib/economic-news/
+COPY src/lib/intelligence/calendar.ts src/lib/intelligence/chain.ts src/lib/intelligence/classify.ts \
+     src/lib/intelligence/delivery.ts src/lib/intelligence/engine.ts src/lib/intelligence/markets.ts \
+     src/lib/intelligence/news.ts src/lib/intelligence/reactions.ts src/lib/intelligence/store.ts \
+     src/lib/intelligence/transport.ts src/lib/intelligence/types.ts ./src/lib/intelligence/
+# Host checkouts can use a restrictive umask. Keep runtime code root-owned and non-writable.
+RUN chmod -R a+rX,go-w /app
+USER node
+# Verify module loading and fail-closed startup without network or secrets.
+RUN node -e "const {scripts:{intelligence}} = require('./package.json'); \
+    if (intelligence !== 'node --max-old-space-size=192 --import tsx scripts/intelligence/run.ts') throw Error('Review entry point'); \
+    const check = require('node:child_process').spawnSync('npm',['run','--silent','intelligence'], \
+      {encoding:'utf8',timeout:15000,env:{PATH:process.env.PATH,NODE_ENV:'production'}}); \
+    if (check.status !== 1 || check.stderr.trim() !== 'intelligence_worker_stopped') throw Error('Worker startup check failed: '+check.stderr)"
+# Execute the npm script directly as PID 1 so SIGTERM reaches the worker.
+CMD ["node", "--max-old-space-size=192", "--import", "tsx", "scripts/intelligence/run.ts"]
