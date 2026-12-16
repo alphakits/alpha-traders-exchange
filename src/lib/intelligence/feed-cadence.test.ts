@@ -12,7 +12,8 @@ afterEach(()=>vi.restoreAllMocks());
 it.each([
   ["Al Jazeera",300],["ESMA",180],["BleepingComputer",240],["UK FCA",300],
   ["Federal Reserve",60],["BBC Business",900],["BBC World",900],
-  ["CoinDesk",300],["SEC releases",120],["SEC statements",180],
+  ["CoinDesk",300],["SEC releases",120],["SEC statements",180],["SEC litigation",180],
+  ["UN peace and security",300],["DW World",240],
   ["ECB",60],["European Commission",180],["BIS",240],["Kraken status",120],["Coinbase status",120],
   ["US Treasury",180],["UK OFSI",300],["Bank of Canada",180],["Swiss National Bank",180],["Bank of England",3600],["BEA",1020],
 ] as const)("avoids quiet-period drift for %s with budget headroom", (name,seconds)=>{
