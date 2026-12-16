@@ -382,6 +382,39 @@ describe("durable marketplace email delivery", () => {
     expect(send).toHaveBeenCalledTimes(["reported", "confirmed"].includes(scenario) ? 1 : 0);
   });
 
+  it.each([
+    ["new_buy_request", "pending", "seller", "pending", "counter_offer", false],
+    ["new_buy_request", "pending", "seller", "accepted", "amount_correction", false],
+    ["trade_accepted", "accepted", "buyer", "pending", "amount_correction", false],
+    ["trade_accepted", "accepted", "buyer", "withdrawn", "amount_correction", true],
+    ["seller_funds_received", "funds_received", "seller", "pending", "partial", false],
+    ["seller_funds_received", "funds_received", "seller", "accepted", "partial", false],
+    ["seller_funds_received", "funds_received", "seller", "accepted", "amount_correction", true],
+  ] as const)("rechecks delayed %s instructions at the same stage %s for %s after %s %s", async (
+    event, stage, recipientId, status, kind, expected,
+  ) => {
+    const recipientEmail = recipientId + "@example.com";
+    const trade = { paymentMethod: "Face-to-Face (Meet in Person)", usdtAmount: "250",
+      timeline: stage === "funds_received" ? [{ type: "buyer_confirmed_funds" }] : [] };
+    await db.exec(`insert into alpha_exchange.users values ('seller','seller@example.com','{}');
+      update alpha_exchange.marketplace_email_gate set available_at = now() + interval '2 minutes'`);
+    await db.query("insert into alpha_exchange.purchase_requests values ('room',$1,'buyer','seller',$2)",
+      [stage, JSON.stringify(trade)]);
+    const send = sender();
+    await enqueueMarketplaceEmail({ ...email, event, recipientId, recipientEmail, requestId: "room",
+      body: JSON.stringify({ to: [recipientEmail] }), requiredTradeStatuses: [stage],
+      idempotencyKey: `trade-lifecycle:room:${event}:${recipientId}` }, send);
+    expect(send).not.toHaveBeenCalled();
+    const termsProposal = { id: "proposal", status, kind: kind === "partial" ? "amount_correction" : kind,
+      ...(kind === "partial" ? { partialDelivery: { originalUsdtAmount: "250", reportedAgainst: "earlier" } } : {}) };
+    await db.query("update alpha_exchange.purchase_requests set payload = $1 where id = 'room'",
+      [JSON.stringify({ ...trade, termsProposal, usdtAmount: status === "accepted" ? "200" : "250" })]);
+    await openGate();
+    await runMarketplaceEmailSweep(send);
+    expect(send).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect((await rows()).rows[0]).toMatchObject({ status: expected ? "sent" : "suppressed", request_body: null });
+  });
+
   it("suppresses a delayed action email after the trade advances", async () => {
     await db.exec("insert into alpha_exchange.purchase_requests(id,status,buyer_id,seller_id) values ('trade-one', 'accepted','buyer','seller'); update alpha_exchange.marketplace_email_gate set available_at = now() + interval '2 minutes'");
     const send = sender();

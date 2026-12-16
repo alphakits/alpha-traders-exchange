@@ -361,6 +361,42 @@ describe("committed trade publication boundaries", () => {
     expectAcknowledged(observed, "trade.request_created");
   });
 
+  it("publishes seller and monitor alerts once each only after the purchase commits", async () => {
+    const { listingId } = seedTrade({ status: "pending" });
+    currentSnapshot().purchaseRequests = [];
+    currentSnapshot().marketplaceListings[0].network = "BEP20";
+    const submit = () => createPurchaseRequest({
+      buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Synthetic buyer", usdtAmount: "250",
+      buyerReceivingWalletAddress: "0x1111111111111111111111111111111111111111", receivingNetwork: "BEP20",
+      paymentMethod: FACE_TO_FACE, safetyAcknowledged: true,
+    });
+    const repository = await getAlphaExchangeRepository();
+    vi.spyOn(repository, "saveSnapshot").mockRejectedValueOnce(new Error("Synthetic canonical storage rejection"));
+    const alerts: { userId: string; committed: boolean }[] = [];
+    const unsubscribe = realtime.subscribeRealtimeEvents(event => {
+      if (event.type !== "notification.created" && event.type !== "notification.updated") return;
+      const { id, userId, relatedRequestId } = event.payload.notification;
+      const snapshot = currentSnapshot();
+      alerts.push({
+        userId,
+        committed: snapshot.purchaseRequests.some(request => request.id === relatedRequestId)
+          && snapshot.notifications.some(row => row.id === id && row.userId === userId && row.relatedRequestId === relatedRequestId),
+      });
+    });
+    try {
+      await expect(submit()).rejects.toThrow("Synthetic canonical storage rejection");
+      expect(alerts).toEqual([]);
+      expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+      expect(currentSnapshot().notifications).toHaveLength(0);
+      await submit();
+      expect(alerts).toHaveLength(2);
+      expect(alerts).toEqual(expect.arrayContaining([
+        { userId: SELLER_ID, committed: true },
+        { userId: OWNER_ID, committed: true },
+      ]));
+    } finally { unsubscribe(); }
+  });
+
   it("returns saved seller presence and retains its recipient scope", async () => {
     currentSnapshot().users.find(user => user.id === SELLER_ID)!.showLastActive = false;
     const observed = await failingSubscriber(["seller.status_changed"], () => updateUserSellerSettings({ userId: SELLER_ID, onlineStatus: "offline" }));

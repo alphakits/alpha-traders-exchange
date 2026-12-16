@@ -236,6 +236,7 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
     trade.status as stage, trade.payload->>'paymentMethod' as "paymentMethod",
     trade.payload->'timeline' @> '[{"type":"buyer_confirmed_funds"}]'::jsonb as "buyerConfirmedFunds",
     trade.payload->>'sensitivePaymentKind' = 'cardless_code' as "hasWithdrawalCode",
+    trade.payload->'termsProposal'->>'status' as "proposalStatus",
     trade.payload->'termsProposal'->>'kind' = 'amount_correction'
       and jsonb_typeof(trade.payload->'termsProposal'->'partialDelivery') = 'object' as "hasPartialDelivery"` : "true as eligible";
   const eligibility = await pool.query<CurrentTradeEmailContext>(

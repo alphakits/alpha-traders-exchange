@@ -43,6 +43,7 @@ export type CurrentTradeEmailContext = Audience & {
   stage: string;
   hasWithdrawalCode: boolean;
   hasPartialDelivery: boolean;
+  proposalStatus: string | null;
 };
 
 export function currentTradeEmailMatches(
@@ -58,6 +59,14 @@ export function currentTradeEmailMatches(
     }
     return trade.stage === "pending" || trade.stage === "accepted";
   }
+  // Negotiation can change the next action without advancing the trade.
+  // An existing proposal means the seller has already handled the initial request.
+  if (event === "new_buy_request" && trade.proposalStatus) return false;
+  if (event === "trade_accepted" && trade.proposalStatus === "pending") return false;
+  // A reported delivery requires buyer review. Once confirmed, instructions
+  // to send the original full amount could prompt a second transfer.
+  if (event === "seller_funds_received" && trade.hasPartialDelivery
+    && (trade.proposalStatus === "pending" || trade.proposalStatus === "accepted")) return false;
   // Old jobs allowed both stages. Do not treat them as specifically
   // prepared for a code that was subsequently shared.
   const preparedWithdrawal = requiredStages?.length === 1 && requiredStages[0] === "payment_sent"

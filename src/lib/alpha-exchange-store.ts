@@ -4853,12 +4853,13 @@ function pushAdminTradeActivityNotifications(
     request: Pick<PurchaseRequest, "id" | "tradeId" | "listingId">;
     actionLabel?: string;
     actorUserId?: string;
+    pendingPublications?: DeferredNotificationPublication[];
   },
 ) {
   const destination = adminPurchaseRequestsDestination(input.request.id);
   for (const adminUser of getAdminNotificationRecipients(db)) {
     if (adminUser.id === input.actorUserId) continue;
-    pushNotification(db, {
+    const publication = pushNotification(db, {
       userId: adminUser.id,
       category: "trade",
       title: input.title,
@@ -4870,7 +4871,9 @@ function pushAdminTradeActivityNotifications(
       actionHref: destination,
       actionLabel: input.actionLabel ?? "View Trade",
       forceInApp: true,
+      deferRealtime: Boolean(input.pendingPublications),
     });
+    if (publication) input.pendingPublications?.push(publication);
   }
 }
 
@@ -11843,7 +11846,9 @@ export async function createPurchaseRequest(input: {
     relatedHref: requestDetailsHref(request.id),
     whatsappEvent: "new_request",
   });
+  const monitorNotifications: DeferredNotificationPublication[] = [];
   pushAdminTradeActivityNotifications(db, {
+    pendingPublications: monitorNotifications,
     title: isPriceOffer ? "New Price Offer Submitted" : "New Trade Request Submitted",
     message: isPriceOffer
       ? `${request.buyerName} offered ₪${pricePerUsdt} per USDT for ${request.usdtAmount} USDT from ${seller.fullName}.`
@@ -12055,6 +12060,7 @@ export async function createPurchaseRequest(input: {
     },
   });
   publishNotificationPublication(sellerNotification);
+  monitorNotifications.forEach(publishNotificationPublication);
   const writeMs = Date.now() - writeStartedAt;
   await dispatchCommittedSms(db, priorSmsCount);
   const sseStartedAt = Date.now();
@@ -19742,7 +19748,9 @@ export async function openTradeDispute(input: {
     request.updatedAt = nowIsoAfter(request.updatedAt, dispute.createdAt);
 
     for (const adminUser of getAdminNotificationRecipients(snapshot)) {
-      const ownerPublication = pushNotification(snapshot, {
+      // A participant receives the room notice below, even when they also review disputes.
+      const isParticipant = adminUser.id === request.buyerId || adminUser.id === request.sellerId;
+      const ownerPublication = isParticipant ? null : pushNotification(snapshot, {
         userId: adminUser.id,
         category: "dispute",
         eventKey: `trade-dispute:${dispute.id}:opened:admin:${adminUser.id}`,

@@ -23,6 +23,7 @@ import {
   upsertUserProfileForAuth,
   uploadTradeEvidence,
 } from "@/lib/alpha-exchange-store";
+import { adminPurchaseRequestsDestination } from "@/lib/action-destinations";
 import { DIRECT_CONTACT_CONTENT_ERROR } from "@/lib/privacy-redaction";
 import { subscribeRealtimeEvents, type RealtimeEvent } from "@/lib/realtime";
 
@@ -382,6 +383,33 @@ describe("Trade content policy", () => {
       event.type === "trade.status_changed" && event.payload.request?.id === REQUEST_ID
     ))).toHaveLength(1);
   });
+
+  it.each([[BUYER_ID, "owner"], [SELLER_ID, "admin"]] as const)(
+    "publishes one dispute alert for a participant with an extra role (%s, %s)", async (participantId, role) => {
+      const account = snapshot().users.find(user => user.id === participantId)!;
+      account.roles = [account.role, role];
+      snapshot().purchaseRequests[0]!.status = "payment_sent";
+      reloadStoreFromSnapshot();
+
+      const input = { purchaseRequestId: REQUEST_ID, openedByUserId: BUYER_ID, reason: "Payment needs review" };
+      const dispute = await openTradeDispute(input);
+      expect((await openTradeDispute(input)).id).toBe(dispute.id);
+
+      const notices = snapshot().notifications.filter(n => n.title === "Dispute opened");
+      expect(notices.map(n => n.userId).sort()).toEqual([BUYER_ID, SELLER_ID, OWNER_ID].sort());
+      for (const id of [BUYER_ID, SELLER_ID]) {
+        expect(notices.find(n => n.userId === id)).toMatchObject({
+          eventKey: `trade-dispute:${dispute.id}:opened:participant:${id}`,
+          actionHref: `/trade-room/${REQUEST_ID}`, whatsappEvent: "trade_update",
+        });
+      }
+      expect(notices.find(n => n.userId === OWNER_ID)).toMatchObject({
+        eventKey: `trade-dispute:${dispute.id}:opened:admin:${OWNER_ID}`,
+        actionHref: adminPurchaseRequestsDestination(REQUEST_ID),
+      });
+      expect(publishedDisputeNotices().map(n => n.id).sort()).toEqual(notices.map(n => n.id).sort());
+    },
+  );
 
   it("allows only one winner when two different buyer disputes are submitted simultaneously", async () => {
     for (const account of snapshot().users) {
