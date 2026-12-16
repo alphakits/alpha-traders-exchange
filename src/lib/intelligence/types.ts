@@ -15,7 +15,7 @@ export type Quote = { symbol:string; price:number; currency:string; at:string; s
 export type Scheduled = {id:string; title:string; at:string; source:string; url:string; country:string; major:boolean; actual?:string; forecast?:string; previous?:string};
 export type Batch = {signals?:Signal[]; quotes?:Quote[]; calendar?:Scheduled[]};
 export type Read = (url:string,headers?:Record<string,string>,body?:string)=>Promise<string>;
-export type Poller = { name:string; intervalSec:number; poll:(read:Read)=>Promise<Batch> };
+export type Poller = { name:string; intervalSec:number; timelyNews?:boolean; poll:(read:Read)=>Promise<Batch> };
 // ack is the 1-based position of a successfully confirmed subscribe request.
 // Pongs and data frames are never subscription acknowledgments.
 export type Stream = { name:string; url:string; subscribe?:string[]; parse:(data:string)=>Batch & {ack?:number}; ping?:string };

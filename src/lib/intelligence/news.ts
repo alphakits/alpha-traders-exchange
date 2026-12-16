@@ -227,9 +227,10 @@ function trumpX(token: string): Poller {
 export function newsPollers(): Poller[] {
   const token = process.env.INTELLIGENCE_X_BEARER;
   return [
-    ...feeds.map(feed => checked(feed[0], feed[1], feed[2], body => rss(body, feed))),
-    checked("White House", "https://www.whitehouse.gov/news/", 300, whiteHouse),
-    checked("US Treasury", "https://home.treasury.gov/news/press-releases", 300, treasury),
+    ...feeds.map(feed => ({...checked(feed[0], feed[1], feed[2], body => rss(body, feed)),
+      timelyNews: feed[2] <= 300 })),
+    {...checked("White House", "https://www.whitehouse.gov/news/", 300, whiteHouse), timelyNews: true},
+    {...checked("US Treasury", "https://home.treasury.gov/news/press-releases", 300, treasury), timelyNews: true},
     checked("US Trade Representative", "https://ustr.gov/about-us/policy-offices/press-office/press-releases", 600, tradeRepresentative),
     checked("UK OFSI", ofsi, 900, financialSanctions),
     checked("US Treasury OFAC", "https://ofac.treasury.gov/recent-actions", 600, html => listing(html, false)),
