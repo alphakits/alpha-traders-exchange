@@ -94,13 +94,23 @@ describe("USDT quote examples", () => {
       expect(fields).toHaveLength(5);
       expect(fields.every(field => field.disabled)).toBe(true);
       expect(reset.disabled).toBe(true);
-      expect(view.getByText(/JavaScript/)).toBeTruthy();
+      const preview = view.getByText(/JavaScript/);
+      const instructions = preview.previousElementSibling!;
+      expect(instructions.getAttribute("aria-hidden")).toBe("true");
+      expect(instructions.classList.contains("aria-hidden:invisible")).toBe(true);
+      expect(preview.parentElement?.classList.contains("grid")).toBe(true);
+      for (const note of [preview, instructions]) {
+        expect(note.classList.contains("col-start-1")).toBe(true);
+        expect(note.classList.contains("row-start-1")).toBe(true);
+      }
       expect(view.getByRole("status").textContent).toContain("₪2.00");
 
       render(element, { container, hydrate: true });
       expect(fields.every(field => !field.disabled)).toBe(true);
       expect(reset.disabled).toBe(false);
       expect(view.queryByText(/JavaScript/)).toBeNull();
+      expect(instructions.isConnected).toBe(true);
+      expect(instructions.getAttribute("aria-hidden")).toBe("false");
       fireEvent.change(fields[0], { target: { value: locale === "ar" ? "٦٠٠" : "600" } });
       const total = side === "buy" ? "₪2,172.00" : "₪2,160.00";
       expect(view.getAllByText(total)).toHaveLength(2);

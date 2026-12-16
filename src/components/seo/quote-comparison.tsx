@@ -187,7 +187,11 @@ export function QuoteComparison({ locale, side }: Props) {
   return <section id="usdt-calculator" lang={locale} dir={locale === "en" ? "ltr" : "rtl"} aria-labelledby={id}
     className="scroll-mt-24 space-y-4 rounded-3xl border border-[#C9A227]/30 bg-[#101010] p-4 text-white sm:p-6">
     <h2 id={id} className="text-xl font-semibold">{t[side]}</h2>
-    <p className="text-sm leading-6 text-[#D7DCE3]">{ready ? t.sample : t.preview}</p>
+    {/* Reserve wrapped instructions without enabling inputs before hydration. */}
+    <p className="grid text-sm leading-6 text-[#D7DCE3]">
+      <span className="col-start-1 row-start-1 aria-hidden:invisible" aria-hidden={!ready}>{t.sample}</span>
+      {!ready && <span className="col-start-1 row-start-1">{t.preview}</span>}
+    </p>
     <div role="group" aria-label={t.input} className="grid grid-cols-2 gap-1 rounded-2xl border border-white/15 bg-black/50 p-1">
       {(["usdt", "ils"] as const).map(key => (
         <button type="button" key={key} disabled={!ready} aria-pressed={unit === key}

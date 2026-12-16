@@ -15,10 +15,10 @@ export type Quote = { symbol:string; price:number; currency:string; at:string; s
 export type Scheduled = {id:string; title:string; at:string; source:string; url:string; country:string; major:boolean; actual?:string; forecast?:string; previous?:string};
 export type Batch = {signals?:Signal[]; quotes?:Quote[]; calendar?:Scheduled[]};
 export type Read = (url:string,headers?:Record<string,string>,body?:string)=>Promise<string>;
-export type Poller = { name:string; intervalSec:number; poll:(read:Read)=>Promise<Batch> };
+export type Poller = { name:string; intervalSec:number; timelyNews?:boolean; poll:(read:Read)=>Promise<Batch> };
 // ack is the 1-based position of a successfully confirmed subscribe request.
 // Pongs and data frames are never subscription acknowledgments.
 export type Stream = { name:string; url:string; subscribe?:string[]; parse:(data:string)=>Batch & {ack?:number}; ping?:string };
 export type Health = {name:string; lastSuccess:string|null; failures:number; error:string|null; nextAttempt:string|null; updatedAt:string; requests:number; bytes:number};
 export type PushTest = {queuedAt:string; status:"pending"|"accepted"|"failed"|"expired"};
-export type Snapshot = {events:IntelEvent[]; quotes:Quote[]; calendar:Scheduled[]; health:Health[]; sensitivity:Sensitivity; push:boolean; pushTest?:PushTest; vapidKey:string|null; next:string|null; stats:{p50:number|null;p95:number|null;samples:number;events:number;workerAt:string|null;bytes:number;requests:number;dbBytes:number;monthlyUsd:number|null;alerts:number;failed?:number}};
+export type Snapshot = {events:IntelEvent[]; quotes:Quote[]; calendar:Scheduled[]; health:Health[]; sensitivity:Sensitivity; push:boolean; pushTest?:PushTest; vapidKey:string|null; next:string|null; stats:{officialTimed?:number;officialTimely?:number;reportsTimed?:number;reportsTimely?:number;limits?:{maxCalls:number;maxBytes:number;maxStorage:number};p50:number|null;p95:number|null;samples:number;events:number;workerAt:string|null;bytes:number;requests:number;dbBytes:number;monthlyUsd:number|null;alerts:number;failed?:number}};

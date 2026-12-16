@@ -41,7 +41,8 @@ const plexArabic = IBM_Plex_Sans_Arabic({
   subsets: ["arabic", "latin"],
   weight: ["400", "600", "700"],
   variable: "--font-plex-arabic",
-  display: "swap",
+  // Avoid reflow when the Arabic font arrives after the first paint.
+  display: "optional",
   // Suppress "preloaded but not used" DevTools warning on non-Arabic pages.
   // The font still loads via CSS font-face on Arabic pages; only the <link rel="preload">
   // is omitted to avoid unnecessary browser warnings.

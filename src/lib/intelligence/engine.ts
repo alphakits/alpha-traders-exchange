@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { observeReactions } from "./reactions";
 import { deliver } from "./delivery";
 import { saveBatch,saveHealth,reminders,housekeeping,hash } from "./store";
-import { Meter,Transport,delayFor,Problem } from "./transport";
+import { Meter,Transport,delayFor,successDelay,Problem } from "./transport";
 import type { Batch,Health,Poller,Stream,Quote } from "./types";
 
 const wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
@@ -69,7 +69,8 @@ export class Engine {
     const cpu=process.cpuUsage(this.cpu);
     this.memory+=process.memoryUsage().rss;
     this.samples++;
-    const sample={seconds:elapsed/1000,vcpu:(cpu.user+cpu.system)/1000/Math.max(1,elapsed),rss:this.memory/this.samples};
+    const sample={seconds:elapsed/1000,vcpu:(cpu.user+cpu.system)/1000/Math.max(1,elapsed),rss:this.memory/this.samples,
+      maxCalls:this.meter.maxCalls,maxBytes:this.meter.maxBytes,maxStorage:storageLimit};
     this.meter.rotateDay();
     const owned=await saveHealth(this.pool,[...this.health.values()],{
       id:this.id,day:this.meter.day,bytes:this.meter.bytes,requests:this.meter.requests,
@@ -114,7 +115,7 @@ export class Engine {
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
       this.quiet.set(p.name,empty);
-      this.success(h,delayFor(p.intervalSec*1000,0,empty));
+      this.success(h,successDelay(p,empty,this.meter));
     }catch(e){if(this.live(id))await this.fail(h,e,p.intervalSec*1000);}
     finally{this.active--;this.busy.delete(p.name);}
   }

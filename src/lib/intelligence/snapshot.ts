@@ -1,3 +1,4 @@
+import { workerLimits } from "./operations";
 import type { Pool } from "pg";
 import type { IntelEvent, Snapshot } from "./types";
 import { canBenchmark, observedBtc } from "./observed";
@@ -43,6 +44,12 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
     from alpha_intelligence.outbox o join alpha_intelligence.active_device d using(enrolled)
     where s.owner_id=$6 and o.kind='test' and o.status in ('pending','accepted','failed')
     order by o.queued desc limit 1)` : "null::jsonb";
+  // Keep the five-minute headline counts separate from high-frequency
+  // measurements and chain observations, which can hide slow news sources.
+  const timed = `latency >= 0 and not (payload ? 'backfill')
+    and payload->>'category' in ('macro','news','security','regulation','politics')`;
+  const official = timed + " and payload->>'kind'='official'";
+  const reports = timed + " and payload->>'kind'='report'";
   const data=await pool.query(`select
     (select jsonb_agg(payload order by feed_at desc,id desc) from (
       select * from alpha_intelligence.events
@@ -57,6 +64,10 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
     s.sensitivity, (s.owner_id=$6 and exists(select from alpha_intelligence.active_device)) as push,
     ${test} as push_test,
     (select jsonb_build_object('events',count(*),'samples',count(latency) filter (where not payload ? 'backfill'),
+      'officialTimed',count(*) filter (where ${official}),
+      'officialTimely',count(*) filter (where ${official} and latency <= 300000),
+      'reportsTimed',count(*) filter (where ${reports}),
+      'reportsTimely',count(*) filter (where ${reports} and latency <= 300000),
       'p50',percentile_disc(.50) within group (order by latency) filter(where not payload ? 'backfill'),
       'p95',percentile_disc(.95) within group (order by latency) filter(where not payload ? 'backfill'))
       from alpha_intelligence.events where ${visibleEvent} and detected>now()-interval '1 day' and payload->>'kind'<>'system') stats,
@@ -80,6 +91,6 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
   return {events:events.slice(0,50).map(event=>ownerEvent(event,now)),next,quotes:r.quotes??[],calendar:r.calendar??[],health:r.health??[],
     sensitivity:r.sensitivity,push:!!r.push,vapidKey:browserPushConfiguration()?.publicKey??null,
     ...(owner && r.push && r.push_test ? {pushTest:r.push_test} : {}),
-    stats:{...r.stats,workerAt:r.heartbeat?.toISOString()??null,bytes:Number(r.bytes),requests:r.requests,
+    stats:{...r.stats,limits:workerLimits(usage),workerAt:r.heartbeat?.toISOString()??null,bytes:Number(r.bytes),requests:r.requests,
       dbBytes:Number(r.db_bytes),alerts:r.alerts,failed:r.failed,monthlyUsd}};
 }

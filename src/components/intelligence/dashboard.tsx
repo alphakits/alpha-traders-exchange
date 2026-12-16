@@ -1,5 +1,6 @@
 "use client";
 
+import { coverage, usageWarnings } from "@/lib/intelligence/operations";
 import { staleQuote } from "@/lib/intelligence/news-policy";
 
 import { memo, useEffect, useRef, useState } from "react";
@@ -291,11 +292,21 @@ function SourceStatus({source:h,now}:{source:Health;now:number}) {
   return <b className={s.mark+" "+color}><Icon size={14} aria-hidden="true"/>{label}</b>;
 }
 function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:number;open?:()=>void;preview?:boolean}) {
+  const warnings = usageWarnings(stats);
   return <section className={s.panel}>
     <h2><Gauge/> Detection delay {open && <button className={s.link} onClick={open}>Sources <ChevronRight size={14}/></button>}</h2>
     <dl className={s.pairs}><div><dt>Median</dt><dd>{duration(stats.p50)}</dd></div>
       <div><dt>95th percentile</dt><dd>{duration(stats.p95)}</dd></div></dl>
     <p>{stats.samples.toLocaleString()} timed samples in 24h, measured from publication to detection. Initial polls are excluded. Delay varies with feed age and update frequency.</p>
+    <h3>News detected within five minutes · 24h</h3>
+    <dl className={s.pairs}>
+      <div><dt>Official releases</dt><dd>{coverage(stats.officialTimely, stats.officialTimed)}</dd></div>
+      <div><dt>News reports</dt><dd>{coverage(stats.reportsTimely, stats.reportsTimed)}</dd></div>
+    </dl>
+    <p>Excludes untimed items, initial imports, market measurements and chain activity. Detection precedes any member notification.</p>
+    {warnings.length > 0 && <div role="status" className={s.warning}>
+      <CircleAlert size={18}/><span>{warnings.join(" · ")}</span>
+    </div>}
     {!open && <>
       <h2>Operations</h2>
       <dl className={s.pairs}>
@@ -308,6 +319,15 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
         {!preview && <div><dt>Worker compute estimate · month</dt><dd>{stats.monthlyUsd==null ? "Unknown" : "$"+stats.monthlyUsd.toFixed(2)}</dd></div>}
       </dl>
       {!preview && <p>Estimate uses sampled worker RAM and CPU at Railway container rates. Excludes traffic, storage and plan credits.</p>}
+      {stats.limits ? <>
+        <h3>Worker limits</h3>
+        <dl className={s.pairs}>
+          <div><dt>Requests per UTC day</dt><dd>{stats.limits.maxCalls.toLocaleString()}</dd></div>
+          <div><dt>Intake per UTC day</dt><dd>{(stats.limits.maxBytes / 1e6).toFixed(2)} MB</dd></div>
+          <div><dt>Intelligence storage</dt><dd>{(stats.limits.maxStorage / 1e6).toFixed(2)} MB</dd></div>
+        </dl>
+        <p>Warnings start at 80% of these worker limits. Provider billing and overall database capacity are tracked separately.</p>
+      </> : <p>Worker limits unavailable.</p>}
       <p>Worker heartbeat · {stamp(stats.workerAt)} UTC</p>
       <h2>Source health</h2>
       {!health.length && <p>No source checks available.</p>}

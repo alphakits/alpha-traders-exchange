@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Health, Read } from "./types";
+import type { Health, Poller, Read } from "./types";
 import { hash, validLink } from "./store";
 
 export class Problem extends Error {
@@ -9,6 +9,20 @@ export function delayFor(minimum:number, failures:number, empty:number, retry=0)
   const ms=failures?Math.max(minimum,Math.min(3600000,5000*2**Math.min(10,failures-1)))
     : minimum*(1+Math.min(4,Math.floor(empty/6))*.25);
   return Math.max(retry,Math.ceil(ms*(1+Math.random()*.08)));
+}
+
+// Only successful short-interval news polls qualify. Retry-After, failures,
+// streams, metered adapters and longer publisher TTLs take their normal path.
+export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews">, quiet: number,
+  budget: Pick<Meter,"requests"|"maxCalls"|"bytes"|"maxBytes">, now = Date.now()) {
+  const minimum = p.intervalSec * 1000;
+  const normal = delayFor(minimum, 0, quiet);
+  if (!p.timelyNews || minimum > 300_000 || minimum <= 0) return normal;
+  // Conserve at least 20% headroom relative to the elapsed UTC day.
+  // Leave the normal backoff in place when budgets are small or exhausted.
+  const share = (now % 86_400_000) / 86_400_000 * 0.8;
+  if (!(budget.requests < budget.maxCalls * share && budget.bytes < budget.maxBytes * share)) return normal;
+  return Math.min(normal, Math.max(minimum, 285_000));
 }
 export function retryAfter(value:string|null) {
   if(!value) return 0;
@@ -150,7 +164,9 @@ export class Transport {
       const body=Buffer.concat(chunks).toString("utf8");
       const etag=response.headers.get("etag");
       this.cache.delete(key);
-      if(rpcBody===undefined&&etag&&size<=200000&&this.cache.size<80)this.cache.set(key,{etag,body});
+      // The White House news listing can exceed 200 kB. It is a single fixed URL.
+      const limit=url==="https://www.whitehouse.gov/news/"?400000:200000;
+      if(rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body});
       return body;
     };
   }

@@ -15,7 +15,7 @@ const reject = (status: number) => NextResponse.json({ ok: false }, {
 
 type Slice = ReturnType<typeof selection>;
 type Entry = { result: Promise<string>; expires: number };
-type State = { entries: Map<string, Entry>; readers: number; waiting: number };
+type State = { entries: Map<string, Entry>; readers: number; waiting: number; wake: Set<() => void> };
 const caches = new WeakMap<Pool, State>();
 
 // Keep only normalized, shareable selections. Never retain URLs, search terms,
@@ -56,13 +56,36 @@ async function project(pool: Pool, slice?: Slice) {
   throw new Error("Invalid member projection");
 }
 
-async function memberBrief(pool: Pool, slice?: Slice) {
+// Distinct views can overlap on tab changes. Wait for one local read only.
+// Never queue in Postgres or keep a timed-out listener.
+function nextReader(state: State, signal: AbortSignal) {
+  return new Promise<boolean>((resolve) => {
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      state.wake.delete(wake);
+      resolve(ready);
+    };
+    const wake = () => finish(true);
+    const cancel = () => finish(false);
+    const timer = setTimeout(cancel, 250);
+    state.wake.add(wake);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+function poolBusy(pool: Pool) {
+  return pool.waitingCount > 0 ||
+    pool.totalCount - pool.idleCount >= Math.max(1, (pool.options?.max ?? 5) - 1);
+}
+
+async function memberBrief(pool: Pool, signal: AbortSignal, slice?: Slice) {
   let state = caches.get(pool);
   if (!state) {
-    state = { entries: new Map(), readers: 0, waiting: 0 };
+    state = { entries: new Map(), readers: 0, waiting: 0, wake: new Set() };
     caches.set(pool, state);
   }
-  if (state.waiting >= 64) return null;
+  if (signal.aborted || state.waiting >= 64) return null;
   state.waiting++;
   try {
     const { entries } = state;
@@ -74,8 +97,13 @@ async function memberBrief(pool: Pool, slice?: Slice) {
 
     // At most two member queries can use the platform's five connections.
     // Yield to queued operations and leave a spare slot for account traffic.
-    if (state.readers >= 2 || pool.waitingCount > 0 ||
-      pool.totalCount - pool.idleCount >= Math.max(1, (pool.options?.max ?? 5) - 1)) return null;
+    if (state.readers >= 2 && key !== null && !poolBusy(pool)) {
+      if (!(await nextReader(state, signal)) || signal.aborted) return null;
+      // The first waiter may already have started this exact projection.
+      const joined = entries.get(key);
+      if (joined && joined.expires > Date.now()) return await joined.result;
+    }
+    if (state.readers >= 2 || poolBusy(pool)) return null;
     state.readers++;
     try {
       if (key === null) return await project(pool, slice);
@@ -95,6 +123,7 @@ async function memberBrief(pool: Pool, slice?: Slice) {
       throw error;
     } finally {
       state.readers--;
+      for (const wake of state.wake) wake();
     }
   } finally {
     state.waiting--;
@@ -127,7 +156,7 @@ export async function GET(request: Request) {
     }
     const pool = getRuntimePostgresPool();
     if (!pool) return reject(503);
-    const json = await memberBrief(pool, slice);
+    const json = await memberBrief(pool, request.signal, slice);
     if (json === null) return reject(503);
     return new NextResponse(json, { headers: { ...headers, "Content-Type": "application/json" } });
   } catch {
