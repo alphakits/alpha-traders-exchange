@@ -17,7 +17,10 @@ export function eventFor(input:Signal, now:number):IntelEvent {
   const stamp=input.publishedAt ? Date.parse(input.publishedAt) : NaN;
   const publishedAt=Number.isFinite(stamp)? input.publishedAt : null;
   const precise=publishedAt && /T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(publishedAt);
-  const latencyMs=precise && stamp<=now?now-stamp:null;
+  // The UN feed repeats noon across different reports on the same day.
+  // Keep the publication day for history and identity, never use it to page a device.
+  const dayOnly=input.source==="UN peace and security" && publishedAt?.endsWith("T12:00:00.000Z");
+  const latencyMs=precise && !dayOnly && stamp<=now?now-stamp:null;
   // Preserve signs, decimals, numbers and negations. Never fuzzy-merge separate trades.
   const title=input.headline.normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim().replace(/[.!]+$/,"");
   const chainId=input.externalId && /^(?:eth:0x[\da-f]{64}:\d+(?::removed)?|btc:[\da-f]{64})$/i.test(input.externalId);

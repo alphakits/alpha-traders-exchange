@@ -102,7 +102,10 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
     const headline = plain(row?.title);
     if (!url || !headline) continue;
     const description = typeof row.description === "string" ? row.description : "";
-    const date = row.pubDate ?? row["dc:date"] ?? decode(description).match(/<time datetime="([^"]+)"/)?.[1];
+    // A blank primary element can coexist with a valid Dublin Core date.
+    // Never use a secondary field to override a malformed or future primary.
+    const emptyPrimary = typeof row.pubDate === "string" && !row.pubDate.trim();
+    const date = emptyPrimary ? row["dc:date"] : row.pubDate ?? row["dc:date"] ?? decode(description).match(/<time datetime="([^"]+)"/)?.[1];
     // Day-level metadata and Statuspage maintenance windows are not release instants.
     const incident = category === "security" && kind === "official";
     let publishedAt = host === "www.bis.org" || host === "www.hkma.gov.hk" || (incident && /THIS IS A SCHEDULED EVENT/i.test(description))
@@ -255,7 +258,7 @@ function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:
       throw new Error("Invalid news index");
     const rows=Array.isArray(set.url)?set.url:[set.url];
     const cutoff=Date.now()-3*3600000;
-    let valid=false;
+    let latestPublication:string|undefined;
     const signals:Signal[]=[];
     for(const row of rows.slice(0,2000)){
       const news=row?.["news:news"];
@@ -267,12 +270,12 @@ function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:
       const publishedAt=publication(news["news:publication_date"]);
       const headline=plain(news["news:title"]);
       if(!publishedAt||!headline||headline.length>500)continue;
-      valid=true;
+      if(!latestPublication||publishedAt>latestPublication)latestPublication=publishedAt;
       if(Date.parse(publishedAt)>=cutoff)signals.push({source,headline,url,category:"politics",kind:"report",publishedAt});
     }
-    if(!valid)throw new Error("No valid publisher articles");
+    if(!latestPublication)throw new Error("No valid publisher articles");
     signals.sort((a,b)=>Date.parse(b.publishedAt!)-Date.parse(a.publishedAt!));
-    return {signals:signals.slice(0,40),refreshFloorSec};
+    return {signals:signals.slice(0,40),refreshFloorSec,latestPublication};
   }};
 }
 

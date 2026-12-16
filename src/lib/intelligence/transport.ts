@@ -13,16 +13,17 @@ export function delayFor(minimum:number, failures:number, empty:number, retry=0)
 
 // With adequate daily headroom, avoid doubling the wait on a quiet news
 // feed. Publisher floors still apply, including on budget-constrained days.
-export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews"|"rss">, quiet: number,
+export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews"|"rss"|"inReleaseWindow">, quiet: number,
   budget: Pick<Meter,"requests"|"maxCalls"|"bytes"|"maxBytes">, now = Date.now(), floorSec = 0) {
   const minimum = Math.max(p.intervalSec, floorSec) * 1000;
   const normal = delayFor(minimum, 0, quiet);
-  if (minimum <= 0 || (!p.rss && (!p.timelyNews || minimum > 300_000))) return normal;
+  const fixed=p.rss || (p.inReleaseWindow && p.intervalSec===60);
+  if (minimum <= 0 || (!fixed && (!p.timelyNews || minimum > 300_000))) return normal;
   // Conserve at least 20% headroom relative to the elapsed UTC day.
   // Leave the normal backoff in place when budgets are small or exhausted.
   const share = (now % 86_400_000) / 86_400_000 * 0.8;
   if (!(budget.requests < budget.maxCalls * share && budget.bytes < budget.maxBytes * share)) return normal;
-  if (p.rss) return minimum;
+  if (fixed) return minimum;
   return Math.min(normal, Math.max(minimum, 285_000));
 }
 export function retryAfter(value:string|null) {

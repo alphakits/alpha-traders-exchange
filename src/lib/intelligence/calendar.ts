@@ -217,7 +217,8 @@ function blsPoller(consensus: () => Scheduled[]): Poller {
         }
       }
       enrichBls(calendar, consensus());
-      poller.intervalSec = calendar.some(row => row.major && Math.abs(Date.parse(row.at) - now) < 45 * 60000) ? 60 : 600;
+      poller.inReleaseWindow = calendar.some(row => row.major && Math.abs(Date.parse(row.at) - now) < 45 * 60000);
+      poller.intervalSec = poller.inReleaseWindow ? 60 : 600;
       return { calendar, signals };
     },
   };

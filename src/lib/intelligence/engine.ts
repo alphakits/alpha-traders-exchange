@@ -78,10 +78,11 @@ export class Engine {
     });
     if(!owned)this.leaseDeadline=0;
   }
-  private success(h:Health,delay:number){
-    h.lastSuccess=h.updatedAt=new Date().toISOString();
+  private success(h:Health,delay:number,anchor=Date.now()){
+    const saved=Date.now();
+    h.lastSuccess=h.updatedAt=new Date(saved).toISOString();
     h.failures=0;h.error=null;
-    h.nextAttempt=delay?new Date(Date.now()+delay).toISOString():null;
+    h.nextAttempt=delay?new Date(Math.max(saved,anchor+delay)).toISOString():null;
   }
   private async fail(h:Health,e:unknown,min:number){
     h.failures++;
@@ -107,7 +108,7 @@ export class Engine {
     this.active++;
     try{
       const read=this.http.reader(h,()=>this.live(id));
-      const {refreshFloorSec,...data}=await p.poll(async(...args)=>{
+      const {refreshFloorSec,latestPublication,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         const [url,headers,bodyText,cacheFloor]=args;
         const body=await read(url,headers,bodyText,cacheFloor ? seconds=>{
@@ -128,13 +129,21 @@ export class Engine {
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
       this.quiet.set(p.name,empty);
       if(p.rss){
-        const previous=Date.parse(h.lastSuccess??"");
+        const previous=Date.parse(h.lastReadAt??h.lastSuccess??"");
+        h.lastReadAt=new Date(detected).toISOString();
         h.pollGapSec=Number.isFinite(previous)&&previous<=detected?Math.round((detected-previous)/1000):null;
         h.refreshFloorSec=refreshFloorSec??p.intervalSec;
-        h.latestPublication=(data.signals??[]).reduce<string|null>((latest,item)=>
-          item.publishedAt && (!latest || item.publishedAt>latest) ? item.publishedAt : latest,null);
+        h.latestPublication=latestPublication??(data.signals??[]).reduce<string|null>((latest,item)=>{
+          if(item.source==="UN peace and security"&&item.publishedAt?.endsWith("T12:00:00.000Z"))return latest;
+          return item.publishedAt && (!latest || item.publishedAt>latest) ? item.publishedAt : latest;
+        },null);
       }
-      this.success(h,successDelay(p,empty,this.meter,Date.now(),refreshFloorSec));
+      const saved=Date.now();
+      const delay=successDelay(p,empty,this.meter,saved,refreshFloorSec);
+      // The response's remaining cache lifetime starts at the read, not at
+      // database commit. Preserve longer backoff and failed-write deadlines.
+      const fixed=(p.rss||p.inReleaseWindow)&&delay===Math.max(p.intervalSec,refreshFloorSec??0)*1000;
+      this.success(h,delay,fixed?detected:saved);
     }catch(e){
       if(this.live(id)){
         if(p.rss)h.refreshFloorSec=retryFloor;
