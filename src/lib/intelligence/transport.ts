@@ -11,17 +11,18 @@ export function delayFor(minimum:number, failures:number, empty:number, retry=0)
   return Math.max(retry,Math.ceil(ms*(1+Math.random()*.08)));
 }
 
-// Only successful short-interval news polls qualify. Retry-After, failures,
-// streams, metered adapters and longer publisher TTLs take their normal path.
-export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews">, quiet: number,
-  budget: Pick<Meter,"requests"|"maxCalls"|"bytes"|"maxBytes">, now = Date.now()) {
-  const minimum = p.intervalSec * 1000;
+// With adequate daily headroom, avoid doubling the wait on a quiet news
+// feed. Publisher floors still apply, including on budget-constrained days.
+export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews"|"rss">, quiet: number,
+  budget: Pick<Meter,"requests"|"maxCalls"|"bytes"|"maxBytes">, now = Date.now(), floorSec = 0) {
+  const minimum = Math.max(p.intervalSec, floorSec) * 1000;
   const normal = delayFor(minimum, 0, quiet);
-  if (!p.timelyNews || minimum > 300_000 || minimum <= 0) return normal;
+  if (minimum <= 0 || (!p.rss && (!p.timelyNews || minimum > 300_000))) return normal;
   // Conserve at least 20% headroom relative to the elapsed UTC day.
   // Leave the normal backoff in place when budgets are small or exhausted.
   const share = (now % 86_400_000) / 86_400_000 * 0.8;
   if (!(budget.requests < budget.maxCalls * share && budget.bytes < budget.maxBytes * share)) return normal;
+  if (p.rss) return minimum;
   return Math.min(normal, Math.max(minimum, 285_000));
 }
 export function retryAfter(value:string|null) {
@@ -60,7 +61,7 @@ export class Meter {
 // Only source adapters provide URLs. Never follow redirects with credentials or
 // retain full URLs in diagnostics. Revalidate small documents using ETag.
 export class Transport {
-  private cache=new Map<string,{etag:string;body:string}>();
+  private cache=new Map<string,{etag:string;body:string;lifetime?:number}>();
   private slots=new Map<string,number>();
   private gates=new Map<string,Promise<void>>();
   private pausedUntil=new Map<string,number>();
@@ -122,7 +123,7 @@ export class Transport {
   }
   reader(h:Health,active:()=>boolean=()=>true):Read {
     let calls=0;
-    return async (url,headers={},rpcBody)=>{
+    return async (url,headers={},rpcBody,onCacheLifetime)=>{
       if(rpcBody!==undefined){
         if(url!=="https://eth.drpc.org" || Buffer.byteLength(rpcBody)>8192)throw new Problem("Invalid RPC destination");
         const parsed=JSON.parse(rpcBody);
@@ -142,6 +143,16 @@ export class Transport {
           "User-Agent":"AlphaIntelligence/1.0 (+https://www.alphatraders.co.il)",...headers,...(rpcBody!==undefined?{"Content-Type":"application/json"}:{}),
           ...(cached?{"If-None-Match":cached.etag}:{})}});
       });
+      let lifetime:number|undefined;
+      if(onCacheLifetime && (response.ok || response.status===304)){
+        const control=response.headers.get("cache-control")??"";
+        const age=control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i);
+        if(age && !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(control))lifetime=Number(age[1]);
+        // A 304 can omit the unchanged representation's cache metadata.
+        if(response.status===304 && !control)lifetime=cached?.lifetime;
+        if(lifetime!==undefined)onCacheLifetime(lifetime);
+        if(cached && response.status===304)cached.lifetime=lifetime;
+      }
       if(response.status===304&&cached)return cached.body;
       if(!response.ok||!response.body){
         await response.body?.cancel();
@@ -166,7 +177,7 @@ export class Transport {
       this.cache.delete(key);
       // The White House news listing can exceed 200 kB. It is a single fixed URL.
       const limit=url==="https://www.whitehouse.gov/news/"?400000:200000;
-      if(rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body});
+      if(rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body,lifetime});
       return body;
     };
   }

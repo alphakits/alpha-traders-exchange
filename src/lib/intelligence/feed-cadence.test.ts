@@ -1,0 +1,64 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from "vitest";
+import { Meter, Transport, successDelay, Problem } from "./transport";
+import { newsPollers } from "./news";
+import { sourceHealth } from "./engine";
+
+const time=Date.UTC(2026,11,16,12);
+const low={requests:10,maxCalls:1000,bytes:100,maxBytes:10000};
+const poller=(name:string)=>newsPollers().find(x=>x.name===name)!;
+afterEach(()=>vi.restoreAllMocks());
+
+it.each([
+  ["Al Jazeera",300],["ESMA",300],["BleepingComputer",600],
+  ["Federal Reserve",60],["BBC Business",900],["BBC World",900],
+  ["CoinDesk",300],["SEC releases",120],["SEC statements",180],
+  ["Bank of Canada",180],["Swiss National Bank",180],["Bank of England",3600],["BEA",1020],
+] as const)("avoids quiet-period drift for %s with budget headroom", (name,seconds)=>{
+  const p=poller(name);
+  expect(successDelay(p,100,low,time)).toBe(seconds*1000);
+  expect(successDelay(p,0,low,time)).toBe(seconds*1000);
+  expect(successDelay(p,100,{...low,requests:400},time)).toBeGreaterThanOrEqual(seconds*2000);
+  expect(successDelay(p,100,{...low,bytes:4000},time)).toBeGreaterThanOrEqual(seconds*2000);
+});
+
+const xml=(ttl:string)=>`<rss version="2.0"><channel><ttl>${ttl}</ttl><item>
+  <title>Fixture bulletin</title><link>https://www.aljazeera.com/news/fixture</link>
+  <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
+</item></channel></rss>`;
+
+it.each([["15","public, max-age=30",900],["5","max-age=720, public",720],["bad","max-age=20",300],
+  ["-1","no-store, max-age=555",300],["0","s-maxage=990",300]] as const)(
+  "applies the greater feed minimum across publisher and local limits (%s, %s)",async(ttl,cache,expected)=>{
+    const meter=new Meter(),p=poller("Al Jazeera");
+    const transport=new Transport(meter,vi.fn().mockResolvedValue(new Response(xml(ttl),{headers:{"Cache-Control":cache}})));
+    const data=await p.poll(transport.reader(sourceHealth(p.name)));
+    expect(data.signals?.[0].publishedAt).toBe("2026-12-01T10:00:00.000Z");
+    expect(data.refreshFloorSec).toBe(expected);
+    expect(successDelay(p,65,low,time,data.refreshFloorSec)).toBe(expected*1000);
+  });
+
+it("preserves Retry-After and a per-host pause on a busy feed",async()=>{
+  const send=vi.fn().mockResolvedValue(new Response(null,{status:429,headers:{"Retry-After":"1200"}}));
+  const p=poller("Al Jazeera"),t=new Transport(new Meter(),send);
+  await expect(p.poll(t.reader(sourceHealth(p.name)))).rejects.toMatchObject({delay:1200000});
+  await expect(p.poll(t.reader(sourceHealth(p.name)))).rejects.toBeInstanceOf(Problem);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("leaves metered social polling and non-news intervals alone",()=>{
+  const p=poller("Bluesky · apnews.com");
+  expect(successDelay(p,48,low,time)).toBeGreaterThanOrEqual(p.intervalSec*2000);
+  expect(successDelay({intervalSec:60},48,low,time)).toBeGreaterThanOrEqual(120000);
+});
+
+it("retains a longer publisher cache lifetime on a conditional 304",async()=>{
+  const send=vi.fn().mockResolvedValueOnce(new Response(xml("1"),{headers:{"Cache-Control":"max-age=900",etag:'"v1"'}}))
+    .mockResolvedValueOnce(new Response(null,{status:304}));
+  const p=poller("Al Jazeera"),t=new Transport(new Meter(),send);
+  const read=t.reader(sourceHealth(p.name));
+  expect((await p.poll(read)).refreshFloorSec).toBe(900);
+  expect((await p.poll(read)).refreshFloorSec).toBe(900);
+  expect(send.mock.calls[1][1].headers["If-None-Match"]).toBe('"v1"');
+  expect(t.meter.bytes).toBe(Buffer.byteLength(xml("1")));
+});

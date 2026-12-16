@@ -100,7 +100,7 @@ export class Engine {
     this.active++;
     try{
       const read=this.http.reader(h,()=>this.live(id));
-      const data=await p.poll(async(...args)=>{
+      const {refreshFloorSec,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         const body=await read(...args);
         if(!this.live(id))throw new Problem("Worker lease unavailable");
@@ -115,7 +115,14 @@ export class Engine {
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
       this.quiet.set(p.name,empty);
-      this.success(h,successDelay(p,empty,this.meter));
+      if(p.rss){
+        const previous=Date.parse(h.lastSuccess??"");
+        h.pollGapSec=Number.isFinite(previous)&&previous<=detected?Math.round((detected-previous)/1000):null;
+        h.refreshFloorSec=refreshFloorSec??p.intervalSec;
+        h.latestPublication=(data.signals??[]).reduce<string|null>((latest,item)=>
+          item.publishedAt && (!latest || item.publishedAt>latest) ? item.publishedAt : latest,null);
+      }
+      this.success(h,successDelay(p,empty,this.meter,Date.now(),refreshFloorSec));
     }catch(e){if(this.live(id))await this.fail(h,e,p.intervalSec*1000);}
     finally{this.active--;this.busy.delete(p.name);}
   }

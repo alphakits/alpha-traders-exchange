@@ -12,9 +12,9 @@ const feeds: Feed[] = [
   ["ECB", "https://www.ecb.europa.eu/rss/press.html", 120, "macro"],
   ["Bank of Japan", "https://www.boj.or.jp/en/rss/whatsnew.xml", 180, "macro"],
   ["Bank of England", "https://www.bankofengland.co.uk/rss/news", 3600, "macro"],
-  ["Bank of Canada", "https://www.bankofcanada.ca/content_type/press-releases/feed/", 300, "macro"],
+  ["Bank of Canada", "https://www.bankofcanada.ca/content_type/press-releases/feed/", 180, "macro"],
   ["Reserve Bank of Australia", "https://www.rba.gov.au/rss/rss-cb-media-releases.xml", 300, "macro"],
-  ["Swiss National Bank", "https://www.snb.ch/public/rss/en/news", 300, "macro"],
+  ["Swiss National Bank", "https://www.snb.ch/public/rss/en/news", 180, "macro"],
   ["HKMA releases", "https://www.hkma.gov.hk/eng/other-information/rss/rss_press-release.xml", 1800, "macro"],
   ["HKMA speeches", "https://www.hkma.gov.hk/eng/other-information/rss/rss_speeches.xml", 900, "macro"],
   ["European Commission", "https://ec.europa.eu/commission/presscorner/api/rss?language=en", 300, "politics"],
@@ -23,19 +23,19 @@ const feeds: Feed[] = [
   ["BLS indicators", "https://www.bls.gov/feed/bls_latest.rss", 120, "macro"],
   ["BEA", "https://apps.bea.gov/rss/rss.xml", 1020, "macro", "www.bea.gov"],
   ["SEC releases", "https://www.sec.gov/news/pressreleases.rss", 120, "regulation"],
-  ["SEC statements", "https://www.sec.gov/news/speeches-statements.rss", 300, "regulation"],
+  ["SEC statements", "https://www.sec.gov/news/speeches-statements.rss", 180, "regulation"],
   ["SEC trading suspensions", "https://www.sec.gov/enforcement-litigation/trading-suspensions/rss", 300, "regulation"],
   ["SEC litigation", "https://www.sec.gov/enforcement-litigation/litigation-releases/rss", 600, "regulation"],
-  ["ESMA", "https://www.esma.europa.eu/rss.xml", 900, "regulation"],
+  ["ESMA", "https://www.esma.europa.eu/rss.xml", 300, "regulation"],
   ["UK FCA", "https://www.fca.org.uk/news/rss.xml", 900, "regulation"],
   ["UN peace and security", "https://news.un.org/feed/subscribe/en/news/topic/peace-and-security/feed/rss.xml", 600, "politics", undefined, "report"],
   ["BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", 900, "politics", "www.bbc.co.uk", "report"],
   ["BBC Business", "https://feeds.bbci.co.uk/news/business/rss.xml", 900, "news", "www.bbc.co.uk", "report"],
   ["DW World", "https://rss.dw.com/rdf/rss-en-world", 900, "politics", "www.dw.com", "report"],
-  ["Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", 900, "politics", undefined, "report"],
+  ["Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", 300, "politics", undefined, "report"],
   ["SlowMist", "https://slowmist.medium.com/feed", 3600, "security", undefined, "report"],
   ["Chainalysis", "https://www.chainalysis.com/blog/feed/", 1800, "news", undefined, "report"],
-  ["BleepingComputer", "https://www.bleepingcomputer.com/feed/", 900, "security", undefined, "report"],
+  ["BleepingComputer", "https://www.bleepingcomputer.com/feed/", 600, "security", undefined, "report"],
   ["CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/", 300, "news", undefined, "report"],
   ["Kraken status", "https://status.kraken.com/history.rss", 240, "security"],
   ["Coinbase status", "https://status.coinbase.com/history.rss", 240, "security"],
@@ -87,8 +87,11 @@ function parseFeed(body: string, parser: XMLParser) {
   return parser.parse(body, true);
 }
 
-function rss(body: string, [source, feed, , category, host = new URL(feed).hostname, kind = "official"]: Feed) {
+function rss(body: string, [source, feed, , category, host = new URL(feed).hostname, kind = "official"]: Feed,
+  floor: (seconds: number) => void) {
   const document = parseFeed(body, xml);
+  const ttl = String(document.rss?.channel?.ttl ?? "").trim();
+  if (/^\d+$/.test(ttl)) floor(Number(ttl) * 60);
   const items = document.rss?.channel?.item ?? document["rdf:RDF"]?.item;
   const signals: Signal[] = [];
   // HKMA embeds the year's archive. Bound the initial import and replay to recent items.
@@ -180,13 +183,20 @@ function listing(body: string, cftc: boolean): Signal[] {
   }));
 }
 
-function checked(name: string, url: string, intervalSec: number, parse: (body: string) => Signal[]): Poller {
-  return { name, intervalSec, async poll(read) {
+function checked(name: string, url: string, intervalSec: number,
+  parse: (body: string, floor: (seconds: number) => void) => Signal[], isRss = false): Poller {
+  return { name, intervalSec, rss:isRss, async poll(read) {
     const agent = process.env.INTELLIGENCE_SEC_USER_AGENT?.trim();
     const headers = url.startsWith("https://www.sec.gov/") && agent ? { "User-Agent": agent } : undefined;
-    const signals = parse(await read(url, headers)).filter(s => s.headline);
+    // Never use an article timestamp as the feed refresh period. A publisher
+    // can raise the minimum between polls in its RSS or HTTP response.
+    let refreshFloorSec = intervalSec;
+    const floor = (seconds: number) => {
+      if (Number.isSafeInteger(seconds) && seconds > 0) refreshFloorSec = Math.max(refreshFloorSec, Math.min(31_536_000,seconds));
+    };
+    const signals = parse(await read(url, headers, undefined, isRss ? floor : undefined),floor).filter(s => s.headline);
     if (!signals.length) throw new Error("No valid source entries");
-    return { signals };
+    return isRss ? { signals, refreshFloorSec } : { signals };
   } };
 }
 
@@ -227,7 +237,7 @@ function trumpX(token: string): Poller {
 export function newsPollers(): Poller[] {
   const token = process.env.INTELLIGENCE_X_BEARER;
   return [
-    ...feeds.map(feed => ({...checked(feed[0], feed[1], feed[2], body => rss(body, feed)),
+    ...feeds.map(feed => ({...checked(feed[0], feed[1], feed[2], (body, floor) => rss(body, feed, floor), true),
       timelyNews: feed[2] <= 300 })),
     {...checked("White House", "https://www.whitehouse.gov/news/", 300, whiteHouse), timelyNews: true},
     {...checked("US Treasury", "https://home.treasury.gov/news/press-releases", 300, treasury), timelyNews: true},
