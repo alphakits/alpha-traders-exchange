@@ -96,7 +96,12 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
     let disposed = false;
     let inFlight = false;
     let unauthorized = false;
-    let lastCheckStartedAt = Date.now();
+    // The embedded USD panel may first mount long after the hub loaded.
+    // Keep the original snapshot's age and update the clock before polling.
+    const mountedAt = Date.now();
+    let lastCheckStartedAt = embedded ? Math.min(initialNow, mountedAt) : mountedAt;
+    const cadence = () => feedStatusRef.current === "not_configured" ? ACTIVATION_CHECK_INTERVAL_MS
+      : feedModeRef.current === "weekly" ? OFFICIAL_CHECK_INTERVAL_MS : LIVE_CHECK_INTERVAL_MS;
     async function refresh(manual = false) {
       if (document.visibilityState === "hidden" || inFlight || unauthorized || disposed) return;
       active = new AbortController();
@@ -142,15 +147,24 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
       }
     }
     const onVisible = () => { if (document.visibilityState === "visible") { setNow(Date.now()); void refresh(); } };
+    if (embedded) setNow(mountedAt);
+    let firstCheck: ReturnType<typeof setTimeout> | undefined;
     if (refreshKey > 0) void refresh(true);
+    else if (embedded) {
+      const remaining = lastCheckStartedAt + cadence() - mountedAt;
+      if (remaining <= 0) void refresh();
+      else if (lastCheckStartedAt < mountedAt) {
+        firstCheck = setTimeout(() => {
+          if (Date.now() - lastCheckStartedAt >= cadence()) void refresh();
+        }, remaining);
+      }
+    }
     // A page opened before activation must discover it without a reload. Keep
     // inactive checks infrequent; returning to the app checks immediately.
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden") return;
       setNow(Date.now());
-      const interval = feedStatusRef.current === "not_configured" ? ACTIVATION_CHECK_INTERVAL_MS
-        : feedModeRef.current === "weekly" ? OFFICIAL_CHECK_INTERVAL_MS : LIVE_CHECK_INTERVAL_MS;
-      if (Date.now() - lastCheckStartedAt >= interval) void refresh();
+      if (Date.now() - lastCheckStartedAt >= cadence()) void refresh();
     }, OFFICIAL_CHECK_INTERVAL_MS);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onVisible);
@@ -158,10 +172,11 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
       disposed = true;
       active?.abort();
       clearInterval(timer);
+      clearTimeout(firstCheck);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [eventId, refreshKey, locale, router]);
+  }, [embedded, initialNow, eventId, refreshKey, locale, router]);
 
   const weekly = feed.mode === "weekly";
   const stale = feed.status === "stale" || (feed.updatedAt !== null && now - Date.parse(feed.updatedAt) > newsFeedStaleAfterMs(feed));

@@ -106,3 +106,70 @@ it("allows a different feed during cooldown and preserves the original deadline 
   await advance(1);
   expect(read.mock.calls[2][0]).toContain("view=week");
 });
+
+it("keeps independent deadlines across throttled views and accepts HTTP dates",async()=>{
+  const read=vi.fn().mockResolvedValueOnce(new Response(null,{status:429,headers:{"Retry-After":"45"}}))
+    .mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":new Date(Date.now()+10000).toUTCString()}}))
+    .mockImplementation(async()=>reply());
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance();
+  const select=(name:string)=>fireEvent.click(screen.getByRole("button",{name}));
+  select("Breaking");await advance();
+  select("Today’s news");await advance(9999);
+  select("Breaking");expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);expect(read.mock.calls[2][0]).toContain("view=breaking");
+  select("Today’s news");expect(screen.getByRole("status").textContent).toContain("delayed");
+  await advance(34999);expect(read).toHaveBeenCalledTimes(3);
+  await advance(1);expect(read.mock.calls[3][0]).toContain("view=week");
+});
+
+it("uses the API's 10s retry and falls back safely for zero",async()=>{
+  const read=vi.fn().mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":"10"}}))
+    .mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":"0"}})).mockResolvedValueOnce(reply());
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(9999);expect(read).toHaveBeenCalledTimes(1);
+  await advance(1);expect(read).toHaveBeenCalledTimes(2);
+  await advance(29999);expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);expect(read).toHaveBeenCalledTimes(3);
+});
+
+it.each(["failed","delayed","resuming"])("removes fresh labels on a %s read and retains the story",async(kind)=>{
+  let hidden=false;
+  vi.spyOn(document,"hidden","get").mockImplementation(()=>hidden);
+  const item={id:"one",source:"Federal Reserve",url:"https://www.federalreserve.gov/",topic:"rates",title:"Rate decision",score:91,severity:"high",confidence:"high",status:"confirmed",publishedAt:new Date().toISOString()};
+  const read=vi.fn().mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply([item]));
+  if(kind==="resuming")read.mockImplementationOnce(()=>new Promise<Response>(resolve=>setTimeout(()=>resolve(reply([item])),2000)));
+  else read.mockResolvedValueOnce(kind==="failed"?new Response(null,{status:503}):new Response(JSON.stringify({stories:[item],delayed:true,next:null})));
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(20000);
+  const checked=()=>screen.getByText(/^Checked/).getAttribute("data-current");
+  expect(screen.getByText("Just updated")).toBeTruthy();
+  expect(checked()).toBe("true");
+  if(kind==="resuming"){
+    hidden=true;fireEvent(document,new Event("visibilitychange"));
+    await advance(61000);
+    hidden=false;fireEvent(document,new Event("visibilitychange"));
+  }else await advance(20000);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(screen.getByText(item.title)).toBeTruthy();
+  expect(screen.queryByText("Just updated")).toBeNull();
+  expect(checked()).toBe("false");
+  if(kind==="resuming"){
+    await advance(2000);expect(screen.queryByText("Just updated")).toBeNull();expect(checked()).toBe("true");
+  }else expect(screen.getByRole("status").textContent).toContain("delayed");
+});
+
+it("keeps search cooldown separate from unfiltered news",async()=>{
+  const read=vi.fn().mockResolvedValueOnce(reply()).mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":"10"}})).mockImplementation(async()=>reply());
+  vi.stubGlobal("fetch",read);render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  fireEvent.click(screen.getByRole("button",{name:"Search"}));
+  const input=screen.getByRole("searchbox");
+  const search=(value:string)=>{fireEvent.change(input,{target:{value}});fireEvent.keyDown(input,{key:"Enter"});};
+  search("rates");await advance();search("inflation");await advance(9999);
+  expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);expect(read.mock.calls[2][0]).toContain("q=inflation");
+  search("");await advance();expect(read.mock.calls[3][0]).not.toContain("q=");
+});

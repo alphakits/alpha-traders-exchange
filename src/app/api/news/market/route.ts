@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import type { Pool } from "pg";
 import { requireApiUser } from "@/lib/api-auth";
 import { readMarketBrief } from "@/lib/intelligence/brief";
-import { readBoard, selection } from "@/lib/intelligence/member-board";
+import { readBoard, selection, type WeekPage } from "@/lib/intelligence/member-board";
+import { isCurrentAlert } from "@/lib/intelligence/news-policy";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
 
 export const runtime = "nodejs";
@@ -14,7 +15,7 @@ const reject = (status: number) => NextResponse.json({ ok: false }, {
 });
 
 type Slice = ReturnType<typeof selection>;
-type Entry = { result: Promise<string>; expires: number };
+type Entry = { result: Promise<string | WeekPage>; expires: number };
 type State = { entries: Map<string, Entry>; readers: number; waiting: number; wake: Set<() => void> };
 const caches = new WeakMap<Pool, State>();
 
@@ -50,7 +51,8 @@ async function project(pool: Pool, slice?: Slice) {
     }
     if ((slice.view === "week" || slice.view === "breaking") && "stories" in data && Array.isArray(data.stories)
       && (data.next === null || typeof data.next === "string")) {
-      return JSON.stringify({ stories: data.stories, next: data.next, delayed });
+      const page = { stories: data.stories, next: data.next, delayed };
+      return slice.view === "breaking" ? page : JSON.stringify(page);
     }
   }
   throw new Error("Invalid member projection");
@@ -115,9 +117,9 @@ async function memberBrief(pool: Pool, signal: AbortSignal, slice?: Slice) {
       }
       const entry = { result: project(pool, slice), expires: Infinity };
       entries.set(key, entry);
-      const json = await entry.result;
+      const result = await entry.result;
       entry.expires = Date.now() + (slice?.view === "context" ? 60_000 : 10_000);
-      return json;
+      return result;
     } catch (error) {
       if (key !== null) entries.delete(key);
       throw error;
@@ -156,9 +158,15 @@ export async function GET(request: Request) {
     }
     const pool = getRuntimePostgresPool();
     if (!pool) return reject(503);
-    const json = await memberBrief(pool, request.signal, slice);
-    if (json === null) return reject(503);
-    return new NextResponse(json, { headers: { ...headers, "Content-Type": "application/json" } });
+    const result = await memberBrief(pool, request.signal, slice);
+    if (result === null) return reject(503);
+    // The publication window can end during a shared read or while cached.
+    // Recheck each delivery without modifying the shared projection.
+    if (typeof result !== "string") {
+      const now = Date.now();
+      return NextResponse.json({ ...result, stories: result.stories.filter(item => isCurrentAlert(item, now)) }, { headers });
+    }
+    return new NextResponse(result, { headers: { ...headers, "Content-Type": "application/json" } });
   } catch {
     return reject(503);
   }

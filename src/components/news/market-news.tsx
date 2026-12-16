@@ -118,14 +118,22 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
   const [busy,setBusy]=useState(false);
   const lockedOut=status==="locked";
   // Manual refresh rebuilds the effect. Keep its outstanding server deadline.
-  const cooldown=useRef<{url:string;until:number}|null>(null);
+  const cooldowns=useRef(new Map<string,number>());
   useEffect(()=>{
     if(lockedOut)return;
     let timer:ReturnType<typeof setTimeout>;
     let active:AbortController|undefined;
     let locked=false;
     let nextAt=0;
-    let retryAt=cooldown.current?.url===url?cooldown.current.until:0;
+    // Different views can be throttled simultaneously. Group private searches
+    // for the same selection without retaining their text in the retry map.
+    const params=new URLSearchParams(url.split("?")[1]);
+    if(params.has("q"))params.set("q","");
+    const key=params.toString();
+    const deadlines=cooldowns.current;
+    for(const [k,until] of deadlines)if(until<=Date.now())deadlines.delete(k);
+    let retryAt=deadlines.get(key)??0;
+    if(retryAt)setStatus("offline");
     let lastStarted=-Infinity;
     const stories=url.includes("view=week")||url.includes("view=breaking");
     const cancel=()=>{clearTimeout(timer);active?.abort();active=undefined;};
@@ -144,10 +152,17 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         if(active!==request)return;
         if(res.status===401||res.status===403||res.status===404){lock();return;}
         if(!res.ok){
-          wait=Math.max(30_000,Math.min(600_000,Number(res.headers.get("retry-after"))*1000||0));
-          retryAt=Date.now()+wait;
-          cooldown.current={url,until:retryAt};
-          throw Error();
+          const header=res.headers.get("retry-after")?.trim()??"";
+          const at=Date.now();
+          const delay=/^[0-9]+$/.test(header)?Number(header)*1000:
+            /^[A-Za-z]{3}, /.test(header)?Date.parse(header)-at:NaN;
+          wait=Number.isFinite(delay)&&delay>0?Math.max(1000,Math.min(86_400_000,delay)):30_000;
+          retryAt=at+wait;
+          deadlines.delete(key);
+          if(deadlines.size>=24)deadlines.delete(deadlines.keys().next().value!);
+          deadlines.set(key,retryAt);
+          setStatus("offline");
+          return;
         }
         const data:Board=await res.json();
         if(active!==request)return;
@@ -156,6 +171,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           url.includes("view=markets")?"quotes" in data&&Array.isArray(data.quotes):
           url.includes("view=calendar")?"calendar" in data&&Array.isArray(data.calendar):"stories" in data&&Array.isArray(data.stories)))throw Error();
         const at=Date.now();
+        deadlines.delete(key);
         // Keep visible stories on a 20s cadence without overlapping slow reads.
         if(stories)wait=Math.max(8_000,20_000-Math.max(0,at-lastStarted));
         setSnapshot(prev=>{
@@ -277,12 +293,20 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const evidence=context.status==="ok"?context.snapshot?.data:undefined;
   const data=snapshot?.data;
   const week=data&&"stories" in data?data:undefined;
+  const clock=Math.max(now??0,snapshot?.at??0);
+  const fresh=!!snapshot&&!!week&&status==="ok"&&!week.delayed&&clock<snapshot.at+60_000;
   const available=breaking
-    ? status==="ok"&&!week?.delayed ? week?.stories.filter(i=>isCurrentAlert(i,Math.max(now??0,snapshot?.at??0)))??[] : []
+    ? status==="ok"&&!week?.delayed ? week?.stories.filter(i=>isCurrentAlert(i,clock))??[] : []
     : week?.stories??[];
   // Expire at source time + the policy window, even while the next read is pending.
-  const deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW))
+  let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW))
     :view==="week"&&!archive&&now?end:Infinity;
+  if(fresh&&snapshot){
+    deadline=Math.min(deadline,snapshot.at+60_000);
+    for(const changed of snapshot.changes.values()){
+      if(changed+60_000>clock)deadline=Math.min(deadline,changed+60_000);
+    }
+  }
   useEffect(()=>{
     if(!Number.isFinite(deadline))return;
     const expiry=setTimeout(()=>{if(!document.hidden)setNow(Date.now());},Math.max(0,deadline-Date.now()));
@@ -375,9 +399,9 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));
           return <Fragment key={item.id}>
-            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={status==="ok"&&!week.delayed&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at))}>
+            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={fresh&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at))}>
               {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
-            {snapshot?.changes.has(item.id)&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
+            {fresh&&clock-(snapshot?.changes.get(item.id)??-Infinity)<60_000&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
             <Story ar={ar} he={he} item={item} lead={i===0}/>
           </Fragment>;
         })}

@@ -20,6 +20,38 @@ const feed: NewsFeed = { status: "ready", updatedAt: new Date(now).toISOString()
 const preparingFeed: NewsFeed = { status: "not_configured", updatedAt: null, provider: null, events: [] };
 
 describe("USD News page", () => {
+  it.each([["live",30_000],["weekly",15_000],["unconfigured",300_000]] as const)(
+    "rechecks an embedded %s snapshot immediately on a late mount", async (mode, age) => {
+      vi.setSystemTime(now + age);
+      const initial = mode === "weekly" ? {...feed, mode:"weekly" as const} : mode === "live" ? feed : preparingFeed;
+      render(<NewsPage embedded locale="en" initialFeed={initial} initialNow={now} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+  it("uses the time left on a fresh embedded snapshot and pauses in a hidden tab", async () => {
+    vi.setSystemTime(now + 16_000);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      render(<NewsPage embedded locale="en" initialFeed={feed} initialNow={now} />);
+      expect(fetch).not.toHaveBeenCalled();
+      visibility.mockReturnValue("hidden");
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(fetch).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally { visibility.mockRestore(); }
+  });
+
+  it("does not restart the live cadence on a later mount", async () => {
+    vi.setSystemTime(now + 16_000);
+    render(<NewsPage embedded locale="en" initialFeed={feed} initialNow={now} />);
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   beforeEach(() => {
     session.user = null;
     vi.useFakeTimers();

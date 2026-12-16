@@ -102,3 +102,36 @@ it("respects cancellation and rechecks account traffic before running a queued r
   expect((await queued).status).toBe(503);
   expect(db.query).toHaveBeenCalledTimes(2);
 });
+
+it("expires individual breaking stories during a shared read and on a hot cache hit", async()=>{
+  const start=Date.parse("2026-12-16T12:00:00Z");
+  vi.useFakeTimers().setSystemTime(start);
+  try {
+    mocks.auth.mockResolvedValue({user:{id:"member"}});
+    const alert=(key:string,remaining:number)=>({
+      current:true,historical:false,id:key.repeat(64),source:"Federal Reserve",category:"macro",
+      url:"https://www.federalreserve.gov/newsevents/test.htm",title:"FOMC statement "+key,
+      kind:"official",severity:"high",score:75,status:"confirmed",confidence:"high",
+      published:new Date(start-15*60_000+remaining).toISOString(),detectedAt:new Date(start).toISOString(),
+    });
+    const rows=[alert("c",60000),alert("b",2000),alert("a",1000)];
+    let release!: () => void;
+    const blocked=new Promise<{rows:typeof rows}>(resolve=>{release=()=>resolve({rows});});
+    const query=vi.fn().mockReturnValue(blocked);
+    mocks.pool.mockReturnValue({query,waitingCount:0,totalCount:1,idleCount:1});
+    const pending=[GET(request("breaking")),GET(request("breaking"))];
+    await Promise.resolve();
+    expect(query).toHaveBeenCalledOnce();
+    vi.setSystemTime(start+1000);
+    release();
+    for (const response of await Promise.all(pending)) {
+      expect(await response.json()).toMatchObject({delayed:false,next:null,stories:[{id:rows[0].id},{id:rows[1].id}]});
+    }
+    vi.setSystemTime(start+2000);
+    const cached=await GET(request("breaking"));
+    expect(cached.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await cached.json()).toMatchObject({delayed:false,next:null,stories:[{id:rows[0].id}]});
+    expect(query).toHaveBeenCalledOnce();
+    expect(mocks.auth).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
