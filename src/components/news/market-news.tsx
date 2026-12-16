@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpRight, BarChart3, CalendarDays, ChevronDown, Clock3, Globe2, Landmark,
   ChevronLeft, ChevronRight, CircleCheck, Flame, MessageCircle, Search, X, TrendingDown, TrendingUp,
@@ -117,13 +117,15 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
   const [status,setStatus]=useState<"loading"|"ok"|"offline"|"locked">("loading");
   const [busy,setBusy]=useState(false);
   const lockedOut=status==="locked";
+  // Manual refresh rebuilds the effect. Keep its outstanding server deadline.
+  const cooldown=useRef<{url:string;until:number}|null>(null);
   useEffect(()=>{
     if(lockedOut)return;
     let timer:ReturnType<typeof setTimeout>;
     let active:AbortController|undefined;
     let locked=false;
     let nextAt=0;
-    let retryAt=0;
+    let retryAt=cooldown.current?.url===url?cooldown.current.until:0;
     let lastStarted=-Infinity;
     const stories=url.includes("view=week")||url.includes("view=breaking");
     const cancel=()=>{clearTimeout(timer);active?.abort();active=undefined;};
@@ -144,6 +146,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         if(!res.ok){
           wait=Math.max(30_000,Math.min(600_000,Number(res.headers.get("retry-after"))*1000||0));
           retryAt=Date.now()+wait;
+          cooldown.current={url,until:retryAt};
           throw Error();
         }
         const data:Board=await res.json();
@@ -198,7 +201,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
     window.addEventListener("pageshow",restore);
     window.addEventListener("focus",focus);
     document.addEventListener("visibilitychange",resume);
-    void read();
+    resume();
     return ()=>{
       cancel();
       window.removeEventListener("alpha-auth-signed-out",lock);

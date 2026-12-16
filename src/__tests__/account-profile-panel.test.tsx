@@ -205,8 +205,15 @@ describe("AccountProfilePanel", () => {
       commissionStatus: { status: "clear", pendingCount: 0, amountDue: 0 },
     })));
     render(<UsdtExchangePage locale={locale} initialSessionUser={user} />);
-    const label = await screen.findByText(locale === "ar" ? "حجم التداول الكلي" : "Lifetime Volume");
-    await waitFor(() => expect(label.parentElement?.textContent).toContain("17,500.12 USDT"));
+    // The seller workspace is a real Next.js dynamic import. Wait for its module
+    // before checking the independently fetched lifetime totals.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    // The statistics card and command center share a single Arabic label.
+    await waitFor(() => {
+      const labels = screen.getAllByText(locale === "ar" ? "حجم التداول الكلي" : /^Lifetime (?:Trade )?Volume$/);
+      expect(labels).toHaveLength(2);
+      for (const label of labels) expect(label.parentElement?.textContent).toContain("17,500.12 USDT");
+    });
     const overview = screen.getByRole("region", { name: locale === "ar" ? "نظرة عامة للبائع" : "Seller overview" });
     expect(within(overview).getByText(locale === "ar" ? "42 إجمالي الصفقات" : "42 Completed trades")).toBeTruthy();
     expect(screen.queryByText(locale === "ar" ? "إجماليات الحساب غير متاحة حالياً." : "Account totals are currently unavailable.")).toBeNull();

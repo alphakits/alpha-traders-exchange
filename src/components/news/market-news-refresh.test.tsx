@@ -73,3 +73,36 @@ it("pauses while hidden and keeps Retry-After across recovery events",async()=>{
   await advance(1);
   expect(read).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the original Retry-After deadline across repeated manual refreshes",async()=>{
+  const read=vi.fn().mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":"45"}})).mockImplementation(async()=>reply());
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance();
+  const button=screen.getByRole("button",{name:"Refresh market updates"});
+  await advance(5000);
+  fireEvent.click(button);
+  await advance(39999);
+  fireEvent.click(button);
+  expect(read).toHaveBeenCalledTimes(1);
+  await advance(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  fireEvent.click(button);
+  await advance();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("allows a different feed during cooldown and preserves the original deadline on return",async()=>{
+  const read=vi.fn().mockResolvedValueOnce(new Response(null,{status:503,headers:{"Retry-After":"45"}})).mockImplementation(async()=>reply());
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance();
+  fireEvent.click(screen.getByRole("button",{name:"Breaking"}));
+  await advance();
+  expect(read.mock.calls[1][0]).toContain("view=breaking");
+  fireEvent.click(screen.getByRole("button",{name:"Today’s news"}));
+  await advance(44999);
+  expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(read.mock.calls[2][0]).toContain("view=week");
+});
