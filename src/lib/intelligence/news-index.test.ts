@@ -52,3 +52,18 @@ it("uses newest first, limits volume, and leaves the existing RSS route in place
   expect(data.signals?.[0].url).toBe(address+"-47");
   expect(newsPollers().find(p=>p.name==="Al Jazeera")?.intervalSec).toBe(300);
 });
+it("reads dated English newsfeed videos from the existing Al Jazeera index as reporting",async()=>{
+  const url=address.replace("/news/","/video/newsfeed/");
+  const data=await poller().poll(async()=>xml(row(url)));
+  expect(data.signals).toEqual([{source:"Al Jazeera",url,publishedAt:at,kind:"report",category:"politics",headline:"Economic outlook"}]);
+  expect(data.latestPublication).toEqual(at);
+});
+it.each(["/video/","/video/live/","/video/newsfeed/latest/","/video/newsfeed/extra/"])("excludes other video paths %s", async path=>{
+  await expect(poller().poll(async()=>xml(row(address.replace("/news/",path))))).rejects.toThrow();
+});
+it("does not import old clips, foreign hosts or undated video entries",async()=>{
+  const url=address.replace("/news/","/video/newsfeed/");
+  const old=new Date(Date.now()-4*3600000).toISOString();
+  const data=await poller().poll(async()=>xml(row(address)+row(url,old)+row(url,"")+row(url.replace(".com",".com.example.org"))));
+  expect(data.signals?.map(s=>s.url)).toEqual([address]);
+});

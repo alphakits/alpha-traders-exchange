@@ -169,3 +169,11 @@ it("accepts live chain removals and rejects malformed IDs or undated daily compa
   await deliver(pool,send);
   expect(send).toHaveBeenCalledTimes(1);
 });
+it("keeps a single first observation across newsfeed video edits but retains the separate text article",async()=>{
+  const url=storyUrl.replace("/news/","/video/newsfeed/");
+  const original=report(url,"Original video report");
+  expect(await persistEvents(client,[original],true)).toBe(1);
+  expect(await persistEvents(client,[report(url+"/?ref=rss","Edited video report")])).toBe(0);
+  expect(await pending()).toEqual([]);
+  expect(await persistEvents(client,[report(storyUrl,"Separate written account")],true)).toBe(1);
+});

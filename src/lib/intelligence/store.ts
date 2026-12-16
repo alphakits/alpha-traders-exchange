@@ -62,7 +62,7 @@ function articleKey(source:string,link:string) {
     return "dw:"+path.split("/").at(-1);
   if((source==="BBC World"||source==="BBC Business")&&url.hostname==="www.bbc.co.uk"&&/^\/news\/articles\/[a-z\d]{12,13}$/.test(path))
     return "bbc:"+path;
-  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:news|economy|features)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path))
+  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:news|economy|features|video\/newsfeed)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path))
     return "aj:"+path;
   if(source==="CoinDesk"&&url.hostname==="www.coindesk.com"&&/^\/[a-z\d-]+\/\d{4}\/\d{2}\/\d{2}\/[a-z\d-]+$/.test(path))
     return "cd:"+path;
