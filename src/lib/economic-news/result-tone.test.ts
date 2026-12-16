@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NewsEvent } from "./model";
-import { newsResultMeaning } from "./result-tone";
+import { newsResultMeaning, readNewsResult, releaseVerdict } from "./result-tone";
 
 const now = Date.parse("2026-10-09T00:00:00Z");
 const event: NewsEvent = {
@@ -60,5 +60,58 @@ describe("News result colors", () => {
   it("provides an Arabic comparison label without changing the underlying result", () => {
     expect(newsResultMeaning(event, "ar", now)).toEqual({ tone: "negative", label: "أقل من السابق المعدّل" });
     expect(event.actual).toBe("29K");
+  });
+});
+
+describe("Published economic readings", () => {
+  it("keeps literal positive values distinct from a below-forecast comparison", () => {
+    const { meaning, comparison } = readNewsResult({ title: "CPI", actual: "+0.1%", forecast: "0.2%", previous: null }, "en");
+    expect(meaning.label).toBe("Positive value");
+    expect(comparison).toEqual({ raw: "0.2%", label: "Below forecast", change: -1 });
+  });
+  it("compares compatible scales without floating point drift", () => {
+    const { meaning, comparison } = readNewsResult({ ...event, actual: "1.001K", forecast: "1,001" }, "en");
+    expect(meaning.tone).toBe("neutral");
+    expect(comparison).toEqual({ raw: "1,001", label: "In line with forecast", change: 0 });
+  });
+  it("uses the last compatible baseline without guessing when no reading matches", () => {
+    const result = { ...event, actual: "2.5%", forecast: "200K", revised: "2–3%", previous: "2.3%" };
+    expect(readNewsResult(result, "ar").comparison).toEqual({ raw: "2.3%", label: "أعلى من السابق", change: 1 });
+    const incompatible = readNewsResult({ ...result, previous: "$3%" }, "en");
+    expect(incompatible.comparison).toBeNull();
+    expect(incompatible.meaning).toEqual({ tone: "neutral", label: "No comparison" });
+  });
+  it("does not collapse unusually precise readings into a false match", () => {
+    const actual = "12345678901234567";
+    const forecast = "12345678901234568";
+    expect(readNewsResult({ ...event, actual, forecast }, "en").comparison).toBeNull();
+  });
+});
+
+describe("plain-language outcomes for published economic indicators", () => {
+  it.each([
+    ["Retail sales (MoM)", "+0.2%", "+0.4%", "negative", "Weaker sales reading"],
+    ["GDP growth (annualized, second estimate)", "−0.2%", "−0.4%", "positive", "Stronger growth reading"],
+    ["Initial jobless claims", "190K", "0.2M", "positive", "Stronger jobs reading"],
+    ["Unemployment rate", "+4.3%", "4.2%", "negative", "Weaker jobs reading"],
+    ["Employment Situation (nonfarm payrolls)", "29K", "150K", "negative", "Weaker jobs reading"],
+    ["Industrial production", "0.3%", "0.3%", "neutral", "As expected"],
+    ["Consumer Price Index (MoM)", "+0.5%", "0.3%", "mixed", "Mixed implications"],
+    ["Fed interest rate decision", "3%", "4%", "mixed", "Mixed implications"],
+    ["GDP deflator", "3%", "4%", "mixed", "Mixed implications"],
+    ["Debt to GDP", "70%", "90%", "neutral", "Effect unclear"],
+    ["Durable goods inventories", "1.5%", "2%", "neutral", "Effect unclear"],
+    ["Nonfarm payrolls", "+150K", "2%", "neutral", "No comparable figure"],
+  ])("separates the %s comparison from its literal sign", (title, actual, forecast, tone, label) => {
+    expect(releaseVerdict({ title, actual, forecast }, "en")).toEqual({ tone, label });
+    expect(releaseVerdict({ title, actual, forecast }, "ar").tone).toBe(tone);
+  });
+  it("uses the corrected prior reading and never infers direction from the sign alone", () => {
+    expect(releaseVerdict({ ...event, previous: "10K", revised: "100K" }, "ar"))
+      .toEqual({ tone: "negative", label: "قراءة أضعف لمؤشر التوظيف" });
+    expect(releaseVerdict({ ...event, revised: "29K" }, "en")).toEqual({ tone: "neutral", label: "Unchanged" });
+    for (const actual of ["−10%", "+200K", "غير متاح", null]) {
+      expect(releaseVerdict({ title: "Retail sales", actual }, "en").tone).toBe("neutral");
+    }
   });
 });

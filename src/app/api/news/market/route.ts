@@ -1,0 +1,133 @@
+import { NextResponse } from "next/server";
+import type { Pool } from "pg";
+import { requireApiUser } from "@/lib/api-auth";
+import { readMarketBrief } from "@/lib/intelligence/brief";
+import { readBoard, selection } from "@/lib/intelligence/member-board";
+import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
+const reject = (status: number) => NextResponse.json({ ok: false }, {
+  status, headers: status === 503 ? { ...headers, "Retry-After": "10" } : headers,
+});
+
+type Slice = ReturnType<typeof selection>;
+type Entry = { result: Promise<string>; expires: number };
+type State = { entries: Map<string, Entry>; readers: number; waiting: number };
+const caches = new WeakMap<Pool, State>();
+
+// Keep only normalized, shareable selections. Never retain URLs, search terms,
+// personalized responses, request headers or session information.
+function cacheKey(slice?: Slice) {
+  if (!slice) return "brief";
+  if (slice.view !== "week") return slice.view;
+  if (slice.search) return null;
+  return JSON.stringify([slice.view, slice.start, slice.end, slice.topic, slice.high, slice.cursor]);
+}
+
+async function project(pool: Pool, slice?: Slice) {
+  if (!slice) {
+    const { stories, delayed } = await readMarketBrief(pool);
+    if (!Array.isArray(stories) || typeof delayed !== "boolean") throw new Error("Invalid market brief");
+    return JSON.stringify({ stories, delayed });
+  }
+  const data = await readBoard(pool, slice);
+  if (typeof data.delayed === "boolean") {
+    const { delayed } = data;
+    if (slice.view === "ticker" && "highlights" in data && Array.isArray(data.highlights) && data.highlights.length <= 6) {
+      return JSON.stringify({ highlights: data.highlights, delayed });
+    }
+    if (slice.view === "markets" && "quotes" in data && Array.isArray(data.quotes)) {
+      return JSON.stringify({ quotes: data.quotes, delayed });
+    }
+    if (slice.view === "calendar" && "calendar" in data && Array.isArray(data.calendar)) {
+      return JSON.stringify({ calendar: data.calendar, delayed });
+    }
+    if (slice.view === "week" && "stories" in data && Array.isArray(data.stories)
+      && (data.next === null || typeof data.next === "string")) {
+      return JSON.stringify({ stories: data.stories, next: data.next, delayed });
+    }
+  }
+  throw new Error("Invalid member projection");
+}
+
+async function memberBrief(pool: Pool, slice?: Slice) {
+  let state = caches.get(pool);
+  if (!state) {
+    state = { entries: new Map(), readers: 0, waiting: 0 };
+    caches.set(pool, state);
+  }
+  if (state.waiting >= 64) return null;
+  state.waiting++;
+  try {
+    const { entries } = state;
+    const key = cacheKey(slice);
+    const now = Date.now();
+    for (const [k, entry] of entries) if (entry.expires <= now) entries.delete(k);
+    const hit = key === null ? undefined : entries.get(key);
+    if (hit) return await hit.result;
+
+    // At most two member queries can use the platform's five connections.
+    // Yield to queued operations and leave a spare slot for account traffic.
+    if (state.readers >= 2 || pool.waitingCount > 0 ||
+      pool.totalCount - pool.idleCount >= Math.max(1, (pool.options?.max ?? 5) - 1)) return null;
+    state.readers++;
+    try {
+      if (key === null) return await project(pool, slice);
+      if (entries.size >= 24) {
+        // Never evict an in-flight read. Other callers can still join it.
+        for (const [k, entry] of entries) {
+          if (entry.expires !== Infinity) { entries.delete(k); break; }
+        }
+      }
+      const entry = { result: project(pool, slice), expires: Infinity };
+      entries.set(key, entry);
+      const json = await entry.result;
+      entry.expires = Date.now() + 10_000;
+      return json;
+    } catch (error) {
+      if (key !== null) entries.delete(key);
+      throw error;
+    } finally {
+      state.readers--;
+    }
+  } finally {
+    state.waiting--;
+  }
+}
+
+export async function GET(request: Request) {
+  if (process.env.ALPHA_INTELLIGENCE_ENABLED !== "true" || process.env.ALPHA_INTELLIGENCE_MEMBER_NEWS !== "true") {
+    return reject(404);
+  }
+  if (request.method !== "GET") return reject(405);
+  try {
+    const { user, unauthorized } = await requireApiUser();
+    if (unauthorized) {
+      unauthorized.headers.set("Cache-Control", headers["Cache-Control"]);
+      unauthorized.headers.set("Vary", headers.Vary);
+      return unauthorized;
+    }
+    if (!user?.id) return reject(401);
+    if (user.disabled) return reject(403);
+    const params = new URL(request.url).searchParams;
+    let slice: Slice | undefined;
+    if (params.has("view")) {
+      try {
+        slice = selection(params);
+      } catch (error) {
+        if (error instanceof RangeError) return reject(400);
+        throw error;
+      }
+    }
+    const pool = getRuntimePostgresPool();
+    if (!pool) return reject(503);
+    const json = await memberBrief(pool, slice);
+    if (json === null) return reject(503);
+    return new NextResponse(json, { headers: { ...headers, "Content-Type": "application/json" } });
+  } catch {
+    return reject(503);
+  }
+}

@@ -1,0 +1,8 @@
+.result { display:flex; flex-wrap:wrap; align-items:center; gap:4px 9px; font-size:13px; line-height:1.55; margin:9px 0 11px; color:#b6b7bd; }
+.result strong { font-weight:600; display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; color:#d5d6dc; }
+.result bdi { font-variant-numeric:tabular-nums; }
+.result[data-outcome="positive"] strong { color:#60e2af; }
+.result[data-outcome="negative"] strong { color:#ff9097; }
+.result[data-outcome="mixed"] strong { color:#ffcb78; }
+.key { font-weight:600; color:#e7e5df; }
+.note { font-size:12px; }

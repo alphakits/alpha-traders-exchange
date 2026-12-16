@@ -1,0 +1,27 @@
+# Worker allowlist. Excludes dotenv, credentials, web routes,
+# app data, tests, local dependencies and the Git checkout by default.
+**
+!Dockerfile.intelligence
+!Dockerfile.intelligence.dockerignore
+!package.json
+!package-lock.json
+!patches/security-dependencies.json
+!scripts/patch-dependency-security.mjs
+!scripts/installed-package-copies.mjs
+!scripts/intelligence/run.ts
+!scripts/intelligence/sources.ts
+!src/lib/crypto-market-data.ts
+!src/lib/postgres-transaction.ts
+!src/lib/push-signing.ts
+!src/lib/economic-news/official-sources.ts
+!src/lib/intelligence/calendar.ts
+!src/lib/intelligence/chain.ts
+!src/lib/intelligence/classify.ts
+!src/lib/intelligence/delivery.ts
+!src/lib/intelligence/engine.ts
+!src/lib/intelligence/markets.ts
+!src/lib/intelligence/news.ts
+!src/lib/intelligence/reactions.ts
+!src/lib/intelligence/store.ts
+!src/lib/intelligence/transport.ts
+!src/lib/intelligence/types.ts

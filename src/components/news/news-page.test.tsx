@@ -27,6 +27,21 @@ describe("USD News page", () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(JSON.stringify(feed))));
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+  it.each(["en", "ar"] as const)("embeds a single subordinate calendar and preserves long results in %s", locale => {
+    const actual = "-12.34567890123456789%";
+    const past = { ...event, scheduledAt: "2026-09-23T11:30:00Z", actual };
+    render(<NewsPage embedded locale={locale} initialFeed={{ ...feed, events: [past] }} initialNow={now} />);
+    const calendar = screen.getByRole("heading", { level: 2 });
+    expect(calendar.textContent).toBe(locale === "en" ? "USD news" : "أخبار الدولار");
+    expect(calendar.closest("[dir]")?.getAttribute("dir")).toBe(locale === "en" ? "ltr" : "rtl");
+    expect(calendar.closest(".section-container")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    const day = screen.getByRole("region");
+    expect(within(day).getByRole("heading", { level: 3 })).toBeTruthy();
+    expect(within(day).getByRole("heading", { level: 4 })).toBeTruthy();
+    fireEvent.click(day.querySelector("summary")!);
+    expect(day.querySelector("dl[data-long] dd bdi[dir='ltr']")?.textContent).toBe(actual);
+  });
   it.each(["en", "ar"] as const)("explains an officially unpublished result without showing a pending or numeric reading in %s", locale => {
     const resultUnavailable = { en: "BLS could not publish the annual comparison.", ar: "تعذر على مكتب إحصاءات العمل نشر المقارنة السنوية." };
     const unavailable = { ...event, scheduledAt: "2026-09-22T12:30:00Z", publishedAt: "2026-09-22T12:30:00Z", resultUnavailable, forecast: null };
@@ -60,16 +75,67 @@ describe("USD News page", () => {
     expect(document.querySelector("#event-te-1 [data-result-tone]")).toBeNull();
     expect(document.querySelector("#event-te-31 summary")?.textContent).toContain(locale === "en" ? "Below revised previous" : "أقل من السابق المعدّل");
   });
+  it.each(["en", "ar"] as const)("labels high impact, verification and the numerical comparison separately in %s", locale => {
+    const past = { ...event, scheduledAt: "2026-09-22T12:30:00Z", actual: "0.5%" };
+    render(<NewsPage locale={locale} initialFeed={{ ...feed, events: [past] }} initialNow={now} />);
+    const summary = document.querySelector("article summary")!;
+    expect(summary.querySelector('[data-impact="high"]')?.textContent).toBe(locale === "en" ? "High impact" : "تأثير مرتفع");
+    expect(summary.querySelector('[data-status="released"]')?.textContent).toBe(locale === "en" ? "Confirmed result" : "نتيجة مؤكدة");
+    const result = summary.querySelector('[data-result-tone="neutral"]')!;
+    expect(result.textContent).toContain(locale === "en" ? "Above forecast" : "أعلى من المتوقع");
+    expect(result.textContent).toContain(locale === "en" ? "Context dependent" : "يعتمد على السياق");
+    expect([...result.querySelectorAll("bdi")].map(node => node.textContent)).toEqual(["0.5%", "0.3%"]);
+    expect(summary.getAttribute("aria-describedby")).toContain(result.id);
+    expect(summary.querySelector('[data-verdict="mixed"]')?.textContent).toBe(locale === "en" ? "Mixed implications" : "دلالات متباينة");
+  });
+  it("never previews an embargoed reading or a comparison before publication", () => {
+    const embargoed = { ...event, scheduledAt: "2026-09-23T11:30:00Z", publishedAt: "2026-09-23T12:00:15Z", actual: "9.81%" };
+    render(<NewsPage locale="en" initialFeed={{ ...feed, events: [embargoed] }} initialNow={now} />);
+    fireEvent.click(document.querySelector("article summary")!);
+    expect(document.querySelector("article [data-result-tone]")).toBeNull();
+    expect(document.querySelector("article")?.textContent).not.toContain("9.81%");
+    expect(screen.getByText("Awaiting result").getAttribute("data-verdict")).toBe("pending");
+    act(() => { vi.advanceTimersByTime(15_000); });
+    expect(screen.getByText("Confirmed result")).toBeTruthy();
+    expect(document.querySelector("article dd")?.textContent).toBe("9.81%");
+  });
+  it("does not compare incompatible or malformed numbers even in the expanded content", () => {
+    const past = { ...event, scheduledAt: "2026-09-22T12:30:00Z", actual: "1,23%", forecast: "100%", previous: "10K" };
+    render(<NewsPage locale="en" initialFeed={{ ...feed, events: [past] }} initialNow={now} eventId={past.id} />);
+    expect(document.querySelector("article")?.textContent).not.toMatch(/above|below|in line with/i);
+    expect(document.querySelector("article dd")?.textContent).toBe("1,23%");
+  });
+  it.each(["en", "ar"] as const)("navigates all seven dates without filtering away the week or duplicating a deep link in %s", locale => {
+    const monday = { ...event, id: "te-mon", scheduledAt: "2026-09-21T11:30:00Z", actual: "0.25%" };
+    const later = { ...event, id: "te-later", scheduledAt: "2026-09-23T16:30:00Z" };
+    render(<NewsPage locale={locale} initialFeed={{ ...feed, events: [monday, event, later] }} initialNow={now} eventId={later.id} />);
+    const strip = screen.getByRole("group", { name: locale === "en" ? "Jump to a day" : "انتقل إلى يوم" });
+    const dates = within(strip).getAllByRole("button") as HTMLButtonElement[];
+    expect(dates.map(button => button.querySelector("time")?.dateTime)).toEqual(
+      ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24", "2026-09-25", "2026-09-26", "2026-09-27"]
+    );
+    expect(dates.map(button => button.disabled)).toEqual([false, true, false, true, true, true, true]);
+    expect(dates[2].getAttribute("aria-current")).toBe("date");
+    expect(dates[2].getAttribute("aria-label")).toContain(locale === "en" ? "2 events" : "عدد الأحداث 2");
+    fireEvent.click(dates[0]);
+    expect(document.activeElement?.id).toBe("event-te-mon");
+    fireEvent.click(dates[2]);
+    expect(document.activeElement?.id).toBe("event-te-later");
+    expect(document.querySelectorAll("article")).toHaveLength(3);
+    expect(document.querySelectorAll("article details[open]")).toHaveLength(1);
+  });
   it("updates a result color without closing the opened card", async () => {
     session.user = { id: "color-user" };
     const released = { ...event, title: "Initial jobless claims", scheduledAt: "2026-09-22T12:30:00Z", actual: "197K", forecast: "200K" };
     render(<NewsPage locale="en" initialFeed={{ ...feed, events: [released] }} initialNow={now} />);
     fireEvent.click(document.querySelector("article summary")!);
     expect(document.querySelector("article dd")?.getAttribute("data-result-tone")).toBe("positive");
+    expect(screen.getByText("Stronger jobs reading").getAttribute("data-verdict")).toBe("positive");
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ...feed, events: [{ ...released, actual: "210K" }] })));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh news" })); });
     expect(document.querySelector<HTMLDetailsElement>("article details")?.open).toBe(true);
     expect(document.querySelector("article dd")?.getAttribute("data-result-tone")).toBe("negative");
+    expect(screen.getByText("Weaker jobs reading").getAttribute("data-verdict")).toBe("negative");
   });
   it.each(["en", "ar"] as const)("keeps Monday–Wednesday results and summaries visible on Thursday in %s", locale => {
     const thursday = Date.parse("2026-09-24T17:00:00Z");
@@ -214,13 +280,15 @@ describe("USD News page", () => {
     expect(screen.getByRole("button", { name: locale === "ar" ? "هذا الأسبوع" : "This week" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("heading", { name: locale === "ar" ? event.titleAr : event.title })).toBeTruthy();
   });
-  it("moves the calendar week at local Monday even while the verified snapshot stays unchanged", () => {
+  it("moves the calendar week at local Monday even while the verified snapshot stays unchanged", async () => {
     const mondayEvent = { ...event, scheduledAt: "2026-09-28T12:30:00Z", forecast: null };
     const justBeforeMonday = Date.parse("2026-09-27T20:59:45Z");
     vi.setSystemTime(justBeforeMonday);
-    render(<NewsPage locale="en" initialFeed={{ ...feed, mode: "weekly", events: [mondayEvent] }} initialNow={justBeforeMonday} />);
+    const snapshot: NewsFeed = { ...feed, mode: "weekly", events: [mondayEvent] };
+    vi.mocked(fetch).mockImplementation(async () => Response.json(snapshot));
+    render(<NewsPage locale="en" initialFeed={snapshot} initialNow={justBeforeMonday} />);
     expect(screen.queryByRole("heading", { name: event.title })).toBeNull();
-    act(() => { vi.advanceTimersByTime(30_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(screen.getByRole("heading", { name: event.title })).toBeTruthy();
     expect(screen.getByText(/Mon 28 Sep.*Sun 4 Oct/)).toBeTruthy();
   });
@@ -263,13 +331,16 @@ describe("USD News page", () => {
     const night = { ...event, scheduledAt: "2026-09-23T22:30:00Z" };
     render(<NewsPage locale="en" initialFeed={{ ...feed, mode: "weekly", events: [night] }} initialNow={now} />);
     expect(document.querySelector("section time")?.getAttribute("datetime")).toBe("2026-09-24");
+    expect(document.querySelector("button:enabled time")?.getAttribute("datetime")).toBe("2026-09-24");
     const select = screen.getByRole("combobox") as HTMLSelectElement;
     // Exercise a real device option without depending on the runner's timezone.
     const device = [...select.options].find((option) => option.value !== "Asia/Jerusalem");
     if (!device) throw new Error("This test requires a device timezone different from Israel");
     expect(device.value).toBe("America/New_York");
     fireEvent.change(select, { target: { value: device.value } });
+    expect(screen.getByText("America/New_York").getAttribute("dir")).toBe("ltr");
     expect(document.querySelector("section time")?.getAttribute("datetime")).toBe("2026-09-23");
+    expect(document.querySelector("button:enabled time")?.getAttribute("datetime")).toBe("2026-09-23");
   });
   it.each(["en", "ar"] as const)("keeps tentative speeches clear without a made-up time or numerical result in %s", locale => {
     const speech = { ...event, kind: "speech" as const, timing: "tentative" as const, previous: null, forecast: null };

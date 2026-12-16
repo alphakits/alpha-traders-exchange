@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), feed: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ getCurrentSessionUser: mocks.session }));
@@ -36,5 +36,41 @@ describe("economic news page access", () => {
   it.each(["ar", "en"])("does not index the private %s page", async locale => {
     const metadata = await generateMetadata({ params: Promise.resolve({ locale }) });
     expect(metadata.robots).toMatchObject({ index: false, follow: false });
+  });
+});
+
+describe("selected member updates", () => {
+  const request = (event?: string) => NewsRoute({
+    params: Promise.resolve({ locale: "en" }), searchParams: Promise.resolve({ event }),
+  });
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubEnv("ALPHA_INTELLIGENCE_ENABLED", "true");
+    vi.stubEnv("ALPHA_INTELLIGENCE_MEMBER_NEWS", "true");
+    mocks.feed.mockResolvedValue({status:"unavailable",events:[]});
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  it("keeps guests and disabled accounts out before any feed access", async () => {
+    for (const user of [null, { id: "test", disabled: true }]) {
+      mocks.session.mockResolvedValue(user);
+      await expect(request()).rejects.toMatchObject({digest:expect.stringContaining("NEXT_REDIRECT")});
+    }
+    expect(mocks.feed).not.toHaveBeenCalled();
+  });
+  it("opens high impact for members and preserves links into the calendar", async () => {
+    mocks.session.mockResolvedValue({id:"member",role:"admin"});
+    const plain = await request();
+    expect(plain.props.calendarFirst).toBe(false);
+    expect(plain.props.ownerHref).toBeUndefined();
+    const linked = await request("te-123");
+    expect(linked.props.calendarFirst).toBe(true);
+    expect(linked.props.children.props.eventId).toBe("te-123");
+  });
+  it("offers a dashboard shortcut only to the verified canonical owner", async () => {
+    const {ALPHA_EXCHANGE_OWNER_EMAIL:email} = await import("@/lib/alpha-exchange-identity");
+    mocks.session.mockResolvedValue({id:"owner",role:"owner",email,emailVerified:true});
+    expect((await request()).props.ownerHref).toBe("/en/admin/intelligence");
+    mocks.session.mockResolvedValue({id:"owner",role:"owner",email,emailVerified:false});
+    expect((await request()).props.ownerHref).toBeUndefined();
   });
 });

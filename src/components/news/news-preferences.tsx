@@ -7,10 +7,12 @@ import { Button } from "@/components/ui/button";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { Link } from "@/i18n/navigation";
 import type { NewsLocale, NewsPreferences as Preferences } from "@/lib/economic-news/model";
+import styles from "./news-page.module.css";
 
 type Payload = { available: boolean; preferences: Preferences; channels: Preferences };
 
-export function NewsPreferences({ locale }: { locale: NewsLocale }) {
+export function NewsPreferences({ locale, embedded = false }: { locale: NewsLocale; embedded?: boolean }) {
+  const Heading = embedded ? "h3" : "h2";
   const isAr = locale === "ar";
   const [payload, setPayload] = useState<Payload | null>(null);
   const [saving, setSaving] = useState(false);
@@ -48,8 +50,8 @@ export function NewsPreferences({ locale }: { locale: NewsLocale }) {
   }
 
   return (
-    <section id="news-preferences" className="scroll-mt-24 rounded-2xl border border-white/10 bg-white/[0.025] p-4 sm:p-5" aria-label={isAr ? "إشعارات الأخبار" : "News alerts"}>
-      <div className="flex items-center gap-2"><BellRing className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" /><h2 className="font-semibold text-white">{currencyText(isAr ? "إشعارات أخبار الدولار" : "USD news alerts")}</h2></div>
+    <section id="news-preferences" className={`${styles.preferences} scroll-mt-24 rounded-2xl border border-white/10 bg-white/[0.025] p-4 sm:p-5`} aria-label={isAr ? "إشعارات الأخبار" : "News alerts"}>
+      <div className="flex items-center gap-2"><BellRing className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" /><Heading className="font-semibold text-white">{currencyText(isAr ? "إشعارات أخبار الدولار" : "USD news alerts")}</Heading></div>
       <p className="mt-2 text-sm leading-relaxed text-[#9CA3AF]">{isAr ? "اختر كيف تصلك النتائج بعد صدورها. هذه التفضيلات مستقلة عن إشعارات الصفقات." : "Choose how to receive results after release. These preferences are separate from trade alerts."}</p>
       {payload?.available ? (
         <form onSubmit={save} className="mt-4 space-y-3">

@@ -28,10 +28,44 @@ function countdown(iso: string, now: number, locale: NewsLocale) {
   return isAr ? `خلال ${Math.floor(hours / 24)} يوم و${hours % 24} ساعة` : `In ${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-export function NewsPage({ locale, initialFeed, initialNow, eventId }: {
-  locale: NewsLocale; initialFeed: NewsFeed; initialNow: number; eventId?: string;
+function WeekDays({ start, today, locale, grouped, pinned, onJump }: {
+  start: string; today: string; locale: NewsLocale; grouped: Map<string, NewsEvent[]>;
+  pinned: { day: string; id: string } | null; onJump: (id: string) => void;
 }) {
   const isAr = locale === "ar";
+  const language = isAr ? "ar-IL" : "en-GB";
+  const weekday = new Intl.DateTimeFormat(language, { weekday: isAr ? "narrow" : "short", timeZone: "UTC" });
+  const date = new Intl.DateTimeFormat(language, { day: "numeric", timeZone: "UTC" });
+  const full = new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+  // The range already uses the selected time zone. Advance the calendar date
+  // in UTC so a daylight saving transition cannot skip or repeat a button.
+  const monday = Date.parse(`${start}T12:00:00Z`);
+  return (
+    <div className={styles.weekDays} role="group" aria-label={isAr ? "انتقل إلى يوم" : "Jump to a day"}>
+      {Array.from({ length: 7 }, (_, index) => {
+        const day = new Date(monday + index * 86_400_000);
+        const key = day.toISOString().slice(0, 10);
+        const events = grouped.get(key);
+        const hasPinned = pinned?.day === key;
+        const count = (events?.length ?? 0) + Number(hasPinned);
+        const target = hasPinned ? pinned.id : events?.[0]?.id;
+        const total = isAr ? `عدد الأحداث ${count}` : `${count} ${count === 1 ? "event" : "events"}`;
+        const label = `${full.format(day)} · ${total}`;
+        return <button key={key} type="button" className={styles.dayButton} aria-current={key === today ? "date" : undefined}
+          aria-label={label} title={label} disabled={!target} onClick={() => target && onJump(target)}>
+          <span>{weekday.format(day)}</span><time dateTime={key}>{date.format(day)}</time>
+        </button>;
+      })}
+    </div>
+  );
+}
+
+export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = false }: {
+  locale: NewsLocale; initialFeed: NewsFeed; initialNow: number; eventId?: string; embedded?: boolean;
+}) {
+  const isAr = locale === "ar";
+  const Heading = embedded ? "h2" : "h1";
+  const SectionHeading = embedded ? "h3" : "h2";
   const router = useRouter();
   const { user } = useCanonicalSession();
   const [feed, setFeed] = useState(initialFeed);
@@ -196,45 +230,63 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId }: {
   };
 
   return (
-    <div className="section-container py-6 sm:py-9" dir={isAr ? "rtl" : "ltr"}>
-      <div className={styles.page}>
+    <div className={embedded ? undefined : "section-container py-6 sm:py-9"} lang={locale} dir={isAr ? "rtl" : "ltr"}>
+      <div className={styles.page} data-embedded={embedded || undefined}>
         <div className={styles.header}>
-          <h1 className={styles.heading}>{currencyText(isAr ? "أخبار الدولار" : "USD news")}</h1>
+          <Heading className={styles.heading}>{currencyText(isAr ? "أخبار الدولار" : "USD news")}</Heading>
           <Button variant="secondary" size="sm" className={styles.refresh} loading={refreshing} loadingLabel={isAr ? "جارٍ التحقق…" : "Checking…"} aria-label={isAr ? "تحديث الأخبار" : "Refresh news"} onClick={() => { setRefreshFeedback(null); setRefreshKey((value) => value + 1); }}><span className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" aria-hidden="true" />{isAr ? "تحديث" : "Refresh"}</span></Button>
         </div>
         {refreshFeedback ? <p role="status" className={`mt-3 text-sm ${refreshFeedback === "failed" ? "text-amber-200" : "text-[#C7CDD6]"}`}>{refreshMessages[refreshFeedback]}</p> : null}
         <div className={styles.toolbar}>
-          <label className={styles.timezone}><Clock3 size={16} aria-hidden="true" /><span>{isAr ? "التوقيت" : "Timezone"}</span><select value={timeZone} onChange={(e) => setTimeZone(e.target.value)}><option value="Asia/Jerusalem">{isAr ? "توقيت إسرائيل" : "Israel time"}</option>{deviceZone !== "Asia/Jerusalem" ? <option value={deviceZone}>{isAr ? "توقيت الجهاز" : "Device time"} · {deviceZone}</option> : null}</select></label>
+          <label className={styles.timezone}>
+            <Clock3 size={16} aria-hidden="true" />
+            <span>{isAr ? "التوقيت" : "Timezone"}</span>
+            <select value={timeZone} onChange={(e) => setTimeZone(e.target.value)}>
+              <option value="Asia/Jerusalem">{isAr ? "توقيت إسرائيل" : "Israel time"}</option>
+              {deviceZone !== "Asia/Jerusalem" ? (
+                <option value={deviceZone}>
+                  {isAr ? "توقيت الجهاز" : "Device time"}{timeZone === deviceZone ? null : ` · ${deviceZone}`}
+                </option>
+              ) : null}
+            </select>
+          </label>
+          {timeZone !== "Asia/Jerusalem" ? <bdi dir="ltr" className={styles.zoneName}>{timeZone}</bdi> : null}
         </div>
         {weekly ? <p className={styles.weeklyNote}><CalendarDays size={16} aria-hidden="true" /><span>{feed.officialUpdates
           ? (isAr ? "نتائج رسمية مؤكدة · تحديثات دورية سريعة" : "Verified official results · Frequent updates")
           : (isAr ? "نتائج مؤكدة من المصادر الرسمية · ليست لحظية" : "Verified official results · Not real time")}</span></p> : null}
         {stale ? <p role="status" className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-200">{weekly ? (isAr ? "قد يكون التقويم الأسبوعي قديمًا. المعروض هو آخر تحديث تم التحقق منه." : "The weekly calendar may be out of date. This is the last verified snapshot.") : (isAr ? "تحديث الأخبار متأخر. الأرقام المعروضة هي آخر بيانات تم استلامها." : "News updates are delayed. The figures shown are the last received data.")}</p> : null}
         {!available ? (
-          <div role="status" className={styles.empty}><CalendarDays size={28} aria-hidden="true" /><h2 className="font-semibold text-white">{currencyText(feed.status === "not_configured" ? (isAr ? "جارٍ تجهيز أخبار الدولار" : "USD news is being prepared") : (isAr ? "الأخبار غير متاحة مؤقتًا" : "News is temporarily unavailable"))}</h2><p className="mx-auto mt-2 max-w-md">{feed.status === "not_configured"
+          <div role="status" className={styles.empty}><CalendarDays size={28} aria-hidden="true" /><SectionHeading className="font-semibold text-white">{currencyText(feed.status === "not_configured" ? (isAr ? "جارٍ تجهيز أخبار الدولار" : "USD news is being prepared") : (isAr ? "الأخبار غير متاحة مؤقتًا" : "News is temporarily unavailable"))}</SectionHeading><p className="mx-auto mt-2 max-w-md">{feed.status === "not_configured"
             ? (isAr ? "ستظهر الأحداث هنا عند توفرها. نتحقق تلقائيًا من التحديثات." : "Events will appear here when available. We check for updates automatically.")
             : (isAr ? "حاول التحديث بعد قليل." : "Try refreshing again shortly.")}</p></div>
         ) : (
           <>
             <div className={styles.filters} role="group" aria-label={isAr ? "عرض الأخبار" : "News view"}>{FILTERS.map((item) => <button key={item} type="button" aria-pressed={filter === item} onClick={() => setFilter(item)} className={styles.filter}>{filterLabels[item]}</button>)}</div>
             <p className={styles.range}>{formatDate(`${range.start}T12:00:00Z`, locale, "UTC", false)} — {formatDate(rangeSunday, locale, "UTC", false)}</p>
-            <p className={styles.weekHint}>{filter === "week"
-              ? (isAr ? "ما حدث وما تبقّى هذا الأسبوع. اضغط على الخبر للتفاصيل." : "What happened and what is still ahead. Tap an event for details.")
-              : filter === "next" ? (isAr ? "مواعيد الأسبوع القادم، وما نتابعه، والأرقام السابقة للمقارنة." : "Next week's schedule, what to watch, and previous readings.")
-                : (isAr ? "أحداث الأسبوع السابق ونتائجها المؤكدة." : "Last week's events and their confirmed results.")}</p>
+            {filtered.length || (selected && linkedDay && linkedDay >= range.start && linkedDay < range.end) ? <>
+              <p className={styles.weekHint}>{isAr ? "اختر يومًا تحته نقطة لعرض أحداثه." : "Tap a date with a dot to jump to its events."}</p>
+              <WeekDays start={range.start} today={today} locale={locale} grouped={grouped}
+                pinned={selected && linkedDay ? { day: linkedDay, id: selected.id } : null} onJump={setScrollTarget} />
+            </> : null}
             {selected ? <EventCard event={selected} locale={locale} timeZone={timeZone} now={now} selected weekly={weekly} /> : eventId && !linked ? <p role="status" className="mt-4 text-sm text-[#9CA3AF]">{isAr ? "هذا الخبر غير متاح حاليًا." : "This event is currently unavailable."}</p> : next && filter === "week" ? (
               <a href={`#event-${next.id}`} onClick={(e) => { e.preventDefault(); setScrollTarget(next.id); }} className={styles.nextEvent}>
-                <div><div className={styles.nextTop}><p className={styles.nextLabel}><Clock3 size={15} aria-hidden="true" />{isAr ? "الخبر القادم" : "Next release"}</p><span className={styles.countdown}>{countdown(next.scheduledAt, now, locale)}</span></div><p className={styles.nextTitle} dir="auto">{newsEventTitle(next, locale)}</p><p className={styles.nextDate}>{formatDate(next.scheduledAt, locale, timeZone)}</p></div>
+                <div className={styles.nextTop}>
+                  <p className={styles.nextLabel}><Clock3 size={15} aria-hidden="true" />{isAr ? "الخبر القادم" : "Next release"}</p>
+                  <span className={styles.countdown}>{countdown(next.scheduledAt, now, locale)}</span>
+                </div>
+                <p className={styles.nextTitle} dir="auto">{newsEventTitle(next, locale)}</p>
+                <p className={styles.nextDate}>{formatDate(next.scheduledAt, locale, timeZone)}</p>
               </a>
             ) : null}
             <div aria-label={isAr ? "الأحداث الاقتصادية" : "Economic events"}>
               {[...grouped].map(([day, events]) => <section key={day} className={styles.dayGroup} aria-labelledby={`day-${day}`}>
-                <h2 id={`day-${day}`} className={styles.dayHeading}>
+                <SectionHeading id={`day-${day}`} className={styles.dayHeading}>
                   <CalendarDays size={17} aria-hidden="true" />
                   <time dateTime={day}>{new Intl.DateTimeFormat(isAr ? "ar-IL" : "en-GB", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`))}</time>
                   {day === today ? <span className={styles.dayBadge}>{isAr ? "اليوم" : "Today"}</span> : null}
-                </h2>
-                <div className={styles.eventGrid}>{events.map((event) => <EventCard key={event.id} event={event} locale={locale} timeZone={timeZone} now={now} weekly={weekly} />)}</div>
+                </SectionHeading>
+                <div className={styles.eventGrid}>{events.map((event) => <EventCard key={event.id} event={event} locale={locale} timeZone={timeZone} now={now} weekly={weekly} nested={embedded} />)}</div>
               </section>)}
             </div>
             {!filtered.length && !selected ? <div className={styles.empty}><CalendarDays size={24} aria-hidden="true" /><p>{emptyMessages[filter]}</p></div> : null}
@@ -243,12 +295,13 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId }: {
         {available ? <details className={styles.guide}>
           <summary><span>{isAr ? "كيف أقرأ النتائج؟" : "How to read results"}</span><ChevronDown size={16} aria-hidden="true" /></summary>
           <dl className={styles.guideContent}>
+            <div><dt className={styles.impactKey}>{isAr ? "تأثير مرتفع" : "High impact"}</dt><dd>{isAr ? "قد يحرّك الخبر الأسواق في أي اتجاه. يشير السهم إلى مقارنة الأرقام فقط." : "The event could move markets in either direction. Arrows compare reported numbers only."}</dd></div>
             <div><dt className={styles.actual}>{isAr ? "النتيجة الفعلية" : "Actual"}</dt><dd>{isAr ? "الرقم المؤكد الصادر عن المصدر." : "The confirmed figure from the source."}</dd></div>
             <div><dt className={styles.forecast}>{isAr ? "المتوقع" : "Forecast"}</dt><dd>{isAr ? "التقدير قبل صدور النتيجة، إن توفر." : "The estimate before release, when available."}</dd></div>
             <div><dt className={styles.previous}>{isAr ? "السابق" : "Previous"}</dt><dd>{isAr ? "رقم الفترة السابقة للمقارنة." : "The prior period’s figure for comparison."}</dd></div>
             <div><dt>{isAr ? "غير مضافة / غير متاح" : "Not added / Not available"}</dt><dd>{isAr ? "لا توجد قيمة مؤكدة في التقويم. لا يعني ذلك صفرًا." : "No confirmed value in the calendar. It does not mean zero."}</dd></div>
-            <div><dt><span className={styles.resultPositive}>{isAr ? "+ إيجابي" : "+ Positive"}</span>{" / "}<span className={styles.resultNegative}>{isAr ? "− سلبي" : "− Negative"}</span></dt><dd>{isAr ? "لون القيمة الموقعة يتبع + أو −. دون إشارة، نقارن الوظائف والنمو والإنفاق؛ انخفاض البطالة والطلبات إيجابي. يوضح النص أساس المقارنة." : "Signed values follow + or −. Otherwise, jobs, growth and spending use a comparison; lower unemployment and claims are positive. The label explains the comparison."}</dd></div>
-            <div><dt className={styles.resultNeutral}>{isAr ? "محايد" : "Neutral"}</dt><dd>{isAr ? "لا تغيير أو لا توجد دلالة واضحة. التضخم والفائدة والأجور والخطابات لا تحصل على حكم تلقائي. الألوان لا تتنبأ بحركة السوق." : "Unchanged or no clear interpretation. Inflation, rates, wages and speeches are not automatically rated. Colors do not predict market moves."}</dd></div>
+            <div><dt><span className={styles.resultPositive}>{isAr ? "+ إيجابي" : "+ Positive"}</span>{" / "}<span className={styles.resultNegative}>{isAr ? "− سلبي" : "− Negative"}</span></dt><dd>{isAr ? "اللون يتبع إشارة الرقم إن وُجدت. نقارن الأرقام الأخرى بالمتوقع ثم بالسابق المعدّل أو السابق. يُعد انخفاض البطالة وطلبات الإعانة إيجابيًا." : "Signed values follow + or −. For other numbers we compare against the forecast, then the revised or original previous reading. Lower unemployment and fewer jobless claims count as positive."}</dd></div>
+            <div><dt className={styles.resultNeutral}>{isAr ? "محايد" : "Neutral"}</dt><dd>{isAr ? "لا تغيير أو لا توجد دلالة واضحة. تحتاج بيانات التضخم والفائدة والأجور إلى سياق. لا تتنبأ الألوان بحركة السوق." : "Unchanged or no clear interpretation. Inflation, rates and wages need context. Colors do not predict market moves."}</dd></div>
           </dl>
         </details> : null}
         {feed.updatedAt ? <p className={styles.verification}>{weekly ? (isAr ? "آخر تحقق أسبوعي: " : "Last weekly verification: ") : (isAr ? "آخر مزامنة: " : "Last synced: ")}{formatDate(feed.updatedAt, locale, timeZone)}</p> : null}
@@ -258,7 +311,7 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId }: {
             ? (isAr ? "فحص المصادر الرسمية كل دقيقة حول موعد الإصدار؛ تحديث الصفحة كل 15 ثانية أثناء عرضها. قد يتأخر المصدر أو التحقق من الخطابات." : "Official sources checked every minute around releases; this visible page refreshes every 15 seconds. Sources and speech verification may be delayed.")
             : (isAr ? "تحديث النتائج متأخر حالياً. تُحفظ آخر النتائج المؤكدة." : "Result updates are currently delayed. Last confirmed results are retained.")}
         </p> : null}
-        {user && !weekly ? <div className="mt-6"><NewsPreferences key={`${user.id}:${available}`} locale={locale} /></div> : null}
+        {user && !weekly ? <div className="mt-6"><NewsPreferences embedded={embedded} key={`${user.id}:${available}`} locale={locale} /></div> : null}
         <p className={styles.disclaimer}>{isAr ? "قد تتغير المواعيد. النتيجة لا تحدد اتجاه السوق." : "Times may change. A result does not determine market direction."}</p>
       </div>
     </div>

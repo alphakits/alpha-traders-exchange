@@ -1,0 +1,134 @@
+.calendar {
+  --cal-muted:#adadb3;
+  --cal-gold:#e7c780;
+  --cal-line:#29292c;
+  --cal-impact:#ffb778;
+  color:#f3f2ef;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+  container-type:inline-size;
+}
+.calendar :is(button,a) {
+  cursor:pointer;
+  font:inherit;
+  box-sizing:border-box;
+  min-height:44px;
+  min-width:44px;
+  max-width:100%;
+  border:0;
+  background:transparent;
+}
+.calendar :is(button,a,article):focus-visible {
+  outline:2px solid var(--cal-gold);
+  outline-offset:3px;
+  border-radius:9px;
+}
+.tools,.tools>div,.tools button,.range,.range span,.jump,.day h3,.meta,.meta span,.results p,.event a {
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+.tools,.range,.day h3,.meta { flex-wrap:wrap }
+.tools,.range,.calendar .jump { justify-content:space-between }
+.tools>div { gap:3px }
+.calendar .tools button {
+  position:relative;
+  justify-content:center;
+  border-radius:10px;
+  margin:0;
+  padding:0 12px;
+  font-size:14px;
+  font-weight:550;
+  color:var(--cal-muted);
+}
+.calendar .tools>div button[aria-pressed=true] { color:var(--cal-gold) }
+.tools>div button[aria-pressed=true]::after {
+  content:"";
+  position:absolute;
+  bottom:2px;
+  inset-inline:10px;
+  height:2px;
+  background:var(--cal-gold);
+  border-radius:2px;
+}
+.calendar .tools>button {
+  background:#131314;
+  color:var(--cal-impact);
+  border:1px solid var(--cal-line);
+}
+.calendar .tools>button[aria-pressed=true] { background:#ffb77820;border-color:#ffb77880 }
+.range,.delay,.empty,.note { color:var(--cal-muted);font-size:13px }
+.range { margin:13px 0 }
+.range strong { color:#d5d3cf;font-size:14px;font-weight:550 }
+.delay { color:var(--cal-impact);margin:14px 0 }
+.calendar .jump {
+  width:100%;
+  text-align:start;
+  padding:15px 16px;
+  color:var(--cal-gold);
+  background:linear-gradient(112deg,#221e16,#141412);
+  border:1px solid #4b402d;
+  border-radius:16px;
+}
+.jump>span { min-width:0;display:grid;gap:4px }
+.jump strong {
+  text-align:start;
+  color:#f5f2ea;
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow:hidden;
+  font-size:17px;
+  font-weight:600;
+  line-height:1.45;
+}
+.jump svg,.calendar .event a svg { flex:none }
+.jump .jumpLabel { font-size:13px;font-weight:600 }
+.jump>span>span:last-child { color:#c7c5be;font-size:13px }
+.day { padding-top:21px }
+.day h3 {
+  margin:0 0 7px;
+  font-size:15px;
+  font-weight:600;
+  color:#dedde1;
+}
+.day h3[aria-current] { color:var(--cal-gold) }
+.day h3 span { border-radius:6px;background:#e7c78018;font-size:12px;padding:2px 6px }
+.day .empty { margin:0;padding:0 0 6px }
+.day .event {
+  background:#101011;
+  border:1px solid var(--cal-line);
+  border-radius:14px;
+  margin:7px 0;
+  padding:14px 15px 2px;
+  scroll-margin-block:110px;
+}
+.day .event[data-upcoming=true] { border-color:#76633c }
+.meta { gap:5px 10px;color:var(--cal-muted);font-size:13px }
+.meta time { font-weight:650;color:#e8e7e4;font-size:14px }
+.meta span { color:var(--cal-impact);font-weight:550;margin-inline-start:auto;gap:3px }
+.event h4 { font-size:16px;line-height:1.48;font-weight:550;letter-spacing:normal;margin:7px 0 0;text-align:start }
+.calendar .event a { display:inline-flex;gap:4px;font-size:13px;text-decoration:none;color:var(--cal-gold) }
+.event a bdi { min-width:0 }
+.results { margin:12px 0 0;border-top:1px solid var(--cal-line);padding:10px 0 3px }
+.results dl { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(88px,100%),1fr));gap:8px;margin:0 }
+.results dt { font-size:12px;color:var(--cal-muted) }
+.results dd { margin:1px 0 0;font-size:15px;font-weight:600 }
+.results p { margin:8px 0 0;font-size:13px;font-weight:550 }
+.results p:first-child { margin:0 }
+.results [data-verdict] { color:#d4d5dd;font-weight:600 }
+.results [data-verdict="positive"] { color:#55dfad }
+.results [data-verdict="negative"] { color:#ff858d }
+.results [data-verdict="mixed"] { color:#f2c469 }
+.results [data-verdict="pending"] { color:#91caff }
+.note { margin:20px auto;line-height:1.6 }
+@container (max-width:340px) {
+  .calendar .tools button { padding:0 7px;font-size:13px;gap:4px }
+  .day .event { padding-inline:12px }
+  .meta { gap:5px 8px;font-size:12px }
+  .results dl { grid-template-columns:repeat(auto-fit,minmax(min(78px,100%),1fr)) }
+}
+@media (hover:hover) {
+  .calendar .tools button:hover,.calendar .jump:hover { background:#e7c78012 }
+  .calendar .event a:hover { text-decoration:underline }
+}
