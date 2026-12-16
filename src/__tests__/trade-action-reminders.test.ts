@@ -151,6 +151,14 @@ function requestForStatus(status: PurchaseRequest["status"], overrides: Partial<
   };
 }
 
+function partialReport(): NonNullable<PurchaseRequest["termsProposal"]> {
+  return {
+    id: "report-1", kind: "amount_correction", status: "pending", createdAt: NOW.toISOString(),
+    usdtAmount: "80", fiatAmount: "280", pricePerUsdt: "3.50",
+    partialDelivery: { originalUsdtAmount: "100", originalFiatAmount: "350", currency: "ILS", reportedAgainst: STALE },
+  };
+}
+
 describe("automatic hourly Trade Room action reminders", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -304,6 +312,90 @@ describe("automatic hourly Trade Room action reminders", () => {
     expect((await runTradeActionReminders({ now: resumed })).notificationsCreated).toBe(1);
     expect(currentSnapshot().notifications[0].userId).toBe(status === "accepted" ? BUYER_ID : SELLER_ID);
     expect(currentSnapshot().purchaseRequests[0].actionReminderState?.actionStartedAt).toBe(later.toISOString());
+  });
+
+  it.each(["funds_received", "usdt_release_pending", "usdt_sent"] as const)(
+    "reminds only the current participant once per partial delivery decision in %s", async stage => {
+      const report = partialReport();
+      currentSnapshot().purchaseRequests.push(requestForStatus(stage, {
+        tradeId: "TRD-A121", paymentMethod: "Face-to-Face (Meet in Person)", termsProposal: report,
+      }));
+      const due = new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+      expect((await runTradeActionReminders({ now: new Date(due.getTime() - 1) })).notificationsCreated).toBe(0);
+      expect((await runTradeActionReminders({ now: due })).notificationsCreated).toBe(1);
+      expect(currentSnapshot().notifications[0]).toMatchObject({
+        userId: BUYER_ID, priority: "normal", actionHref: `/trade-room/request-${stage}`,
+        messageEn: expect.stringContaining("Review both reported amounts"), messageAr: expect.stringContaining("راجع المبلغين"),
+      });
+      expect(mocks.sendMarketplaceEmail).toHaveBeenCalledWith(expect.objectContaining({
+        recipientId: BUYER_ID, idempotencyKey: expect.stringContaining(":buyer:1:partial:report-1"),
+      }));
+      const confirmed = new Date(due.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+      expect((await runTradeActionReminders({ now: confirmed })).notificationsCreated).toBe(0);
+
+      const stored = currentSnapshot().purchaseRequests[0]!;
+      stored.termsProposal = { ...report, status: "accepted", resolvedAt: confirmed.toISOString() };
+      stored.usdtAmount = report.usdtAmount;
+      stored.fiatAmount = report.fiatAmount;
+      const next = new Date(confirmed.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+      expect((await runTradeActionReminders({ now: new Date(next.getTime() - 1) })).notificationsCreated).toBe(0);
+      expect((await runTradeActionReminders({ now: next })).notificationsCreated).toBe(1);
+      expect(currentSnapshot().notifications[0]).toMatchObject({
+        userId: SELLER_ID, priority: "normal", actionHref: `/trade-room/request-${stage}`,
+        messageEn: expect.stringContaining("before completing"), messageAr: expect.stringContaining("قبل إتمام"),
+      });
+      expect(mocks.sendMarketplaceEmail).toHaveBeenLastCalledWith(expect.objectContaining({
+        recipientId: SELLER_ID, idempotencyKey: expect.stringContaining(":seller:1:partial:report-1"),
+      }));
+      for (const alert of currentSnapshot().notifications) {
+        expect(alert.messageEn).not.toMatch(/send|release|transfer/i);
+        expect(alert.messageAr).not.toMatch(/أرسل|إرسال|تحويل/);
+      }
+      expect((await runTradeActionReminders({ now: new Date(next.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS) })).notificationsCreated).toBe(0);
+      expect(mocks.sendMarketplaceEmail).toHaveBeenCalledTimes(2);
+      expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("starts a fresh reminder interval when a confirmed partial delivery is marked sent", async () => {
+    const report = { ...partialReport(), status: "accepted" as const, createdAt: STALE, resolvedAt: NOW.toISOString() };
+    currentSnapshot().purchaseRequests.push(requestForStatus("funds_received", {
+      paymentMethod: "Face-to-Face (Meet in Person)", termsProposal: report,
+      usdtAmount: report.usdtAmount, fiatAmount: report.fiatAmount,
+    }));
+    const first = NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS;
+    expect((await runTradeActionReminders({ now: new Date(first) })).notificationsCreated).toBe(1);
+    const sentAt = new Date(first + 60_000);
+    const stored = currentSnapshot().purchaseRequests[0]!;
+    stored.status = "usdt_sent";
+    stored.usdtSentAt = sentAt.toISOString();
+    stored.actionReminderState = undefined;
+    const dueAt = sentAt.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS;
+    expect((await runTradeActionReminders({ now: new Date(dueAt - 1) })).notificationsCreated).toBe(0);
+    expect((await runTradeActionReminders({ now: new Date(dueAt) })).notificationsCreated).toBe(1);
+    expect(currentSnapshot().purchaseRequests[0]!.actionReminderState?.actionStartedAt).toBe(sentAt.toISOString());
+    expect(mocks.sendMarketplaceEmail).toHaveBeenLastCalledWith(expect.objectContaining({
+      recipientId: SELLER_ID, idempotencyKey: expect.stringContaining(":usdt_sent:" + sentAt.getTime() + ":seller:1:partial:report-1"),
+    }));
+  });
+
+  it("suppresses unsafe partial delivery reminders for invalid, declined or withdrawn reports", async () => {
+    const report = { ...partialReport(), createdAt: STALE };
+    const overrides: Partial<PurchaseRequest>[] = [
+      { termsProposal: { ...report, kind: "counter_offer" } },
+      { termsProposal: { ...report, createdAt: "invalid" } },
+      { termsProposal: { ...report, status: "accepted" } },
+      { termsProposal: { ...report, status: "accepted", resolvedAt: "invalid" } },
+      { termsProposal: { ...report, status: "declined", resolvedAt: NOW.toISOString() } },
+      { termsProposal: { ...report, status: "withdrawn", resolvedAt: NOW.toISOString() } },
+      { paymentMethod: "Bank Transfer" }, { status: "accepted" },
+    ];
+    currentSnapshot().purchaseRequests.push(...overrides.map((override, index) => requestForStatus("funds_received", {
+      id: `invalid-${index}`, paymentMethod: "Face-to-Face (Meet in Person)", termsProposal: report, ...override,
+    })));
+    expect((await runTradeActionReminders({ now: new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS) })).notificationsCreated).toBe(0);
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+    expect(mocks.scheduleMobilePushDelivery).not.toHaveBeenCalled();
   });
 
   it("does not let chat activity, reconnects, or refresh timestamps postpone the required action", async () => {

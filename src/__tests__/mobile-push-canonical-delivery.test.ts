@@ -73,9 +73,12 @@ describe("canonical push delivery under publication bursts", () => {
     await deliverMobilePushNotification(notification, { reconcileReceipts: false });
   }
 
-  it("rechecks the room read receipt between claim and Expo transport", async () => {
+  it.each([
+    ["trade_room_message", "trade-message:one"],
+    ["trade_room_poke", "trade-poke:one"],
+  ])("rechecks the %s read receipt between claim and Expo transport", async (reason, eventKey) => {
     await subscribe("device");
-    const chat = { ...notification, reason: "trade_room_message", eventKey: "trade-message:one" };
+    const chat = { ...notification, reason, eventKey };
     const message = { id: "one", senderUserId: "seller", readByUserIds: ["seller"] };
     await db.query("insert into alpha_exchange.purchase_requests values ('trade','buyer','seller',$1)", [JSON.stringify({ messages: [message] })]);
     await db.query("update alpha_exchange.notifications set payload=$1 where id=$2", [JSON.stringify(chat), chat.id]);
@@ -84,6 +87,7 @@ describe("canonical push delivery under publication bursts", () => {
       await db.query("update alpha_exchange.purchase_requests set payload=$1", [JSON.stringify({ messages: [message] })]);
     };
     await deliverMobilePushNotification(chat, { reconcileReceipts: false });
+    expect(afterClaim).toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
     expect((await runMobilePushDeliverySweep()).processed).toBe(0);
     expect((await db.query("select is_read from alpha_exchange.notifications where id=$1", [chat.id])).rows).toEqual([{ is_read: false }]);
@@ -322,6 +326,31 @@ describe("canonical push delivery under publication bursts", () => {
     await deliverMobilePushNotification(notification);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it("keeps conflicting notification identities out of the native recovery limit", async () => {
+    await subscribe("valid");
+    for (let i = 0; i < 12; i++) {
+      const id = "bad-" + i;
+      const conflict = i % 2 ? { userId: "other" } : { id: "another-" + i };
+      const payload = { ...notification, id, priority: "high", ...conflict };
+      await db.query("insert into alpha_exchange.notifications(id,user_id,is_read,payload) values($1,'buyer',false,$2)", [id, JSON.stringify(payload)]);
+    }
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 1, failed: 0 });
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const messages = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(messages[0].data).toMatchObject({ notificationId: notification.id, userId: "buyer" });
+  });
+
+  it("rejects a payload recipient change between claim and Expo transport", async () => {
+    await subscribe("valid");
+    afterClaim = async () => {
+      await db.exec(`update alpha_exchange.notifications set payload=payload||'{"userId":"other"}'::jsonb`);
+    };
+    await deliverMobilePushNotification(notification);
+    expect(afterClaim).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("rejects cross-account, read and archived notifications", async () => {
     await subscribe("valid");
     await deliverMobilePushNotification({ ...notification, userId: "other" });
@@ -438,6 +467,28 @@ describe("canonical push delivery under publication bursts", () => {
     await db.exec("update alpha_exchange.mobile_push_deliveries set status='failed',attempt_count=3,updated_at=now()-interval '31 seconds'");
     await runMobilePushDeliverySweep();
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a manual unread revision during both direct and recovery pushes without blocking the next chat", async () => {
+    await subscribe("valid");
+    const chat = { ...notification, title: "New Trade Room message", reason: "trade_room_message", eventKey: "trade-message:one" };
+    const messages = ["one", "two"].map(id => ({ id, senderUserId: "seller", readByUserIds: [] }));
+    await db.query("insert into alpha_exchange.purchase_requests values ('trade','buyer','seller',$1)", [JSON.stringify({ messages })]);
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(chat)]);
+    await deliverMobilePushNotification(chat);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const manualUnreadAt = new Date(Date.parse(chat.createdAt) + 1).toISOString();
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify({ ...chat, updatedAt: manualUnreadAt, manualUnreadAt })]);
+    await deliverMobilePushNotification(chat);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const updatedAt = new Date(Date.parse(manualUnreadAt) + 1).toISOString();
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify({ ...chat, eventKey: "trade-message:two", updatedAt })]);
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 1, failed: 0 });
+    expect(await runMobilePushDeliverySweep()).toEqual({ processed: 0, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const sent = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body));
+    expect(sent[0].data).toMatchObject({ notificationId: chat.id, notificationRevision: updatedAt });
   });
 
   it("recovers a new revision of an old chat row, not a revision from before device registration", async () => {

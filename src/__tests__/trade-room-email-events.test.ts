@@ -147,6 +147,43 @@ describe("Trade Room email events", () => {
     }
   });
 
+  it.each([["pending", BUYER_ID], ["accepted", SELLER_ID]] as const)(
+    "identifies a %s partial delivery for the verified counterparty", async (status, recipientId) => {
+      const request = createRequest("funds_received");
+      request.paymentMethod = "Face-to-Face (Meet in Person)";
+      request.termsProposal = {
+        id: "partial", kind: "amount_correction", status, pricePerUsdt: "3.20", createdAt: request.updatedAt,
+        usdtAmount: "100", fiatAmount: "320.00",
+        partialDelivery: { originalUsdtAmount: "125", originalFiatAmount: "400", currency: "ILS" },
+      };
+      const deliver = await prepareTradeEventEmails({ event: "trade_terms_updated", request });
+      await deliver();
+      expect(sendMarketplaceEmailMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        recipientId, tradeProposal: { id: "partial", status, partialDelivery: true },
+        idempotencyKey: `trade-terms:purchase-1:partial:${status}:${recipientId}`,
+      }));
+    },
+  );
+
+  it("distinguishes prepared withdrawal details already shared on acceptance from instructions to send them", async () => {
+    const request = createRequest("accepted");
+    request.paymentMethod = "Cardless ATM Withdrawal";
+    const ordinary = await prepareTradeEventEmails({ event: "trade_accepted", request });
+    await ordinary();
+    const prepared = await prepareTradeEventEmails({
+      event: "trade_accepted", request: { ...request, status: "payment_sent", sensitivePaymentKind: "cardless_code" },
+    });
+    await prepared();
+    expect(sendMarketplaceEmailMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      recipientId: BUYER_ID, message: expect.objectContaining({ en: expect.stringContaining("Send the withdrawal code") }),
+    }));
+    expect(sendMarketplaceEmailMock).not.toHaveBeenNthCalledWith(1, expect.objectContaining({ acceptedWithPreparedWithdrawal: true }));
+    expect(sendMarketplaceEmailMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      recipientId: BUYER_ID, acceptedWithPreparedWithdrawal: true,
+      message: expect.objectContaining({ en: expect.stringContaining("Do not send another code") }),
+    }));
+  });
+
   it("sends separate completion receipts to both participants with stable keys and their own locale", async () => {
     const request = { ...receiptRequest(), buyerId: BUYER_ID, sellerId: SELLER_ID };
     request.completionReceipt = buildTradeReceipt(request, { ...receiptCommission, sellerId: SELLER_ID }, "completion");

@@ -256,6 +256,48 @@ describe("committed trade publication boundaries", () => {
     expect(observed.delivered.filter(event => event.type === "notification.updated")).toHaveLength(2);
   });
 
+  it("retires the prior trade action only on a committed partial delivery change, never on replay", async () => {
+    const { requestId } = seedTrade({ status: "funds_received" });
+    const initial = currentSnapshot().purchaseRequests[0];
+    initial.feePolicyVersion = "buyer_seller_1pct_v1";
+    initial.commissionCalculationVersion = "usdt_6dp_v2";
+    initial.fiatAmount = "808.00";
+    initial.actionReminderState = { stage: "funds_received", actionStartedAt: initial.updatedAt,
+      seller: { userId: SELLER_ID, lastSentAt: initial.updatedAt, reminderCount: 1 } };
+    const reminder = (id: string, userId: string, relatedRequestId = requestId) => currentSnapshot().notifications.push({
+      id, userId, category: "trade", title: "Action required", message: "Complete the next action",
+      reason: "automatic_trade_action_reminder", relatedRequestId, state: "unread", isRead: false, createdAt: initial.updatedAt,
+    });
+    reminder("seller-action", SELLER_ID);
+    reminder("other-room", SELLER_ID, "another-request");
+    const report = { requestId, actorUserId: SELLER_ID, action: "report_partial_delivery" as const,
+      value: "200", actualCash: "646.40", expectedUpdatedAt: initial.updatedAt };
+    const repository = await getAlphaExchangeRepository();
+    vi.spyOn(repository, "saveSnapshot").mockRejectedValueOnce(new Error("Synthetic storage rejection"));
+    const rejected = await failingSubscriber(["notification.updated"], () => updateTradeTerms(report));
+    expect(rejected.error).toMatchObject({ message: "Synthetic storage rejection" });
+    expect(rejected.delivered).toHaveLength(0);
+    expect(currentSnapshot().notifications.every(row => row.state === "unread")).toBe(true);
+
+    const saved = await failingSubscriber(["notification.updated"], () => updateTradeTerms(report));
+    expect(saved.error).toBeUndefined();
+    expect(currentSnapshot().notifications.find(row => row.id === "seller-action")).toMatchObject({ state: "archived", isRead: true });
+    expect(currentSnapshot().notifications.find(row => row.id === "other-room")?.state).toBe("unread");
+    expect(currentSnapshot().purchaseRequests[0].actionReminderState).toBeUndefined();
+    expect(saved.delivered).toMatchObject([{ payload: { notification: { id: "seller-action", state: "archived" } } }]);
+
+    const pending = currentSnapshot().purchaseRequests[0];
+    reminder("buyer-action", BUYER_ID);
+    const marker = { stage: "funds_received" as const, actionStartedAt: pending.termsProposal!.createdAt,
+      buyer: { userId: BUYER_ID, lastSentAt: pending.updatedAt, reminderCount: 1 } };
+    pending.actionReminderState = marker;
+    const replay = await failingSubscriber(["notification.updated", "notification.created"], () => updateTradeTerms(report));
+    expect(replay.error).toBeUndefined();
+    expect(replay.delivered).toHaveLength(0);
+    expect(currentSnapshot().purchaseRequests[0].actionReminderState).toEqual(marker);
+    expect(currentSnapshot().notifications.find(row => row.id === "buyer-action")?.state).toBe("unread");
+  });
+
   it("returns a participant's committed close and retains the canonical cancellation on replay", async () => {
     const { requestId } = seedTrade({ status: "pending" });
     const command = { requestId, actorUserId: BUYER_ID, actorRole: "buyer" as const, reason: "Buyer cancelled before payment" };
@@ -359,6 +401,42 @@ describe("committed trade publication boundaries", () => {
     expect(currentSnapshot().purchaseRequests[0]).toMatchObject({ status: "pending", usdtAmount: "250" });
     expect(currentSnapshot().commissionRecords).toHaveLength(0);
     expectAcknowledged(observed, "trade.request_created");
+  });
+
+  it("publishes seller and monitor alerts once each only after the purchase commits", async () => {
+    const { listingId } = seedTrade({ status: "pending" });
+    currentSnapshot().purchaseRequests = [];
+    currentSnapshot().marketplaceListings[0].network = "BEP20";
+    const submit = () => createPurchaseRequest({
+      buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Synthetic buyer", usdtAmount: "250",
+      buyerReceivingWalletAddress: "0x1111111111111111111111111111111111111111", receivingNetwork: "BEP20",
+      paymentMethod: FACE_TO_FACE, safetyAcknowledged: true,
+    });
+    const repository = await getAlphaExchangeRepository();
+    vi.spyOn(repository, "saveSnapshot").mockRejectedValueOnce(new Error("Synthetic canonical storage rejection"));
+    const alerts: { userId: string; committed: boolean }[] = [];
+    const unsubscribe = realtime.subscribeRealtimeEvents(event => {
+      if (event.type !== "notification.created" && event.type !== "notification.updated") return;
+      const { id, userId, relatedRequestId } = event.payload.notification;
+      const snapshot = currentSnapshot();
+      alerts.push({
+        userId,
+        committed: snapshot.purchaseRequests.some(request => request.id === relatedRequestId)
+          && snapshot.notifications.some(row => row.id === id && row.userId === userId && row.relatedRequestId === relatedRequestId),
+      });
+    });
+    try {
+      await expect(submit()).rejects.toThrow("Synthetic canonical storage rejection");
+      expect(alerts).toEqual([]);
+      expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+      expect(currentSnapshot().notifications).toHaveLength(0);
+      await submit();
+      expect(alerts).toHaveLength(2);
+      expect(alerts).toEqual(expect.arrayContaining([
+        { userId: SELLER_ID, committed: true },
+        { userId: OWNER_ID, committed: true },
+      ]));
+    } finally { unsubscribe(); }
   });
 
   it("returns saved seller presence and retains its recipient scope", async () => {
