@@ -139,7 +139,7 @@ export async function HomePage({
 
       <PropGuidePromo locale={locale} />
 
-      <HomepageStats />
+      <HomepageStats lessonCount={lessons.length} locale={locale} />
 
       <section className="section-container">
         <AlphaMarketCenter locale={isRtl ? "ar" : "en"} showCta />

@@ -75,12 +75,13 @@
 }
 .alpha-market-ticker__coin { display: block; flex: 0 0 1rem; width: 1rem; height: 1rem; border-radius: 50%; }
 .alpha-market-ticker__symbol { flex: 0 0 auto; color: #e7ebe9; font-weight: 600; }
-.alpha-market-ticker__price { flex: 0 0 auto; max-width: 10ch; text-align: left; }
-.alpha-market-ticker__change { flex: 0 0 auto; max-width: 8ch; text-align: left; color: #adb6b1; }
-.alpha-market-ticker__price, .alpha-market-ticker__change { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.alpha-market-ticker__price { flex: 0 0 auto; min-width: 5ch; text-align: end; }
+.alpha-market-ticker__change { flex: 0 0 auto; min-width: 6ch; text-align: end; color: #adb6b1; }
+
 .alpha-market-ticker__change[data-direction="up"] { color: #65cfaa; }
 .alpha-market-ticker__change[data-direction="down"] { color: #e9909b; }
 .alpha-market-ticker__pause {
+  order: 2;
   flex: 0 0 2.75rem;
   height: 2rem;
   display: inline-flex;
@@ -92,11 +93,21 @@
 }
 .alpha-market-ticker__pause:hover { color: #e2e7e5; background: #151a17; }
 .alpha-market-ticker__pause:focus-visible, .alpha-market-ticker__viewport:focus-visible { outline: 2px solid #bba55e; outline-offset: -2px; }
-.alpha-market-ticker__notice { position: absolute; inset-inline-end: 2.75rem; top: 0; height: 100%; display: flex; align-items: center; padding-inline: 0.6rem; background: #0b0e0d; color: #d7bb79; font-size: 0.6875rem; pointer-events: none; }
+.alpha-market-ticker__notice {
+  order: 1;
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: center;
+  padding-inline: 0.375rem;
+  color: #efd18c;
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
 .alpha-market-ticker[data-paused="true"] .alpha-market-ticker__track { animation-play-state: paused; }
 
 @keyframes alpha-market-ticker-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
-@media (hover: hover) { .alpha-market-ticker:hover .alpha-market-ticker__track { animation-play-state: paused; } }
+@media (hover: hover) { .alpha-market-ticker__viewport:hover .alpha-market-ticker__track { animation-play-state: paused; } }
 .alpha-market-ticker__viewport:focus-visible .alpha-market-ticker__track { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .alpha-market-ticker__track { min-width: 0; animation: none; transform: none; will-change: auto; }

@@ -48,7 +48,9 @@ const breadcrumb = load("src/lib/seo-breadcrumb.ts");
 const navigation = load("src/components/seo/public-discovery-breadcrumbs.tsx", { "next/link": { default: "test-link" } });
 const mentorshipOffer = load("src/lib/ict-mentorship-offer.ts");
 const robots = load("src/app/robots.ts", { "@/lib/seo-indexing": indexing }).default();
-const sitemap = load("src/app/sitemap.ts").default();
+const sitemap = load("src/app/sitemap.ts", {
+  "@/lib/ict-mentorship-offer": mentorshipOffer,
+}).default();
 const pages = ["start", "learn-trading-free", "buy-usdt-israel", "learn-with-mark"];
 const publicPages = pages.filter(name => name !== "learn-with-mark");
 const variants = ["en", "ar"];

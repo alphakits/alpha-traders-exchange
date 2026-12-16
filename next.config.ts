@@ -1,5 +1,5 @@
+import { PRIVATE_SEARCH_ROUTE_NAMES } from "./src/lib/seo-indexing";
 import type { NextConfig } from "next";
-import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 import createNextIntlPlugin from "next-intl/plugin";
 import { isProductionSecurityRuntime } from "./src/lib/runtime-safety";
 import { buildPublicBrandAssetHeaders, buildPublicCourseDocumentHeaders, buildSecurityHeaders, buildTradeRoomLocationHeaders } from "./src/lib/security-headers";
@@ -10,9 +10,9 @@ const isDev = process.env.NODE_ENV !== "production";
 const securityHeaders = buildSecurityHeaders({ isProduction: isProductionSecurityRuntime() });
 
 const nextConfig: NextConfig = {
-  // Keep the Next defaults and send the same canonical and preview metadata
-  // in the initial head for search and sharing clients, before streaming.
-  htmlLimitedBots: new RegExp(`${HTML_LIMITED_BOT_UA_RE.source}|Googlebot|GoogleOther|TelegramBot|meta-externalagent|meta-externalfetcher|TikTokSpider`, "i"),
+  // Keep canonical, hreflang, ownership and social tags in the initial head.
+  // Streaming metadata can leave these in the body for ordinary browsers.
+  htmlLimitedBots: /.*/,
   serverExternalPackages: ["discord.js"],
   transpilePackages: ["@alpha-traders/contracts", "@alpha-traders/design-tokens"],
   // Keep development artifacts separate from production build artifacts.
@@ -52,6 +52,10 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: securityHeaders,
       },
+      ...["/api/:path*", ...[...PRIVATE_SEARCH_ROUTE_NAMES, "u"].map(route => "/:locale(ar|en)/" + route + "/:path*")].map(source => ({
+        source,
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, nosnippet, noimageindex" }],
+      })),
       { source: "/:locale(ar|en)/trade-room/:path*", headers: buildTradeRoomLocationHeaders() },
       // Long-lived immutable cache for public images (fingerprinted by content in most CDNs)
       {

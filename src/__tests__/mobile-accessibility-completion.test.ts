@@ -135,7 +135,9 @@ describe("mobile accessibility completion", () => {
   it("renders final homepage statistics and honest cross-device labels immediately", () => {
     const stats = source("src/components/sections/home/homepage-stats.tsx");
 
-    expect(stats).toContain('numericValue: 20');
+    expect(stats).toContain('numericValue: lessonCount');
+    expect(stats).not.toContain('numericValue: 20');
+    expect(source('src/components/sections/home/home-page.tsx')).toContain('lessonCount={lessons.length}');
     expect(stats).toContain('numericValue: 2');
     expect(stats).toContain('staticDisplay: "On demand"');
     expect(stats).toContain('staticDisplay: "Web + App"');

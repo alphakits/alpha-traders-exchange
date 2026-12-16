@@ -1,4 +1,4 @@
-import { isHebrewGuide, type GuideLocale } from "@/lib/israel-guides";
+import { isHebrewGuide, pageLanguages, type GuideLocale } from "@/lib/israel-guides";
 import type { Metadata } from "next";
 import type { AppLocale } from "@/i18n/routing";
 import { getSiteUrl } from "@/lib/site-url";
@@ -49,12 +49,7 @@ export function buildPageMetadata({
     } : {}),
     alternates: {
       canonical,
-      languages: {
-        ...(hasHebrew ? { he: `${siteUrl}/he${path}` } : {}),
-        ar: `${siteUrl}/ar${path}`,
-        en: `${siteUrl}/en${path}`,
-        "x-default": `${siteUrl}/en${path}`,
-      },
+      languages: pageLanguages(siteUrl, path),
     },
     openGraph: {
       title,

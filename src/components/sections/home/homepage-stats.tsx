@@ -1,8 +1,5 @@
-"use client";
-
 import { GraduationCap, Globe, ShieldCheck, Sparkles } from "lucide-react";
 import { formatMoneyNumber } from "@/lib/accent-text";
-import { useLocale } from "next-intl";
 
 // ---------------------------------------------------------------------------
 // Stat card data
@@ -21,17 +18,17 @@ type StatItem = {
   prefix?: string;
   /** Override the entire display value with a static string */
   staticDisplay?: string;
+  staticDisplayAr?: string;
 };
 
-const STATS: StatItem[] = [
+const statsFor = (lessonCount: number): StatItem[] => [
   {
     icon: <GraduationCap className="h-5 w-5" aria-hidden="true" />,
     titleEn: "Trading Lessons",
     titleAr: "دروس تداول",
     subtitleEn: "Professional educational content",
     subtitleAr: "محتوى تعليمي احترافي",
-    numericValue: 20,
-    suffix: "+",
+    numericValue: lessonCount,
   },
   {
     icon: <ShieldCheck className="h-5 w-5" aria-hidden="true" />,
@@ -41,11 +38,12 @@ const STATS: StatItem[] = [
     subtitleAr: "وصول منظم",
     numericValue: 0,
     staticDisplay: "On demand",
+    staticDisplayAr: "عند الطلب",
   },
   {
     icon: <Globe className="h-5 w-5" aria-hidden="true" />,
-    titleEn: "Languages",
-    titleAr: "اللغات",
+    titleEn: "Interface languages",
+    titleAr: "لغات الواجهة",
     subtitleEn: "English • Arabic",
     subtitleAr: "الإنجليزية • العربية",
     numericValue: 2,
@@ -58,6 +56,7 @@ const STATS: StatItem[] = [
     subtitleAr: "هاتف وكمبيوتر",
     numericValue: 0,
     staticDisplay: "Web + App",
+    staticDisplayAr: "الموقع والتطبيق",
   },
 ];
 
@@ -66,7 +65,7 @@ const STATS: StatItem[] = [
 // ---------------------------------------------------------------------------
 function StatCard({ stat, isRtl }: { stat: StatItem; isRtl: boolean }) {
   const displayValue = stat.staticDisplay
-    ? stat.staticDisplay
+    ? (isRtl ? stat.staticDisplayAr ?? stat.staticDisplay : stat.staticDisplay)
     : `${stat.prefix ?? ""}${formatMoneyNumber(stat.numericValue)}${stat.suffix ?? ""}`;
 
   return (
@@ -111,8 +110,7 @@ function StatCard({ stat, isRtl }: { stat: StatItem; isRtl: boolean }) {
 // ---------------------------------------------------------------------------
 // Public export
 // ---------------------------------------------------------------------------
-export function HomepageStats() {
-  const locale = useLocale();
+export function HomepageStats({ lessonCount, locale }: { lessonCount: number; locale: "ar" | "en" }) {
   const isRtl = locale === "ar";
 
   return (
@@ -121,7 +119,7 @@ export function HomepageStats() {
       aria-label={isRtl ? "إحصاءات Alpha Traders" : "Alpha Traders statistics"}
     >
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {STATS.map((stat) => (
+        {statsFor(lessonCount).map((stat) => (
           <StatCard key={stat.titleEn} stat={stat} isRtl={isRtl} />
         ))}
       </div>

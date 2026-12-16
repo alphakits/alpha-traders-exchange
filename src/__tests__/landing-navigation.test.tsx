@@ -20,12 +20,11 @@ vi.mock("@/i18n/navigation", () => ({
   Link: (props: AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} />,
 }));
 vi.mock("@/components/sections/home/trust-bar", () => ({ TrustBar: () => null }));
-vi.mock("@/components/sections/home/homepage-stats", () => ({ HomepageStats: () => null }));
 vi.mock("@/components/sections/home/founder-preview", () => ({ FounderPreview: () => null }));
 vi.mock("@/components/market/alpha-market-center", () => ({ AlphaMarketCenter: () => null }));
 
 import { FREE_COURSE_SLUG, getCoursePreview } from "@/components/academy/public-course-outline";
-import { getCourseBySlug, getLessonsByCourse } from "@/lib/content";
+import { getCourseBySlug, getLessonsByCourse, lessons as published } from "@/lib/content";
 import { HomePage } from "@/components/sections/home/home-page";
 
 describe("landing page entry destinations", () => {
@@ -34,6 +33,9 @@ describe("landing page entry destinations", () => {
   ] as const)("keeps %s Academy, Exchange and mentorship entry points distinct with signed-in=%s", async (locale, isAuthenticated) => {
     const container = document.createElement("div");
     container.innerHTML = renderToStaticMarkup(await HomePage({ locale, isAuthenticated }));
+    const stats = container.querySelector('section[aria-label="Alpha Traders statistics"], section[aria-label="إحصاءات Alpha Traders"]');
+    expect(stats?.querySelector("p")?.textContent).toBe(String(published.length));
+    expect(stats?.textContent).not.toContain("20+");
     const links = [...container.querySelectorAll("a")];
     const entry = (route: string) => isAuthenticated ? route : `/login?redirectTo=${encodeURIComponent(`/${locale}${route}`)}`;
     const exchangeLinks = links.filter(link => /^(?:Enter (?:Alpha )?Exchange|ادخل إلى Alpha Exchange|ادخل البورصة)$/.test(link.textContent?.trim() ?? ""));

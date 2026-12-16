@@ -162,3 +162,41 @@
 .checked[data-current=true]::before { content:"";width:6px;height:6px;border-radius:100%;background:#61d9aa;box-shadow:0 0 0 3px #61d9aa13 }
 .updated { display:inline-block;color:#e7c780;font-size:12px;font-weight:600;letter-spacing:.01em;margin:8px 0 4px }
 .demo { font-size:12px;line-height:1.55;color:#a6c8ed;display:block;margin:1px 0 3px }
+/* Primary periods stay visible at every phone width. */
+.hub { --gold:#ffac61; --edge:#2e3036; --muted:#b2b5be; }
+.hub[lang=he] { font-family:Arial,sans-serif;line-height:1.55 }
+.actions .language {
+  font:inherit;font-size:13px;font-weight:600;min-height:44px;background:#141415;
+  color:#fafafa;border:1px solid var(--edge);border-radius:24px;padding-inline:9px;cursor:pointer
+}
+.language:focus-visible { outline:2px solid var(--gold);outline-offset:3px }
+.sections button[aria-pressed=true] { background:#ff953f;color:#1c0c02 }
+.periods { display:grid;grid-template-columns:1.1fr 1fr .85fr;border-bottom:1px solid var(--edge);margin-top:5px }
+.periods button { border-radius:0;font-size:14px;font-weight:600;line-height:1.35;gap:4px;min-width:0 }
+.periods button[aria-pressed=true] { color:#fff;box-shadow:inset 0 -2px #ff8c35 }
+.periods button:nth-child(2) { color:#ff9087 }
+.periods button:nth-child(2)[aria-pressed=true] { background:#ff62550b;box-shadow:inset 0 -2px #ff655b }
+.breakingNote { margin:18px 0 10px;padding-inline-start:13px;border-inline-start:3px solid #ff655b }
+.breakingNote h2 { font-size:clamp(20px,4vw,25px);font-weight:700;line-height:1.25;color:#fff }
+.breakingNote p { color:var(--muted);font-size:14px;margin-top:4px }
+.story[data-lead=true] { background:linear-gradient(120deg,#241a12,#131519 75%);border-color:#493426 }
+.story[data-lead=true][data-impact=critical] { background:linear-gradient(120deg,#2c1719,#141416 70%);border-color:#66302b }
+.hub .notice[role=status] { border-color:#614926;color:#f5cf8f }
+.hub .loading { position:relative;overflow:hidden;background:#17191e;min-height:95px }
+@media(prefers-reduced-motion:no-preference) {
+  .periods button,.sections button { transition:background .16s ease,color .16s ease }
+  .loading::after { content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 25%,#ffffff0d,transparent 75%);animation:sweep 1.6s ease infinite }
+  @keyframes sweep { from { transform:translateX(-100%) } to { transform:translateX(100%) } }
+}
+@media(max-width:480px) {
+  .heading { margin-bottom:10px;gap:6px }
+  .heading h1 { font-size:23px }
+  .heading small { font-size:9px;letter-spacing:1.1px }
+  .actions a span { display:none }
+  .actions .language { padding-inline:5px }
+  .periods button { font-size:13px }
+  .filters { display:flex;flex-wrap:wrap;gap:2px;justify-content:center }
+  .filters button { flex:auto;white-space:nowrap;padding-inline:6px;font-size:13px }
+  .filters button:first-child { margin-inline-start:0 }
+  .story summary { padding-block:15px }
+}

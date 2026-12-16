@@ -129,3 +129,8 @@
   .expanded { padding-inline: 20px }
   .expanded dl { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 3px 34px }
 }
+.outlook { border-top:1px solid var(--edge);margin-top:12px;padding-top:12px;line-height:1.55 }
+.outlook h4 { color:#f8e6d0;font-size:15px;font-weight:650 }
+.outlook a { text-decoration:underline;text-underline-offset:3px;color:#ffc182 }
+.outlook .up { color:#73dcbc }
+.outlook .down { color:#ff9e97 }

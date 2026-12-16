@@ -7,7 +7,6 @@ import { brandText, currencyText } from "@/components/ui/currency-text";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { Award, CheckCircle2, Crown, ShieldCheck, Sparkles, Star, UserRound } from "lucide-react";
-import { buildPageMetadata } from "@/lib/seo";
 import { getCurrentSessionUser } from "@/lib/auth";
 import { getPremiumSellerProfile, getPublicUserProfileRouteData } from "@/lib/alpha-exchange-store";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,13 +17,13 @@ import { RankBadge, RankEmblem } from "@/components/ui/rank-badge";
 import { accountRoleIdentity } from "@/lib/account-role-identity";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string; username: string }> }) {
-  const { locale, username } = await params;
-  return buildPageMetadata({
-    locale: locale as "ar" | "en",
-    title: locale === "ar" ? `الملف العام • ${username}` : `Public Profile • ${username}`,
-    description: locale === "ar" ? "ملف عضو عام أو بائع موثّق في Alpha Traders." : "Public member or verified-seller profile for Alpha Traders.",
-    path: `/u/${username}`,
-  });
+  const { locale } = await params;
+  return {
+    title: locale === "ar" ? "ملف عضو" : "Member profile",
+    robots: { index: false, follow: false, nocache: true, nosnippet: true, noimageindex: true },
+    openGraph: null,
+    twitter: null,
+  };
 }
 
 function isSellerRole(role: string, sellerStatus: string, sellerApprovalVerified: boolean) {

@@ -36,6 +36,9 @@ async function project(pool: Pool, slice?: Slice) {
   const data = await readBoard(pool, slice);
   if (typeof data.delayed === "boolean") {
     const { delayed } = data;
+    if (slice.view === "context" && "releases" in data && Array.isArray(data.releases) && Array.isArray(data.agenda)) {
+      return JSON.stringify({ releases: data.releases, agenda: data.agenda, delayed });
+    }
     if (slice.view === "ticker" && "highlights" in data && Array.isArray(data.highlights) && data.highlights.length <= 6) {
       return JSON.stringify({ highlights: data.highlights, delayed });
     }
@@ -45,7 +48,7 @@ async function project(pool: Pool, slice?: Slice) {
     if (slice.view === "calendar" && "calendar" in data && Array.isArray(data.calendar)) {
       return JSON.stringify({ calendar: data.calendar, delayed });
     }
-    if (slice.view === "week" && "stories" in data && Array.isArray(data.stories)
+    if ((slice.view === "week" || slice.view === "breaking") && "stories" in data && Array.isArray(data.stories)
       && (data.next === null || typeof data.next === "string")) {
       return JSON.stringify({ stories: data.stories, next: data.next, delayed });
     }
@@ -85,7 +88,7 @@ async function memberBrief(pool: Pool, slice?: Slice) {
       const entry = { result: project(pool, slice), expires: Infinity };
       entries.set(key, entry);
       const json = await entry.result;
-      entry.expires = Date.now() + 10_000;
+      entry.expires = Date.now() + (slice?.view === "context" ? 60_000 : 10_000);
       return json;
     } catch (error) {
       if (key !== null) entries.delete(key);

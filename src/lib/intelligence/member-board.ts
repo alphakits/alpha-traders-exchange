@@ -1,3 +1,4 @@
+import { BREAKING_WINDOW, isCurrentAlert } from "./news-policy";
 import type { Pool } from "pg";
 import { memberNames, memberCurrent, memberStory, type BriefItem, type Candidate } from "./brief";
 import { publicSignal, signalNames } from "./member-signals";
@@ -6,9 +7,10 @@ import type { Quote, Scheduled } from "./types";
 
 export type WeekPage={stories:BriefItem[];delayed:boolean;next:string|null};
 export type Ticker={highlights:BriefItem[];delayed:boolean};
-export type Board=WeekPage|Ticker|{quotes:Quote[];delayed:boolean}|{calendar:Scheduled[];delayed:boolean};
+export type ContextBoard = { releases: BriefItem[]; agenda: Scheduled[]; delayed: boolean };
+export type Board=ContextBoard|WeekPage|Ticker|{quotes:Quote[];delayed:boolean}|{calendar:Scheduled[];delayed:boolean};
 type Slice={view:"week";start:number;end:number;cursor:string;topic:string;high:boolean;search:string};
-type Selection=Slice|{view:"markets"|"calendar"|"ticker"};
+type Selection=Slice|{view:"markets"|"calendar"|"ticker"|"breaking"|"context"};
 const day=86400000;
 const pageSize=80, scanSize=160;
 const allowedNames=[...memberNames,...signalNames];
@@ -17,7 +19,7 @@ const iso=(value:unknown):value is string=>typeof value==="string"&&/^\d{4}-\d\d
 
 export function selection(params:URLSearchParams,now=Date.now()):Selection {
   const view=params.get("view");
-  if(view==="markets"||view==="calendar"||view==="ticker")return {view};
+  if(view==="context"||view==="breaking"||view==="markets"||view==="calendar"||view==="ticker")return {view};
   const start=Number(params.get("start")),end=Number(params.get("end"));
   const cursor=params.get("cursor")||"", topic=params.get("topic")||"all", search=(params.get("q")||"").trim();
   // Local calendar boundaries can include a 23 or 25 hour day.
@@ -127,6 +129,43 @@ async function ticker(pool:Pool):Promise<Ticker>{
   return {highlights,delayed:rows[0]?.current!==true};
 }
 
+// Only fresh primary announcements and exceptional measured moves qualify.
+// Never turn a backfill, developing report or delayed snapshot into a live alert.
+export async function breaking(pool: Pool): Promise<WeekPage> {
+  const now = Date.now();
+  const { rows } = await pool.query(`select ${memberCurrent} as current,c.*
+    from alpha_intelligence.runtime r left join lateral (
+      select ${storyFields},payload ? 'backfill' as historical
+      from alpha_intelligence.events
+      where detected >= now() - interval '15 minutes'
+        and payload->>'publishedAt' between $1 and $2
+        and payload->>'source'=any($3::text[])
+        and payload->>'status'='confirmed'
+        and (payload->>'kind'='official' or
+          (payload->>'kind'='measurement' and payload->>'severity'='critical'))
+        and payload->>'severity' in ('high','critical')
+        and not (payload ? 'backfill')
+      order by payload->>'publishedAt' desc,id desc limit 64
+    ) c on true order by published desc,id desc`,
+    [new Date(now - BREAKING_WINDOW).toISOString(), new Date(now).toISOString(), allowedNames]);
+  const delayed = rows[0]?.current !== true;
+  const stories: BriefItem[] = [];
+  const seen = new Set<string>();
+  if (!delayed) for (const row of rows) {
+    if (row.historical !== false || !iso(row.detectedAt) || !iso(row.published) ||
+        row.detectedAt < row.published || Date.parse(row.detectedAt) > now ||
+        (row.kind !== "official" && !(row.kind === "measurement" && row.severity === "critical"))) continue;
+    const item = weeklyItem(row, now);
+    if (!item || !isCurrentAlert(item, now)) continue;
+    const key = row.kind === "measurement" ? item.id :
+      item.title.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ").replace(/[.!]+$/,"");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    stories.push(item);
+  }
+  return { delayed, stories, next: null };
+}
+
 async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
   const {start,end,topic,search,high,cursor}=params;
   const parts=cursor.split("_");
@@ -178,7 +217,37 @@ async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
   throw new Error("Member archive query limit");
 }
 
+// Limit commentary to primary releases and official scheduled events.
+// Use one shared snapshot for the whole board, never a request per instrument.
+async function context(pool: Pool): Promise<ContextBoard> {
+  const now=Date.now();
+  const { rows }=await pool.query(`select ${memberCurrent} as current,
+    (select json_agg(story) from (
+      select ${storyFields} from alpha_intelligence.events
+      where detected >= now() - interval '24 hours' and payload->>'kind'='official'
+        and payload->>'source'=any($1::text[]) and payload->>'status'='confirmed'
+        and payload->>'severity' in ('high','critical')
+        and payload->>'publishedAt' between $2 and $3
+      order by payload->>'publishedAt' desc limit 24
+    ) story) as releases,
+    (select json_agg(upcoming.payload) from (
+      select payload from alpha_intelligence.calendar
+      where at > now() and at < now()+interval '8 days' and payload->>'major'='true'
+        and payload->>'source'=any($4::text[])
+      order by at limit 24
+    ) upcoming) as agenda from alpha_intelligence.runtime r limit 1`,
+    [allowedNames,new Date(now-day).toISOString(),new Date(now).toISOString(),[...calendarSources.keys()]]);
+  const row=rows[0];
+  const releases: BriefItem[] = (row?.releases ?? []).map((r: Row)=>weeklyItem(r,now))
+    .filter((i: BriefItem|null)=>i?.status==="confirmed"&&i.confidence==="high"&&Date.parse(i.publishedAt)>=now-day);
+  const agenda: Scheduled[] = (row?.agenda ?? []).map(publicRelease)
+    .filter((e: Scheduled|null)=>e?.major&&Date.parse(e.at)>now&&Date.parse(e.at)<now+8*day);
+  return { releases, agenda, delayed: row?.current!==true };
+}
+
 export async function readBoard(pool:Pool,request:Selection):Promise<Board>{
+  if(request.view==="context")return context(pool);
+  if(request.view==="breaking")return breaking(pool);
   if(request.view==="week")return weekly(pool,request);
   if(request.view==="ticker")return ticker(pool);
   if(request.view==="markets"){

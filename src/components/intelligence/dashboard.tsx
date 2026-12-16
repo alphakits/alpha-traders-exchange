@@ -1,5 +1,7 @@
 "use client";
 
+import { staleQuote } from "@/lib/intelligence/news-policy";
+
 import { memo, useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowRightLeft, ArrowUpRight, BadgeCheck, Bell, CalendarDays, ChartNoAxesCombined,
@@ -142,7 +144,7 @@ function quoteAge(q:Quote,now:number) {
   const age=now-Date.parse(q.at);
   if (!Number.isFinite(age)) return {warning:true,label:"Time unavailable"};
   if (age<0) return {warning:true,label:"Clock skew"};
-  if (dateOnly(q.at)) return {warning:false,label:"Daily · "+q.at};
+  if (dateOnly(q.at)) return {warning:staleQuote(q,now),label:(staleQuote(q,now)?"Delayed · ":"Daily · ")+q.at};
   const daily=q.source==="Alternative.me";
   const limitMinutes=daily ? 36*60 : q.source==="Gold API" ? 5 : q.source==="Kraken" ? 10 : 2;
   const warning=age>limitMinutes*60_000;

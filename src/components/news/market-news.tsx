@@ -7,6 +7,8 @@ import {
   LockKeyhole, Newspaper, RefreshCw, ShieldCheck, Waves, Zap,
 } from "lucide-react";
 import type { BriefItem, BriefTopic } from "@/lib/intelligence/brief";
+import { hebrew, hebrewHeadline, marketLabel, type Language } from "./story-language";
+import { isCurrentAlert, localDay } from "@/lib/intelligence/news-policy";
 import type { Board } from "@/lib/intelligence/member-board";
 import { EventResult } from "../intelligence/event-result";
 import { HighImpactTicker } from "./high-impact-ticker";
@@ -40,9 +42,6 @@ const impact={critical:["Critical","عاجل"],high:["High","مرتفع"],modera
 const outlook={bullish:["Potentially bullish","صعود محتمل"],bearish:["Potentially bearish","هبوط محتمل"],
   mixed:["Mixed outlook","توقعات متباينة"],neutral:["Neutral outlook","توقعات محايدة"]};
 const trust={high:["High","عالية"],medium:["Medium","متوسطة"],low:["Low","منخفضة"]};
-const times=(ar:boolean,long=false)=>new Intl.DateTimeFormat(ar?"ar":"en-GB",{
-  day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",...(long?{year:"numeric",timeZoneName:"short"}:{}),
-});
 function plainHeadline(item:BriefItem,ar:boolean){
   const symbol=item.symbol;
   if(item.topic==="volume")return ar?`بلغ حجم تداول ${symbol} في دقيقة ${item.value} ضعف المتوسط`:
@@ -60,9 +59,11 @@ function plainHeadline(item:BriefItem,ar:boolean){
   return item.title;
 }
 
-function Story({item,ar,lead,expanded}:{item:BriefItem;ar:boolean;lead:boolean;expanded?:boolean}){
+function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:boolean;lead:boolean;expanded?:boolean}){
+  const lang = he ? "he" : ar ? "ar" : "en";
+  const why=he?hebrew[item.topic][1]:labels[item.topic][ar?3:2];
   const words=labels[item.topic];
-  const title=plainHeadline(item,ar);
+  const title=he?hebrewHeadline(item):plainHeadline(item,ar);
   const n=ar?1:0;
   const movement=item.topic==="price"?item.value:undefined;
   const tone=movement?movement>0?"bullish":"bearish":undefined;
@@ -72,39 +73,40 @@ function Story({item,ar,lead,expanded}:{item:BriefItem;ar:boolean;lead:boolean;e
     <details open={expanded}>
       <summary>
         <span className={s.meta}>
-          <span className={s.topic} data-tone={tone}><Icon size={16} aria-hidden/>{words[ar?1:0]}</span>
-          <span className={s.urgent}>{["critical","high"].includes(item.severity)&&<Flame size={13} aria-hidden/>}{impact[item.severity][n]}</span>
-          <time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleTimeString(ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit"})}</time>
+          <span className={s.topic} data-tone={tone}><Icon size={16} aria-hidden/>{he?hebrew[item.topic][0]:words[n]}</span>
+          <span className={s.urgent}>{["critical","high"].includes(item.severity)&&<Flame size={13} aria-hidden/>}{he?{critical:"קריטי",high:"גבוה",moderate:"בינוני","early-signal":"איתות מוקדם"}[item.severity]:impact[item.severity][n]}</span>
+          <time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</time>
         </span>
         <span className={s.headline} data-tone={tone} dir="auto">{title}</span>
         <span className={s.evidence}>
-          {item.status==="developing"?<span className={s.pending}>{ar?"قيد المتابعة":"Developing"}</span>:
-           item.status==="confirmed"?<span><CircleCheck size={13} aria-hidden/>{ar?"مؤكد":"Confirmed"}</span>:null}
+          {item.status==="developing"?<span className={s.pending}>{he?"מתפתח":ar?"قيد المتابعة":"Developing"}</span>:
+           item.status==="confirmed"?<span><CircleCheck size={13} aria-hidden/>{he?"מאומת":ar?"مؤكد":"Confirmed"}</span>:<span className={s.pending}>{he?"לא מאומת":ar?"غير مؤكد":"Unconfirmed"}</span>}
+          <bdi>{marketLabel(item,lang)}</bdi>
           {item.direction&&item.direction!=="neutral"&&<span data-tone={item.direction}>
             {item.direction==="bullish"?<ArrowUp size={14} aria-hidden/>:item.direction==="bearish"?<ArrowDown size={14} aria-hidden/>:<Activity size={14} aria-hidden/>}
-            {outlook[item.direction][n]}</span>}
+            {he?{bullish:"נטייה לעלייה",bearish:"נטייה לירידה",mixed:"מגמה מעורבת"}[item.direction]:outlook[item.direction][n]}</span>}
         </span>
         {lead&&<span className={s.context}>{item.topic==="volume"?
-          (ar?"المقارنة بين دقيقة واحدة ومتوسط الدقائق الخمس السابقة على منصة باينانس.":"One minute on Binance compared with the average of the previous five minutes."):
-          words[ar?3:2]}</span>}
-        <EventResult item={item} ar={ar}/>
+          (he?"ההשוואה היא לממוצע חמש הדקות הקודמות ב־Binance.":ar?"المقارنة بين دقيقة واحدة ومتوسط الدقائق الخمس السابقة على منصة باينانس.":"One minute on Binance compared with the average of the previous five minutes."):
+          why}</span>}
+        {!he&&item.status!=="unconfirmed"&&(item.reaction||item.topic==="price")&&<EventResult item={item} ar={ar}/>}
         <span className={s.credit}><bdi>{item.source}</bdi>
-          <span><span className={s.open}>{ar?"التفاصيل":"Details"}</span><span className={s.close}>{ar?"إغلاق":"Close"}</span><ChevronDown size={16} aria-hidden/></span>
+          <span><span className={s.open}>{he?"פרטים":ar?"التفاصيل":"Details"}</span><span className={s.close}>{he?"סגירה":ar?"إغلاق":"Close"}</span><ChevronDown size={16} aria-hidden/></span>
         </span>
       </summary>
       <div className={s.more}>
-        {(!lead||item.topic==="volume")&&<><h3>{ar?"لماذا يهم؟":"Why it matters"}</h3><p>{words[ar?3:2]}</p></>}
-        {item.score!=null&&<p className={s.score}>{ar?"التأثير المتوقع":"Estimated impact"} <bdi>{item.score}/100</bdi>
-          {item.confidence&&<> · {ar?"الثقة":"Confidence"} {trust[item.confidence][n]}</>}</p>}
-        {item.direction==="neutral"&&<p>{outlook.neutral[n]}</p>}
+        {(!lead||item.topic==="volume")&&<><h3>{he?"למה זה חשוב?":ar?"لماذا يهم؟":"Why it matters"}</h3><p>{why}</p></>}
+        {item.score!=null&&<p className={s.score}>{he?"הערכת השפעה אוטומטית":ar?"تقدير آلي للتأثير":"Model estimate of impact"} <bdi>{item.score}/100</bdi>
+          {item.confidence&&<> · {he?"רמת ביטחון":ar?"الثقة":"Confidence"} {he?{high:"גבוהה",medium:"בינונית",low:"נמוכה"}[item.confidence]:trust[item.confidence][n]}</>}</p>}
+        {item.direction==="neutral"&&<p>{he?"תחזית ניטרלית":outlook.neutral[n]}</p>}
         {item.status!=="unconfirmed"&&item.reaction&&<p>
           <strong data-tone={item.reaction.percent>0?"bullish":item.reaction.percent<0?"bearish":undefined}>
             <bdi>BTC/USDT {item.reaction.percent>0?"+":""}{item.reaction.percent}%</bdi>
-          </strong> {ar?`على باينانس خلال ${item.reaction.seconds} ثانية بعد الرصد. التوقيت وحده لا يثبت السبب.`:
+          </strong> {he?`ב־Binance בתוך ${item.reaction.seconds} שניות מהזיהוי. התזמון לבדו אינו מוכיח קשר סיבתי.`:ar?`على باينانس خلال ${item.reaction.seconds} ثانية بعد الرصد. التوقيت وحده لا يثبت السبب.`:
             `on Binance over ${item.reaction.seconds}s after detection. Timing alone does not establish cause.`}</p>}
         {title!==item.title&&<p dir="auto">{item.title}</p>}
-        <p><Clock3 size={14} aria-hidden/> {times(ar,true).format(Date.parse(item.publishedAt))}</p>
-        <a href={item.url} target="_blank" rel="noopener noreferrer">{ar?"فتح المصدر":"Open source"} <ArrowUpRight size={16} aria-hidden/></a>
+        <p><Clock3 size={14} aria-hidden/> {new Date(item.publishedAt).toLocaleString(lang,{dateStyle:"medium",timeStyle:"long"})}</p>
+        <a href={item.url} target="_blank" rel="noopener noreferrer">{he?"למקור":ar?"فتح المصدر":"Open source"} <ArrowUpRight size={16} aria-hidden/></a>
       </div>
     </details>
   </article>;
@@ -127,7 +129,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       const request=new AbortController();
       active=request;
       setBusy(true);
-      let wait=url.includes("view=ticker")?30_000:url.includes("view=calendar")?60_000:url.includes("view=markets")?15_000:20_000;
+      let wait=url.includes("view=context")?90_000:url.includes("view=ticker")?30_000:url.includes("view=calendar")?60_000:url.includes("view=markets")?15_000:20_000;
       const timeout=setTimeout(()=>request.abort(),12_000);
       try{
         const res=await fetch(url,{cache:"no-store",credentials:"same-origin",signal:request.signal});
@@ -139,7 +141,8 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         }
         const data:Board=await res.json();
         if(active!==request)return;
-        if(typeof data?.delayed!=="boolean"||!(url.includes("view=ticker")?"highlights" in data&&Array.isArray(data.highlights):
+        if(typeof data?.delayed!=="boolean"||!(url.includes("view=context")?"releases" in data&&Array.isArray(data.releases)&&Array.isArray(data.agenda):
+          url.includes("view=ticker")?"highlights" in data&&Array.isArray(data.highlights):
           url.includes("view=markets")?"quotes" in data&&Array.isArray(data.quotes):
           url.includes("view=calendar")?"calendar" in data&&Array.isArray(data.calendar):"stories" in data&&Array.isArray(data.stories)))throw Error();
         const at=Date.now();
@@ -196,7 +199,10 @@ export function newsWeek(now:number,previous:boolean){
 export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicker=false,staging=false}:{
   locale:Locale;calendarFirst?:boolean;ownerHref?:string;children:ReactNode;showTicker?:boolean;staging?:boolean;
 }){
-  const ar=locale==="ar";
+  const [language,setLanguage]=useState<Language>(locale);
+  const ar=language==="ar";
+  const he=language==="he";
+  const [period,setPeriod]=useState<"today"|"breaking"|"archive">("today");
   const [view,setView]=useState<View>(calendarFirst?"usd":"week");
   const [usd,setUsd]=useState(calendarFirst);
   const [section,setSection]=useState<Section>("all");
@@ -218,9 +224,11 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   },[]);
   const days=now?newsWeek(now,previous):[];
   const selected=day!==undefined&&days.slice(0,7).includes(day)?day:undefined;
-  const start=selected??days[0],end=days[selected===undefined?7:days.indexOf(selected)+1];
-  const params=new URLSearchParams({view});
-  if(view==="week"){
+  const breaking=view==="week"&&period==="breaking";
+  const archive=view==="week"&&period==="archive";
+  const [start,end]=archive?[selected??days[0],days[selected===undefined?7:days.indexOf(selected)+1]]:localDay(now??0);
+  const params=new URLSearchParams({view:breaking?"breaking":view});
+  if(view==="week"&&!breaking){
     params.set("start",String(start));params.set("end",String(end));
     if(high)params.set("high","1");
     if(section!=="all")params.set("topic",section);
@@ -234,94 +242,113 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   if(cursor)params.set("cursor",cursor);
   const url=view==="usd"||!now?"":"/api/news/market?"+params;
   const [revoked,setRevoked]=useState(false);
-  const ticker=useBoard(showTicker&&!revoked?"/api/news/market?view=ticker":"",revision,setRevoked);
-  const tickerData=ticker.snapshot?.data;
   const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked);
+  // Archive highlights are secondary. Avoid an extra database read on the main feed.
+  const ticker=useBoard(showTicker&&archive&&!he&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
+  const tickerData=ticker.snapshot?.data;
+  const context=useBoard(view==="markets"&&!!snapshot&&!revoked?"/api/news/market?view=context":"",0,setRevoked);
+  const evidence=context.status==="ok"?context.snapshot?.data:undefined;
   const data=snapshot?.data;
   const week=data&&"stories" in data?data:undefined;
-  const items=week?.stories.slice(0,maximum)??[];
-  const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(ar?"ar":"en-GB",options);
+  const available=breaking
+    ? status==="ok"&&!week?.delayed ? week?.stories.filter(i=>isCurrentAlert(i,Math.max(now??0,snapshot?.at??0)))??[] : []
+    : week?.stories??[];
+  const items=available.slice(0,maximum);
+  const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(he?"he":ar?"ar":"en-GB",options);
   const short=(stamp:number)=>fmt(stamp,{month:"short",day:"numeric"});
   const full=(stamp:number)=>fmt(stamp,{weekday:"long",month:"short",day:"numeric"});
-  const filters={all:ar?"الكل":"All",crypto:ar?"العملات الرقمية":"Crypto",world:ar?"العالم":"Global",
+  const filters=he?{all:"הכול",crypto:"קריפטו",world:"בעולם",social:"רשתות",chain:"בלוקצ׳יין",liquidation:"חיסולים"}:{all:ar?"الكل":"All",crypto:ar?"العملات الرقمية":"Crypto",world:ar?"العالم":"Global",
     social:ar?"التواصل":"Social",chain:ar?"على الشبكة":"On-chain",liquidation:ar?"التصفيات":"Liquidations"};
   const changePage=(next:string)=>{
     setPaging({key,cursor:next,maximum:8});
     document.querySelector("main h1")?.scrollIntoView?.({block:"start"});
   };
-  if(revoked||status==="locked"||ticker.status==="locked")return <p role="alert" className={s.notice}>{ar?"تعذّر فتح الأخبار. تحقّق من تسجيل الدخول.":"News access is unavailable. Check your sign-in."}</p>;
-  return <div dir={ar?"rtl":"ltr"} lang={locale} className={s.hub}>
+  if(revoked||status==="locked"||ticker.status==="locked")return <p role="alert" className={s.notice}>{he ? "אין גישה לחדשות. בדקו את החיבור לחשבון." : ar?"تعذّر فتح الأخبار. تحقّق من تسجيل الدخول.":"News access is unavailable. Check your sign-in."}</p>;
+  return <div dir={ar||he?"rtl":"ltr"} lang={language} className={s.hub}>
     <div className={s.heading}>
-      <div><small dir="ltr">ALPHA INTELLIGENCE PRO</small>{staging&&<span className={s.demo}>{ar?"معاينة العضو الخاصة":"Private member preview"}</span>}<h1>{ar?"الأخبار":"News"}</h1></div>
+      <div><small dir="ltr">ALPHA INTELLIGENCE</small>{staging&&<span className={s.demo}>{he ? "תצוגה מקדימה פרטית" : ar?"معاينة العضو الخاصة":"Private member preview"}</span>}<h1>{he?"חדשות השוק":ar?"أخبار الأسواق":"Market news"}</h1></div>
       <div className={s.actions}>
-        {ownerHref&&<a href={ownerHref} aria-label={ar?"لوحة المالك":"Owner dashboard"}><LockKeyhole size={17} aria-hidden/><span>{ar?"لوحة المالك":"Owner dashboard"}</span></a>}
-        {view==="week"&&<button type="button" aria-pressed={searching} aria-label={ar?"بحث":"Search"}
+        <select className={s.language} aria-label={he?"שפה":ar?"اللغة":"Language"} value={language}
+          onChange={event=>setLanguage(event.target.value as Language)}>
+          <option value="en">EN</option><option value="ar">عربي</option><option value="he">עברית</option>
+        </select>
+        {ownerHref&&<a href={ownerHref} aria-label={he ? "לוח הבקרה" : ar?"لوحة المالك":"Owner dashboard"}><LockKeyhole size={17} aria-hidden/><span>{he ? "לוח הבקרה" : ar?"لوحة المالك":"Owner dashboard"}</span></a>}
+        {view==="week"&&!breaking&&<button type="button" aria-pressed={searching} aria-label={he ? "חיפוש" : ar?"بحث":"Search"}
           onClick={()=>{setSearching(!searching);setQuery("");setDraft("")}}>{searching?<X size={19}/>:<Search size={19}/>}</button>}
         {view!=="usd"&&<button type="button" disabled={busy} onClick={()=>setRevision(n=>n+1)}
-          aria-label={ar?"تحديث الأخبار":"Refresh market updates"}><RefreshCw size={17} aria-hidden/></button>}
+          aria-label={he ? "רענון החדשות" : ar?"تحديث الأخبار":"Refresh market updates"}><RefreshCw size={17} aria-hidden/></button>}
       </div>
     </div>
-    {showTicker&&<HighImpactTicker ar={ar} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
+    {showTicker&&archive&&!he&&<HighImpactTicker ar={ar} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
       delayed={tickerData?.delayed===true||ticker.status==="offline"} headline={plainHeadline}
       render={entry=><Story item={entry} lead={false} ar={ar} expanded/>}/>}
-    <div role="group" aria-label={ar?"أقسام الأخبار":"News sections"} className={s.sections}>
-      <button type="button" aria-pressed={view==="week"} onClick={()=>setView("week")}><Newspaper size={16} aria-hidden/>{ar?"الأخبار":"Feed"}</button>
-      <button type="button" aria-pressed={view==="markets"} onClick={()=>setView("markets")}><BarChart3 size={16} aria-hidden/>{ar?"الأسواق":"Markets"}</button>
-      <button type="button" aria-pressed={view==="calendar"||view==="usd"} onClick={()=>setView(usd?"usd":"calendar")}><CalendarDays size={16} aria-hidden/>{ar?"التقويم":"Calendar"}</button>
+    <div role="group" aria-label={he ? "מדורים" : ar?"أقسام الأخبار":"News sections"} className={s.sections}>
+      <button type="button" aria-pressed={view==="week"} onClick={()=>setView("week")}><Newspaper size={16} aria-hidden/>{he ? "חדשות" : ar?"الأخبار":"Feed"}</button>
+      <button type="button" aria-pressed={view==="markets"} onClick={()=>setView("markets")}><BarChart3 size={16} aria-hidden/>{he ? "שווקים" : ar?"الأسواق":"Markets"}</button>
+      <button type="button" aria-pressed={view==="calendar"||view==="usd"} onClick={()=>setView(usd?"usd":"calendar")}><CalendarDays size={16} aria-hidden/>{he ? "לוח אירועים" : ar?"التقويم":"Calendar"}</button>
     </div>
-    {(view==="calendar"||view==="usd")&&<div className={s.switcher} role="group" aria-label={ar?"نوع التقويم":"Calendar type"}>
-      <button type="button" aria-pressed={view==="calendar"} onClick={()=>{setView("calendar");setUsd(false)}}>{ar?"التقويم العالمي":"Global calendar"}</button>
-      <button type="button" aria-pressed={view==="usd"} onClick={()=>{setView("usd");setUsd(true)}}>{ar?"تقويم الدولار":"USD calendar"}</button>
+    {(view==="calendar"||view==="usd")&&<div className={s.switcher} role="group" aria-label={he ? "סוג לוח" : ar?"نوع التقويم":"Calendar type"}>
+      <button type="button" aria-pressed={view==="calendar"} onClick={()=>{setView("calendar");setUsd(false)}}>{he ? "לוח עולמי" : ar?"التقويم العالمي":"Global calendar"}</button>
+      <button type="button" aria-pressed={view==="usd"} onClick={()=>{setView("usd");setUsd(true)}}>{he ? "לוח דולר באנגלית או בערבית" : ar?"تقويم الدولار":"USD calendar"}</button>
     </div>}
     {view==="week"&&days.length>0&&<div className={s.content}>
-      {searching&&<div className={s.search} role="search">
-        <input type="search" value={draft} maxLength={64} aria-label={ar?"ابحث في الأخبار":"Search stories"}
-          placeholder={ar?"العنوان أو المصدر":"Headline or source"} onChange={e=>{setDraft(e.target.value);if(!e.target.value)setQuery("")}}
-          onKeyDown={e=>{if(e.key==="Enter")setQuery(draft.trim())}}/>
-        <button type="button" onClick={()=>setQuery(draft.trim())}>{ar?"عرض النتائج":"Find"}</button>
-      </div>}
-      <div className={s.period}>
-        <button type="button" disabled={previous} aria-label={ar?"الأسبوع السابق":"Previous week"} onClick={()=>{setPrevious(true);setDay(undefined)}}><ChevronLeft size={18}/></button>
-        <button type="button" aria-pressed={selected===undefined} onClick={()=>setDay(undefined)}>
-          {previous?(ar?"الأسبوع الماضي":"Last week"):(ar?"هذا الأسبوع":"This week")}<span>{short(days[0])} – {short(days[6])}</span>
-        </button>
-        <button type="button" disabled={!previous} aria-label={ar?"الأسبوع الحالي":"Current week"} onClick={()=>{setPrevious(false);setDay(undefined)}}><ChevronRight size={18}/></button>
+      <div className={s.periods} role="group" aria-label={he?"תקופה":ar?"الفترة":"News period"}>
+        <button type="button" aria-pressed={period==="today"} onClick={()=>setPeriod("today")}>{he?"חדשות היום":ar?"أخبار اليوم":"Today’s news"}</button>
+        <button type="button" aria-pressed={breaking} onClick={()=>setPeriod("breaking")}><Zap size={14} aria-hidden/>{he?"מבזקים":ar?"عاجل":"Breaking"}</button>
+        <button type="button" aria-pressed={archive} onClick={()=>setPeriod("archive")}>{he?"ארכיון":ar?"الأرشيف":"Archive"}</button>
       </div>
-      <div className={s.days} role="group" aria-label={ar?"اختيار اليوم":"Select a day"}>
+      {!breaking&&searching&&<div className={s.search} role="search">
+        <input type="search" value={draft} maxLength={64} aria-label={he ? "חיפוש חדשות" : ar?"ابحث في الأخبار":"Search stories"}
+          placeholder={he ? "כותרת או מקור" : ar?"العنوان أو المصدر":"Headline or source"} onChange={e=>{setDraft(e.target.value);if(!e.target.value)setQuery("")}}
+          onKeyDown={e=>{if(e.key==="Enter")setQuery(draft.trim())}}/>
+        <button type="button" onClick={()=>setQuery(draft.trim())}>{he ? "חיפוש" : ar?"عرض النتائج":"Find"}</button>
+      </div>}
+      {archive&&<><div className={s.period}>
+        <button type="button" disabled={previous} aria-label={he ? "השבוע הקודם" : ar?"الأسبوع السابق":"Previous week"} onClick={()=>{setPrevious(true);setDay(undefined)}}><ChevronLeft size={18}/></button>
+        <button type="button" aria-pressed={selected===undefined} onClick={()=>setDay(undefined)}>
+          {previous?(he ? "שבוע שעבר" : ar?"الأسبوع الماضي":"Last week"):(he ? "השבוע" : ar?"هذا الأسبوع":"This week")}<span>{short(days[0])} – {short(days[6])}</span>
+        </button>
+        <button type="button" disabled={!previous} aria-label={he ? "השבוע הנוכחי" : ar?"الأسبوع الحالي":"Current week"} onClick={()=>{setPrevious(false);setDay(undefined)}}><ChevronRight size={18}/></button>
+      </div>
+      <div className={s.days} role="group" aria-label={he ? "בחירת יום" : ar?"اختيار اليوم":"Select a day"}>
         {days.slice(0,7).map((stamp,i)=><button type="button" key={stamp} aria-label={full(stamp)}
           aria-current={stamp<=now!&&now!<days[i+1]?"date":undefined} aria-pressed={selected===stamp}
           onClick={()=>setDay(selected===stamp?undefined:stamp)} disabled={stamp>now!}>
           <span>{fmt(stamp,{weekday:ar?"narrow":"short"})}</span>{fmt(stamp,{day:"numeric"})}
         </button>)}
       </div>
-      <div className={s.filters} role="group" aria-label={ar?"الموضوع":"Topic"}>
-        <button type="button" className={s.high} aria-pressed={high} onClick={()=>setHigh(!high)}><Flame size={15}/>{ar?"تأثير مرتفع":"High impact"}</button>
+      </>}
+      {!breaking&&<div className={s.filters} role="group" aria-label={he ? "נושא" : ar?"الموضوع":"Topic"}>
+        <button type="button" className={s.high} aria-pressed={high} onClick={()=>setHigh(!high)}><Flame size={15}/>{he ? "השפעה גבוהה" : ar?"تأثير مرتفع":"High impact"}</button>
         {(Object.keys(filters) as Section[]).map(k=><button type="button" key={k} aria-pressed={section===k}
           onClick={()=>setSection(k)}>{filters[k]}</button>)}
-      </div>
-      {cursor&&<button type="button" className={s.older} onClick={()=>changePage("")}>{ar?"العودة للأحدث":"Back to newest"}</button>}
+      </div>}
+      {cursor&&<button type="button" className={s.older} onClick={()=>changePage("")}>{he ? "חזרה לעדכונים האחרונים" : ar?"العودة للأحدث":"Back to newest"}</button>}
     </div>}
-    {view==="usd"?children:<>
-      {!data&&status!=="offline"&&<p role="status" className={s.notice}>{ar?"جارٍ تحميل الأخبار…":"Loading market updates…"}</p>}
+    {view==="usd"?<div lang={locale} dir={locale==="ar"?"rtl":"ltr"}>{children}</div>:<>
+      {!data&&status!=="offline"&&<p role="status" className={s.notice+" "+s.loading}>{he ? "טוען עדכוני שוק…" : ar?"جارٍ تحميل الأخبار…":"Loading market updates…"}</p>}
       {((!data&&status==="offline")||(view==="week"&&(status==="offline"||data?.delayed)))&&<p className={s.notice} role="status">
-        {ar?"التحديثات متأخرة. قد تكون الأخبار المعروضة قديمة.":"Updates are delayed. Displayed stories may be out of date."}</p>}
-      {data&&"quotes" in data&&<MemberMarkets ar={ar} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
-      {data&&"calendar" in data&&<MemberCalendar ar={ar} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
-      {week&&<section aria-label={ar?"أخبار الأسواق":"Market updates"} className={s.content}>
-        {items.length===0&&<p className={s.notice}>{ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
+        {he ? "העדכונים מתעכבים. ייתכן שהמידע אינו עדכני." : ar?"التحديثات متأخرة. قد تكون الأخبار المعروضة قديمة.":"Updates are delayed. Displayed stories may be out of date."}</p>}
+      {data&&"quotes" in data&&<MemberMarkets ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
+      {data&&"calendar" in data&&<MemberCalendar ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
+      {week&&<section aria-label={he ? "עדכוני השוק" : ar?"أخبار الأسواق":"Market updates"} className={s.content}>
+        {breaking&&<div className={s.breakingNote}><h2>{he?"מבזקי חדשות":ar?"أخبار عاجلة":"Breaking news"}</h2>
+          <p>{he?"עדכונים מאומתים בעלי השפעה גבוהה ב־15 הדקות האחרונות.":ar?"أخبار مؤكدة عالية التأثير خلال آخر 15 دقيقة.":"Confirmed, high-impact updates from the past 15 minutes."}</p></div>}
+        {breaking&&!items.length&&status==="ok"&&!week.delayed&&<p className={s.notice}>{he?"אין מבזקים חדשים כרגע.":ar?"لا توجد أخبار عاجلة الآن.":"No breaking news right now."}</p>}
+        {!breaking&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
         {items.map((item,i)=>{
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));
           return <Fragment key={item.id}>
-            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={status==="ok"&&!week.delayed&&!cursor&&!previous&&(!selected||end>snapshot.at)}>
-              {ar?"آخر فحص":"Checked"} {new Date(snapshot.at).toLocaleTimeString(ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
-            {snapshot?.changes.has(item.id)&&<div className={s.updated}>{ar?"تحديث جديد":"Just updated"}</div>}
-            <Story ar={ar} item={item} lead={i===0}/>
+            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={status==="ok"&&!week.delayed&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at))}>
+              {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
+            {snapshot?.changes.has(item.id)&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
+            <Story ar={ar} he={he} item={item} lead={i===0}/>
           </Fragment>;
         })}
-        {maximum<week.stories.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{ar?"عرض المزيد":"Show more"}</button>:
-          week.next&&<button type="button" className={s.older} onClick={()=>changePage(week.next!)}>{ar?"أخبار أقدم":"Older updates"}</button>}
-        <p className={s.foot}>{ar?"الأوقات حسب جهازك. نعرض أخباراً من مصادر مختارة وتصفية المراكز من مليون USDT. التأثير والاتجاه تقديريان.":"Times are local to your device. Selected sources. Individual liquidations start at 1 million USDT. Impact and outlook are estimates."}</p>
+        {maximum<available.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{he ? "להציג עוד" : ar?"عرض المزيد":"Show more"}</button>:
+          week.next&&<button type="button" className={s.older} onClick={()=>changePage(week.next!)}>{he ? "עדכונים קודמים" : ar?"أخبار أقدم":"Older updates"}</button>}
+        <p className={s.foot}>{he?"השעות מוצגות לפי המכשיר. כותרות המקור נשמרות בשפת הפרסום. ההשפעה והכיוון הם הערכות.":ar?"الأوقات حسب جهازك. نعرض أخباراً من مصادر مختارة وتصفية المراكز من مليون USDT. التأثير والاتجاه تقديريان.":"Times are local to your device. Selected sources. Individual liquidations start at 1 million USDT. Impact and outlook are estimates."}</p>
       </section>}
     </>}
   </div>;

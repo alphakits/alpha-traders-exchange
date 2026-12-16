@@ -8,6 +8,16 @@ export type GuideLocale = "he" | "ar" | "en";
 export const PUBLIC_GUIDE_SLUGS = ["start", "learn-trading-free", "trading-journal", ...GUIDE_SLUGS] as const;
 export type PublicGuideSlug = (typeof PUBLIC_GUIDE_SLUGS)[number];
 
+/** Keep XML and HTML language links reciprocal. */
+export function pageLanguages(base: string, path: string) {
+  return {
+    ...(isHebrewGuide("/he" + path) ? { he: base + "/he" + path } : {}),
+    ar: base + "/ar" + path,
+    en: base + "/en" + path,
+    "x-default": base + "/en" + path,
+  };
+}
+
 export function isHebrewGuide(pathname: string) {
   return PUBLIC_GUIDE_SLUGS.some(slug => pathname === `/he/${slug}`);
 }

@@ -71,8 +71,18 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
     isPartOf: { "@id": `${siteUrl}/#website` },
   };
   const points = isAr
-    ? ["قارن عروض USDT والأسعار قبل فتح الطلب.", "تعامل مع بائعين تمت الموافقة على وصولهم للسوق.", "استخدم مسار صفقة منظم ومحادثة داخل غرفة التداول.", "طرق الدفع المتاحة تعتمد على العرض وقد تشمل التحويل البنكي والسحب بدون بطاقة واللقاء المباشر.", "راجع التقييمات وإشارات الثقة قبل المتابعة."]
-    : ["Compare available USDT listings and prices before opening a request.", "Trade with sellers whose marketplace access has been approved.", "Use a structured trade flow with communication inside the Trade Room.", "Available methods depend on each listing and may include bank transfer, cardless cash withdrawal and face-to-face.", "Review seller ratings and public trust signals before continuing."];
+    ? [
+      "سجّل الدخول وأكمل خطوات «إعداد حساب المشتري» إذا ظهرت لك. قارن أسعار البائعين المعتمدين وتقييماتهم وطرق الدفع.",
+      "اختر «اشترِ الآن» لطلب الشراء بالسعر المعلن. أدخل كمية ضمن حدود البائع ولا تتجاوز الكمية المتاحة.",
+      "إذا ظهر خيار «قدّم عرض سعر»، يمكنك اقتراح سعر لكل وحدة ضمن النطاق المسموح. قد يوافق البائع أو يرفض أو يرسل عرضًا مقابلًا. راجع السعر الجديد والإجمالي قبل الموافقة.",
+      "انتظر تعليمات الدفع في غرفة التداول. إرسال الطلب وحده لا يعني أن عليك الدفع. احتفظ بالمحادثة وإثبات الدفع داخل الغرفة.",
+    ]
+    : [
+      "Sign in and complete Set Up Buyer Access if prompted. Compare approved sellers by price, reviews and payment method.",
+      "Choose Buy Now to request the listed price. Enter a quantity within the seller’s limits and available balance.",
+      "If Make an Offer appears, you can propose a price per USDT within the displayed range. The seller may accept, decline or counter. Review the revised price and total before accepting a counter-offer.",
+      "Wait for payment instructions in the Trade Room. Sending a request alone does not mean payment is due. Keep messages and payment evidence in that room.",
+    ];
   return <section className="section-container page-shell">
     <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(faqSchema)}} />
     <script type="application/ld+json" dangerouslySetInnerHTML={{__html:serializeJsonLd(breadcrumbSchema)}} />
@@ -109,8 +119,8 @@ export default async function BuyUsdtIsraelPage({ params }: { params: Promise<{ 
         </div>
       </div>
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
-        <h2 className="text-2xl font-semibold">{isAr ? "كيف يعمل" : "How it works"}</h2>
-        <div className="mt-4 space-y-3 text-sm leading-7 text-[#D1D5DB]">{points.map((p) => <p key={p}>• {currencyText(p)}</p>)}</div>
+        <h2 className="text-2xl font-semibold">{isAr ? "الشراء بالسعر المعلن أو تقديم عرض" : "Buy Now or Make an Offer?"}</h2>
+        <ol className="mt-4 list-decimal space-y-3 ps-5 text-sm leading-7 text-[#D1D5DB] marker:text-[#E6C672]">{points.map((p) => <li key={p}>{currencyText(p)}</li>)}</ol>
       </div>
       <div className="rounded-3xl border border-white/10 bg-[#0B0B0B]/90 p-6">
         <h2 className="text-xl font-semibold">{isAr ? "الوصول إلى السوق" : "Marketplace access"}</h2>

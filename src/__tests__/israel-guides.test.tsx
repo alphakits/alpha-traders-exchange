@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 import type { AnchorHTMLAttributes } from "react";
+import { isPrivateSearchPath } from "@/lib/seo-indexing";
 import sitemap from "@/app/sitemap";
 import * as hebrew from "@/app/he/[guide]/page";
 import * as buy from "@/app/[locale]/buy-usdt-israel/page";
@@ -33,6 +34,11 @@ describe("Israel public guide discovery", () => {
       expect(urls.filter(u => u === canonical)).toHaveLength(1);
       const view = document.createElement("div");
       view.innerHTML = renderToStaticMarkup(await page.default(props));
+      expect(sitemap().find(entry => entry.url === canonical)?.alternates?.languages).toEqual(meta.alternates?.languages);
+      if (guide === "buy-usdt-israel") {
+        expect(view.textContent).toContain(locale === "ar" ? "اشترِ الآن" : "Buy Now");
+        expect(view.textContent).toContain(locale === "ar" ? "قدّم عرض سعر" : "Make an Offer");
+      }
       expect(view.querySelectorAll("h1")).toHaveLength(1);
       expect(view.querySelectorAll("input[inputmode=decimal]")).toHaveLength(guide === "crypto-for-beginners" ? 0 : 5);
       const share = view.querySelector<HTMLAnchorElement>('a[href^="https://wa.me/"]')!;
@@ -52,6 +58,16 @@ describe("Israel public guide discovery", () => {
       }
     });
   }
+  it("keeps member profiles and missing translations out of search discovery", () => {
+    expect(isPrivateSearchPath("/en/u/member")).toBe(true);
+    expect(isPrivateSearchPath("/ar/u/member?tab=reviews")).toBe(true);
+    for (const entry of sitemap()) {
+      expect(isPrivateSearchPath(new URL(entry.url).pathname)).toBe(false);
+      const links = Object.values(entry.alternates!.languages!);
+      expect(links).toContain(entry.url);
+      for (const target of links) expect(urls).toContain(target);
+    }
+  });
   it("does not render a Hebrew app route", async () => {
     await expect(hebrew.default({params: Promise.resolve({guide:"dashboard"})})).rejects.toThrow();
   });

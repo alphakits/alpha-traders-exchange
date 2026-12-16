@@ -100,7 +100,8 @@ export function MentorshipAnnouncement({ locale, initialPhase }: { locale: AppLo
       lang={locale} dir={isAr ? "rtl" : "ltr"}
       aria-label={isAr ? "إعلان المنتورشيب" : "Mentorship announcement"}>
       {!november && <span className={styles.edge} aria-hidden="true" />}
-      <div className={styles.inner}>
+      {/* Keep time-sensitive pricing out of unrelated search snippets. */}
+      <div className={styles.inner} data-nosnippet="">
         <div className={styles.copy}>
           {november ? <>
             <strong className={styles.title}>{title}</strong>
