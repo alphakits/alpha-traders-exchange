@@ -389,6 +389,8 @@ describe("durable marketplace email delivery", () => {
     ["trade_accepted", "accepted", "buyer", "withdrawn", "amount_correction", true],
     ["seller_funds_received", "funds_received", "seller", "pending", "partial", false],
     ["seller_funds_received", "funds_received", "seller", "accepted", "partial", false],
+    ["seller_funds_received", "funds_received", "seller", "declined", "partial", false],
+    ["seller_funds_received", "funds_received", "seller", "withdrawn", "partial", false],
     ["seller_funds_received", "funds_received", "seller", "accepted", "amount_correction", true],
   ] as const)("rechecks delayed %s instructions at the same stage %s for %s after %s %s", async (
     event, stage, recipientId, status, kind, expected,
@@ -573,6 +575,35 @@ describe("durable marketplace email delivery", () => {
     await enqueueMarketplaceEmail({ ...email, event: "trade_action_reminder", recipientId: side,
       recipientEmail: side + "@example.com", requestId: "room", requiredTradeStatuses: ["pending", "accepted", "payment_sent"],
       idempotencyKey: `trade-action-reminder:room:${claimStage}:${Date.parse(start)}:${side}:${count}` }, send);
+    expect(send).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect((await rows()).rows[0].status).toBe(expected ? "sent" : "suppressed");
+  });
+
+  it.each([
+    ["pending", "seller", "", false],
+    ["accepted", "seller", "", false],
+    ["accepted", "seller", ":partial:old-report", false],
+    ["pending", "buyer", ":partial:report", true],
+    ["accepted", "seller", ":partial:report", true],
+  ] as const)("rechecks a partial delivery reminder with a colliding stage clock (%s, %s, %s)", async (status, side, suffix, expected) => {
+    const start = "2026-09-10T09:00:00.000Z";
+    const payload = {
+      fundsReceivedAt: start, paymentMethod: "Face-to-Face",
+      termsProposal: {
+        id: "report", kind: "amount_correction", status,
+        createdAt: status === "pending" ? start : "2026-09-10T08:59:00.000Z",
+        resolvedAt: status === "accepted" ? start : undefined,
+        partialDelivery: { originalUsdtAmount: "100", originalFiatAmount: "350", currency: "ILS" },
+      },
+      actionReminderState: { stage: "funds_received", actionStartedAt: start,
+        [side]: { userId: side, lastSentAt: "2026-09-10T10:00:00.000Z", reminderCount: 1 } },
+    };
+    await db.exec("insert into alpha_exchange.users values ('seller','seller@example.com','{}')");
+    await db.query("insert into alpha_exchange.purchase_requests values ('room','funds_received','buyer','seller',$1)", [JSON.stringify(payload)]);
+    const send = sender();
+    await enqueueMarketplaceEmail({ ...email, event: "trade_action_reminder", recipientId: side,
+      recipientEmail: side + "@example.com", requestId: "room", requiredTradeStatuses: ["funds_received"],
+      idempotencyKey: `trade-action-reminder:room:funds_received:${Date.parse(start)}:${side}:1${suffix}` }, send);
     expect(send).toHaveBeenCalledTimes(expected ? 1 : 0);
     expect((await rows()).rows[0].status).toBe(expected ? "sent" : "suppressed");
   });

@@ -4384,10 +4384,14 @@ async function writeDb(
   }
 }
 
-async function commitFocusedTradeMutation(requestId: string, apply: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>) {
+async function commitFocusedTradeMutation(
+  requestId: string,
+  apply: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>,
+  options?: { includeActionReminders: true },
+) {
   const repository = await getAlphaExchangeRepository();
   if (typeof repository.mutateFocusedTrade !== "function") return null;
-  const result = await repository.mutateFocusedTrade(requestId, async (snapshot) => apply(normalizeDb(snapshot)));
+  const result = await repository.mutateFocusedTrade(requestId, async (snapshot) => apply(normalizeDb(snapshot)), options);
   if (result) { dbCache = null; dbReadInFlight = null; }
   return result;
 }
@@ -11319,8 +11323,11 @@ export async function updateTradeTerms(input: {
 }) {
   let committed: PurchaseRequest | undefined;
   let notificationPublication: DeferredNotificationPublication | null = null;
+  let archivedActionReminders: AlphaExchangeNotification[] = [];
   const apply = async (snapshot: AlphaExchangeDb) => {
-    if (notificationPublication && !snapshot.notifications.some((item) => item.id === notificationPublication?.notification.id)) notificationPublication = null;
+    // A rebase may find a completed retry or a different set of reminders.
+    notificationPublication = null;
+    archivedActionReminders = [];
     const request = snapshot.purchaseRequests.find((item) => item.id === input.requestId);
     if (!request || ![request.sellerId, request.buyerId].includes(input.actorUserId)) throw new TradeBlockedError("trade-terms-invalid", "Trade not found.", input.requestId);
     if (request.bankTransferProvider === "wise" && input.clientPlatform === "mobile") throw new TradeBlockedError("wise-web-draft-only", "Use the website to manage this Wise USD trade.", request.id);
@@ -11343,6 +11350,7 @@ export async function updateTradeTerms(input: {
     if (!partialAction && creating && (!input.expectedUpdatedAt || request.updatedAt !== input.expectedUpdatedAt)) throw new TradeBlockedError("trade-terms-invalid", "Trade changed. Refresh before proposing new terms.", input.requestId);
     const listing = snapshot.marketplaceListings.find((item) => item.id === request.listingId);
     if (!listing) throw new TradeBlockedError("trade-terms-invalid", "Listing is no longer available.", input.requestId);
+    const priorAction = { ...request, termsProposal: originalTerms.proposal };
     const now = nowIsoAfter(request.updatedAt);
     let message: string;
     if (partialAction) {
@@ -11423,6 +11431,9 @@ export async function updateTradeTerms(input: {
       message = `Trade terms ${proposal.status}: ${proposal.usdtAmount} USDT for ${request.currency} ${proposal.fiatAmount}.`;
       if (input.action === "accept_amount" && isCardlessAtmPaymentMethod(request.paymentMethod)) message += " Buyer must send a withdrawal code matching the confirmed cash total before collection.";
     }
+    // Both kinds of replay returned above. The action can change without a status transition.
+    archivedActionReminders = archiveSatisfiedTradeActionReminders(snapshot, priorAction, now);
+    request.actionReminderState = undefined;
     request.updatedAt = now;
     appendSystemTradeMessage(snapshot, request, { senderUserId: input.actorUserId, senderRole: resolveActorRole(snapshot, input.actorUserId), message, createdAt: now });
     const notice = tradeProposalNotice(request, request.termsProposal!);
@@ -11440,13 +11451,14 @@ export async function updateTradeTerms(input: {
     committed = request;
     return snapshot;
   };
-  const focused = await commitFocusedTradeMutation(input.requestId, apply);
+  const focused = await commitFocusedTradeMutation(input.requestId, apply, { includeActionReminders: true });
   if (!focused) {
     const { db } = await readDbForCriticalTradeMutation(TRADE_STATUS_FAST_READ_TABLES);
     await apply(db);
     await writeDb(db, { selectedTables: ["purchase_requests", "notifications", "audit_logs"], rebaseOnLatest: apply, rebaseTables: TRADE_STATUS_FAST_READ_TABLES, cacheResult: false });
   }
   if (!committed) throw new TradeBlockedError("trade-terms-invalid", "Could not confirm the trade proposal.", input.requestId);
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
   publishNotificationPublication(notificationPublication);
   const request = committed as PurchaseRequest;
   publishCommittedMutationEvent({ type: "trade.status_changed", payload: { requestId: request.id, request, status: request.status, timeline: request.timeline, publishedAtEpochMs: Date.now() } });

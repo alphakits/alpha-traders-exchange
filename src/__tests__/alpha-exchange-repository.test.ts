@@ -26,7 +26,7 @@ vi.mock("@/lib/alpha-exchange-repository", async () => {
 });
 
 import { AlphaExchangeRepository, getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
-import { submitBuyerTradeReview, upsertUserProfileForAuth } from "@/lib/alpha-exchange-store";
+import { submitBuyerTradeReview, updateTradeTerms, upsertUserProfileForAuth } from "@/lib/alpha-exchange-store";
 
 const TEST_FALLBACK_DIR = `.next-runtime-test-${process.env.VITEST_WORKER_ID ?? "single"}-${process.pid}`;
 
@@ -188,6 +188,44 @@ describe("AlphaExchangeRepository", () => {
     expect(fullSave).not.toHaveBeenCalled();
     expect(query.mock.calls.filter(([sql]) => sql.startsWith("update alpha_exchange.purchase_requests"))).toHaveLength(1);
     expect(query.mock.calls.some(([sql]) => sql.includes("INSERT INTO alpha_exchange.audit_logs"))).toBe(true);
+  });
+
+  it("archives the buyer reminder in the focused terms transaction when a seller withdraws a counteroffer", async () => {
+    const db = createEmptyDb();
+    const now = "2026-09-21T00:00:00.000Z";
+    db.purchaseRequests = [{ id: "counter", buyerId: "buyer", sellerId: "seller", listingId: "listing", status: "pending",
+      currency: "ILS", paymentMethod: "Bank Transfer", priceMode: "buyer_offer", usdtAmount: "125", fiatAmount: "400",
+      createdAt: now, updatedAt: now, termsProposal: { id: "offer", status: "pending", kind: "counter_offer",
+        pricePerUsdt: "3.25", usdtAmount: "125", fiatAmount: "406.25", createdAt: now } }] as AlphaExchangeDb["purchaseRequests"];
+    db.marketplaceListings = [{ id: "listing", sellerId: "seller", currency: "ILS", paymentMethod: "Bank Transfer",
+      status: "active", availableAmount: "500", createdAt: now, updatedAt: now }] as AlphaExchangeDb["marketplaceListings"];
+    const reminder = (userId: string) => ({ sort_index: 42, payload: { id: "action-" + userId, userId,
+      reason: "automatic_trade_action_reminder", relatedRequestId: "counter", category: "trade", title: "Review",
+      message: "Review the counteroffer", createdAt: now, state: "unread", isRead: false } });
+    const query = vi.fn(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("as target_id")) return { rows: [{ target_id: "counter", payload: structuredClone(db),
+        action_reminders: sql.includes("as action_reminders") ? [reminder("buyer"), reminder("seller")] : [] }] };
+      if (sql.startsWith("update alpha_exchange.purchase_requests")) db.purchaseRequests[0] = JSON.parse(String(values?.[1]));
+      return { rows: [] };
+    });
+    const repo = new AlphaExchangeRepository({ query: vi.fn(), connect: vi.fn().mockResolvedValue({ query, release: vi.fn() }), on: vi.fn() } as unknown as Pool);
+    vi.spyOn(repo, "ensureReady").mockResolvedValue(undefined);
+    vi.mocked(getAlphaExchangeRepository).mockResolvedValue(repo);
+    const input = { requestId: "counter", actorUserId: "seller", action: "withdraw_terms" as const, proposalId: "offer" };
+    await updateTradeTerms(input);
+    await updateTradeTerms(input);
+    const reads = query.mock.calls.filter(([sql]) => sql.includes("as target_id"));
+    expect(reads[0][0]).toContain("n.user_id in (r.buyer_id, r.seller_id)");
+    expect(reads[0][0]).toContain("n.payload->>'relatedRequestId' = r.id");
+    expect(reads[0][0]).toContain("n.payload->>'reason' = 'automatic_trade_action_reminder'");
+    const writes = query.mock.calls.filter(([sql]) => sql.includes("INSERT INTO alpha_exchange.notifications"));
+    expect(writes).toHaveLength(1);
+    const values = writes[0][1]!;
+    expect(values[0]).toEqual(["action-buyer"]);
+    expect(values[3]).toEqual(["true"]);
+    expect(values[5]).toEqual(["42"]);
+    expect(JSON.parse((values[6] as string[])[0])).toMatchObject({ state: "archived", isRead: true, archivedAt: db.purchaseRequests[0].updatedAt });
+    expect(query.mock.calls.indexOf(writes[0])).toBeLessThan(query.mock.calls.findIndex(([sql]) => sql === "commit"));
   });
 
   it("rolls back an in-place lifecycle change in a focused mutation", async () => {
