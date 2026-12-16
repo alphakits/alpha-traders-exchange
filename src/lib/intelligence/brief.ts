@@ -6,7 +6,7 @@ import type { Assessment } from "./types";
 export type BriefTopic = "volume"|"price"|"derivatives"|"peg"|"liquidation"|"rates"|"economy"|"politics"|"regulation"|"security"|"whale"|"flows"|"social"|"world"|"crypto"|"supply";
 export type BriefItem = {
   id:string; topic:BriefTopic; source:string; url:string; publishedAt:string;
-  title:string; severity:Assessment["severity"]; status?:Assessment["status"]; direction?:Assessment["direction"];
+  title:string; severity:Assessment["severity"]; lateArrival?:true; status?:Assessment["status"]; direction?:Assessment["direction"];
   score?:number; confidence?:Assessment["confidence"]; reaction?:{percent:number;seconds:number}; symbol?:string; value?:number;
   side?:"long"|"short"; seconds?:number;
 };

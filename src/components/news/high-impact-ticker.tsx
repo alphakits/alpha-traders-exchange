@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Pause, Play, Radio, X } from "lucide-react";
+import { hasPlaceholderTime } from "@/lib/intelligence/news-policy";
 import type { BriefItem } from "@/lib/intelligence/brief";
 import s from "./high-impact-ticker.module.css";
 
@@ -48,7 +49,8 @@ export function HighImpactTicker({ar,items,delayed,headline,render}:Props){
       <span className={s.top}>
         <strong><Radio aria-hidden size={14}/>{label}</strong>
         <span className={s.source} dir="auto">{item.source}</span>
-        <time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleString(ar?"ar":"en-GB",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
+        {hasPlaceholderTime(item.source,item.publishedAt)?<time dateTime={item.publishedAt.slice(0,10)}>{item.publishedAt.slice(0,10)}</time>:
+        <time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleString(ar?"ar":"en-GB",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
       </span>
       <span className={s.window} dir={/^[\u0600-\u06ff]/u.test(title)?"rtl":"ltr"}>
         <span className={s.headline} key={item.id+":"+cursor.step} data-severity={item.severity}

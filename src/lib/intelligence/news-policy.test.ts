@@ -65,3 +65,35 @@ it("uses consecutive local midnights and accepts short and long calendar days",(
     expect(selection(new URLSearchParams({view:"week",start:String(start),end:String(end)}),stamp)).toMatchObject({start,end});
   }
 });
+
+const weekly=()=>selection(new URLSearchParams("view=week&start="+(now-86400000)+"&end="+(now+1000)));
+const wire={...announcement,source:"BBC Business",category:"news",kind:"report",status:"developing",published:iso(-1800000),
+  title:"Energy market report",url:"https://www.bbc.co.uk/news/articles/cab3d4ef6gh7?source=test"};
+
+it("marks recent late arrivals without exposing ingestion time, historical rows or raw fields",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const result=await readBoard(pool(wire),weekly());
+  expect(result).toMatchObject({stories:[{lateArrival:true}]});
+  expect(JSON.stringify(result)).not.toMatch(/detectedAt|historical|source=test/);
+});
+it.each([{historical:true},{historical:null},{detectedAt:iso(1)},{detectedAt:iso(-900000)},{published:iso(-300000)},
+  {detectedAt:null},{status:"unconfirmed"},{current:false}])("does not promote other rows %j",async override=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const result=await readBoard(pool({...wire,...override}),weekly());
+  expect(JSON.stringify(result)).not.toContain("lateArrival");
+});
+it("deduplicates dated news revisions without collapsing distinct publications or losing original IDs",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const rows=[wire,{...wire,id:"b".repeat(64),title:"Edited market report",url:wire.url.split("?")[0]},
+    {...wire,id:"a".repeat(64),published:iso(-1900000)}];
+  for(const view of [weekly(),selection(new URLSearchParams("view=ticker"))]){
+    const result=await readBoard(pool(...rows),view);
+    const stories="stories" in result?result.stories:"highlights" in result?result.highlights:[];
+    expect(stories.map(s=>s.id)).toEqual([rows[0].id,rows[2].id]);
+  }
+});
+it("keeps distinct official announcements with a shared title",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const result=await breaking(pool(announcement,{...announcement,id:"e".repeat(64),source:"ECB",url:"https://www.ecb.europa.eu/press/pr/example.html"}));
+  expect(result.stories).toHaveLength(2);
+});

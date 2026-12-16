@@ -1,6 +1,6 @@
 "use client";
 
-import { coverage, usageWarnings } from "@/lib/intelligence/operations";
+import { coverage, usageWarnings, sampleAge } from "@/lib/intelligence/operations";
 import { staleQuote } from "@/lib/intelligence/news-policy";
 
 import { memo, useEffect, useRef, useState } from "react";
@@ -294,16 +294,16 @@ function SourceStatus({source:h,now}:{source:Health;now:number}) {
 function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:number;open?:()=>void;preview?:boolean}) {
   const warnings = usageWarnings(stats);
   return <section className={s.panel}>
-    <h2><Gauge/> Detection delay {open && <button className={s.link} onClick={open}>Sources <ChevronRight size={14}/></button>}</h2>
-    <dl className={s.pairs}><div><dt>Median</dt><dd>{duration(stats.p50)}</dd></div>
-      <div><dt>95th percentile</dt><dd>{duration(stats.p95)}</dd></div></dl>
-    <p>{stats.samples.toLocaleString()} timed samples in 24h, measured from publication to detection. Initial polls are excluded. Delay varies with feed age and update frequency.</p>
+    <h2><Gauge/> News detection delay {open && <button className={s.link} onClick={open}>Sources <ChevronRight size={14}/></button>}</h2>
+    <dl className={s.pairs}><div><dt>Median</dt><dd>{duration(stats.newsP50??null)}</dd></div>
+      <div><dt>95th percentile</dt><dd>{duration(stats.newsP95??null)}</dd></div></dl>
+    <p>{stats.newsSamples?.toLocaleString()??'No'} timed news observations in 24h, from the publisher’s timestamp to detection. Some feeds publish updates late. Each stored revision may count separately.</p>
     <h3>News detected within five minutes · 24h</h3>
     <dl className={s.pairs}>
       <div><dt>Official releases</dt><dd>{coverage(stats.officialTimely, stats.officialTimed)}</dd></div>
       <div><dt>News reports</dt><dd>{coverage(stats.reportsTimely, stats.reportsTimed)}</dd></div>
     </dl>
-    <p>Excludes untimed items, initial imports, market measurements and chain activity. Detection precedes any member notification.</p>
+    <p>Excludes imports, market ticks, chain activity and timestamps without reliable precision. Detection happens before notification delivery.</p>
     {warnings.length > 0 && <div role="status" className={s.warning}>
       <CircleAlert size={18}/><span>{warnings.join(" · ")}</span>
     </div>}
@@ -330,7 +330,7 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
       </> : <p>Worker limits unavailable.</p>}
       <p>Worker heartbeat · {stamp(stats.workerAt)} UTC</p>
       <h2>Source health</h2>
-      <p>For RSS feeds, the check gap measures the time between successful reads. The latest publication is the newest dated item in that feed. A quiet source can have an older headline even when checks succeed.</p>
+      <p>The check gap is the interval between successful reads. Publication age refers to the newest dated item in the latest feed or index sample. A quiet source may have older headlines.</p>
       {!health.length && <p>No source checks available.</p>}
       {[...health].sort((a,b)=>b.failures-a.failures || Number(overdue(b,now))-Number(overdue(a,now))).map(h=><article key={h.name}>
         <div className={s.line}><h3 dir="auto">{h.name}</h3>
@@ -339,11 +339,14 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
         {h.error && <p dir="auto">{h.error}</p>}
         <dl className={s.pairs}>
           <div><dt>Last success · UTC</dt><dd>{stamp(h.lastSuccess)}</dd></div>
+          <div><dt>Time since last success</dt><dd>{duration(sampleAge(h.lastSuccess,now))}</dd></div>
           <div><dt>Next attempt · UTC</dt><dd>{stamp(h.nextAttempt)}</dd></div>
           {h.refreshFloorSec != null && Number.isFinite(h.refreshFloorSec) && h.refreshFloorSec>0 && <>
             <div><dt>Feed minimum</dt><dd>{h.refreshFloorSec} s</dd></div>
             <div><dt>Last check gap</dt><dd>{h.pollGapSec!=null && Number.isFinite(h.pollGapSec) && h.pollGapSec>=0 ? h.pollGapSec+" s" : "Unavailable"}</dd></div>
             <div><dt>Latest publication · UTC</dt><dd>{stamp(h.latestPublication??null)}</dd></div>
+            <div><dt>Publication age</dt><dd>{duration(sampleAge(h.latestPublication,now))}</dd></div>
+            {h.refreshFloorSec>300&&<div><dt>Polling interval</dt><dd>Over five minutes</dd></div>}
           </>}
           <div><dt>Requests</dt><dd>{h.requests}</dd></div>
           <div><dt>Ingest</dt><dd>{(h.bytes/1e6).toFixed(2)} MB</dd></div>

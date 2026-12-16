@@ -1,4 +1,4 @@
-import { BREAKING_WINDOW, isCurrentAlert } from "./news-policy";
+import { BREAKING_WINDOW, isCurrentAlert, hasPlaceholderTime } from "./news-policy";
 import type { Pool } from "pg";
 import { memberNames, memberCurrent, memberStory, type BriefItem, type Candidate } from "./brief";
 import { publicSignal, signalNames } from "./member-signals";
@@ -102,6 +102,16 @@ const storyFields=`id,payload->>'headline' title,payload->>'url' url,payload->>'
   payload#>'{btcBaseline,price}' as before,payload#>'{btcFollowup,price}' as after,
   payload#>>'{btcBaseline,at}' as "beforeAt",payload#>>'{btcFollowup,at}' as "afterAt"`;
 
+// Group only validated publisher articles with the same original time.
+// Keep measurements, live incident revisions and rolling releases separate.
+function firstArticle(item:BriefItem, seen:Set<string>) {
+  if(!["Al Jazeera","BBC Business","BBC World","DW World","CoinDesk"].includes(item.source))return true;
+  const key=item.url.replace(/\/$/,"")+" "+item.publishedAt;
+  if(seen.has(key))return false;
+  seen.add(key);
+  return true;
+}
+
 // The ticker is independent of page filters. One bounded read keeps the
 // navigation lightweight even when there are many rejected rows.
 async function ticker(pool:Pool):Promise<Ticker>{
@@ -119,10 +129,12 @@ async function ticker(pool:Pool):Promise<Ticker>{
       order by payload->>'publishedAt' desc,id desc limit 48
     ) c on true order by published desc,id desc`,[start,new Date(now).toISOString(),allowedNames]);
   const highlights:BriefItem[]=[];
+  const articles=new Set<string>();
   for(const row of rows){
     const item=weeklyItem(row,now);
     if(!item||item.publishedAt<start||(item.status!=="confirmed"&&item.status!=="developing")||
        (item.severity!=="high"&&item.severity!=="critical"))continue;
+    if(!firstArticle(item,articles))continue;
     highlights.push(item);
     if(highlights.length===6)break;
   }
@@ -158,7 +170,7 @@ export async function breaking(pool: Pool): Promise<WeekPage> {
     const item = weeklyItem(row, now);
     if (!item || !isCurrentAlert(item, now)) continue;
     const key = row.kind === "measurement" ? item.id :
-      item.title.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ").replace(/[.!]+$/,"");
+      item.source+" "+item.title.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ").replace(/[.!]+$/,"");
     if (seen.has(key)) continue;
     seen.add(key);
     stories.push(item);
@@ -173,12 +185,13 @@ async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
   let stamp=cursor?new Date(Number(parts[0])).toISOString():until;
   let key=parts[1]||"",delayed=false;
   const stories:BriefItem[]=[];
+  const articles=new Set<string>();
   // Use only public rows for pagination and search matches. A batch that
   // contains rejected rows must never return a cursor derived from those rows.
   for(let page=0;page<16;page++){
     const result=await pool.query(`select ${memberCurrent} as current,c.*
     from alpha_intelligence.runtime r left join lateral (
-      select ${storyFields}
+      select ${storyFields},payload ? 'backfill' as historical
       from alpha_intelligence.events
       where payload->>'kind' in ('official','measurement','report','social')
         and payload->>'source'=any($8::text[])
@@ -202,6 +215,17 @@ async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
     for(const row of result.rows){
       const item=weeklyItem(row,now);
       if(!item||search&&!(item.title+" "+item.source).toLowerCase().includes(search.toLowerCase()))continue;
+      if(!firstArticle(item,articles))continue;
+      // Surface a newly arrived, already older report without exporting worker
+      // timings, reordering cursors, or promoting it to Breaking.
+      if(!cursor && row.current===true && row.historical===false && iso(row.detectedAt) &&
+          (row.kind==="official" || row.kind==="report") && item.status!=="unconfirmed" &&
+          ["news","politics","macro","security","regulation"].includes(row.category) &&
+          !hasPlaceholderTime(row.source,item.publishedAt)){
+        const detected=Date.parse(row.detectedAt);
+        if(detected<=now && now-detected<15*60_000 && detected-Date.parse(item.publishedAt)>5*60_000)
+          item.lateArrival=true;
+      }
       if(stories.length===pageSize){
         const last=stories[pageSize-1];
         return {delayed,stories,next:Date.parse(last.publishedAt)+"_"+last.id};

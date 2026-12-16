@@ -173,3 +173,75 @@ it("keeps search cooldown separate from unfiltered news",async()=>{
   await advance(1);expect(read.mock.calls[2][0]).toContain("q=inflation");
   search("");await advance();expect(read.mock.calls[3][0]).not.toContain("q=");
 });
+
+const report=(minutes=0)=>({id:"report",source:"BBC Business",url:"https://www.bbc.co.uk/news/articles/c12345678901",
+  topic:"economy",title:"Currency report",score:90,severity:"critical",confidence:"medium",status:"developing",
+  publishedAt:new Date(Date.now()-minutes*60000).toISOString()});
+
+it("keeps a late first observation visible behind a burst without presenting it as fresh",async()=>{
+  const front=Array.from({length:11},(_,n)=>({...report(2),id:String(n),title:"Market move "+n}));
+  const read=vi.fn().mockResolvedValueOnce(reply(front)).mockResolvedValueOnce(reply([...front,{...report(29),lateArrival:true}]));
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(20000);
+  expect(screen.getByText("Currency report")).toBeTruthy();
+  expect(screen.getByText("Delayed report")).toBeTruthy();
+  expect(screen.queryByText("Just updated")).toBeNull();
+  expect(screen.getAllByRole("article")).toHaveLength(8);
+  expect(screen.getByText("Market move 0")).toBeTruthy();
+});
+
+it("does not mark an old first appearance as just updated, including after a delayed board",async()=>{
+  const item=report(45);
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply([item]))
+    .mockResolvedValueOnce(new Response(JSON.stringify({stories:[],delayed:true,next:null})))
+    .mockResolvedValueOnce(reply([item])));
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(20000);expect(screen.queryByText("Just updated")).toBeNull();
+  await advance(40000);expect(screen.queryByText("Just updated")).toBeNull();
+});
+
+it("expires first-appearance highlights against the actual publication time",async()=>{
+  const item=report();
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(reply()).mockImplementation(async()=>reply([item])));
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(20000);expect(screen.getByText("Just updated")).toBeTruthy();
+  await advance(40000);expect(screen.queryByText("Just updated")).toBeNull();
+});
+
+it.each([true,false])("withholds a stale Breaking snapshot on tab restore, populated=%s",async populated=>{
+  let hidden=false,first=true;
+  vi.spyOn(document,"hidden","get").mockImplementation(()=>hidden);
+  const item={...report(),source:"Federal Reserve",status:"confirmed",confidence:"high"};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>{
+    if(!url.includes("view=breaking"))return reply();
+    if(first){first=false;return reply(populated?[item]:[]);}
+    return new Promise<Response>(resolve=>setTimeout(()=>resolve(reply()),1200));
+  }));
+  render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  fireEvent.click(screen.getByRole("button",{name:"Breaking"}));await advance();
+  expect(Boolean(screen.queryByRole("article"))).toBe(populated);
+  hidden=true;fireEvent(document,new Event("visibilitychange"));await advance(61000);
+  hidden=false;fireEvent(document,new Event("visibilitychange"));await advance();
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.queryByText("No breaking news right now.")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("delayed");
+  await advance(1200);expect(screen.getByText("No breaking news right now.")).toBeTruthy();
+});
+
+it("renders an imprecise UN source date without inventing a clock",async()=>{
+  const item={...report(),source:"UN peace and security",publishedAt:"2026-12-16T12:00:00.000Z"};
+  vi.stubGlobal("fetch",vi.fn(async()=>reply([item])));
+  render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  const stamp=screen.getByRole("article").querySelector("time");
+  expect(stamp?.dateTime).toBe("2026-12-16");
+  expect(stamp?.textContent).toBe("Date only");
+});
+
+it("distinguishes critical impact from the Arabic breaking tab",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>reply([report(20)])));
+  render(<NewsHub locale="ar">Calendar</NewsHub>);await advance();
+  expect(screen.getByRole("button",{name:"عاجل"})).toBeTruthy();
+  expect(screen.getByRole("article").textContent).toContain("حرج");
+  expect(screen.getByRole("article").textContent).not.toContain("عاجل");
+});

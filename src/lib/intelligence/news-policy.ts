@@ -3,9 +3,14 @@ import type { Quote } from "./types";
 
 // Match the worker's alert horizon and fail closed on missing source time.
 export const BREAKING_WINDOW = 15 * 60_000;
+// The UN feed used a fixed noon placeholder for stories throughout the day.
+// Keep the original day, but never represent that clock as a known release time.
+export function hasPlaceholderTime(source:string,published:string|null) {
+  return source==="UN peace and security" && !!published?.endsWith("T12:00:00.000Z");
+}
 export function isCurrentAlert(item: BriefItem, now: number) {
   const age = now - Date.parse(item.publishedAt);
-  return age >= 0 && age < BREAKING_WINDOW && item.status === "confirmed" &&
+  return !hasPlaceholderTime(item.source,item.publishedAt) && age >= 0 && age < BREAKING_WINDOW && item.status === "confirmed" &&
     item.confidence === "high" && (item.score ?? 0) >= 70 &&
     (item.severity === "high" || item.severity === "critical") &&
     item.topic !== "social" && item.topic !== "flows" &&
