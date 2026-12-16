@@ -4333,6 +4333,7 @@ async function writeDb(
     selectedTables?: readonly SnapshotTableName[];
     validateBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
     validateLatestBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
+    purchaseListingGuard?: { id: string; validate: (locked: MarketplaceListing | undefined) => void };
     rebaseOnLatest?: (snapshot: AlphaExchangeDb, databaseClient?: ExchangeDatabaseClient) => AlphaExchangeDb | Promise<AlphaExchangeDb>;
     rebaseTables?: readonly SnapshotTableName[];
     cacheResult?: boolean;
@@ -4358,6 +4359,7 @@ async function writeDb(
       rebaseTables: options?.rebaseTables,
       validateBeforeCommit: options?.validateBeforeCommit,
       validateLatestBeforeCommit: options?.validateLatestBeforeCommit,
+      purchaseListingGuard: options?.purchaseListingGuard,
       rebaseOnLatest: options?.rebaseOnLatest
         ? async (persistedSnapshot, databaseClient) => {
           const rebased = normalizeDb(await options.rebaseOnLatest!(structuredClone(persistedSnapshot), databaseClient));
@@ -4399,7 +4401,7 @@ async function readDbForCriticalTradeMutation(tableNames: readonly SnapshotTable
     : await repository.loadSnapshot();
   const normalized = normalizeDb(partial);
   ensureDisplayNumbers(normalized);
-  return { db: normalized, fromFullCache: false };
+  return { db: normalized, fromFullCache: false, rawListings: partial.marketplaceListings };
 }
 
 /**
@@ -11510,7 +11512,7 @@ export async function createPurchaseRequest(input: {
   const demandMode = [input.usdtDemandId, input.usdtDemandOfferId, input.usdtDemandRevision].some(value => value !== undefined);
   if (demandMode) parseDemandMatchBinding(input);
   if (demandMode) assertDemandEnabled();
-  const { db, fromFullCache } = await readDbForCriticalTradeMutation(demandMode ? [...PURCHASE_REQUEST_FAST_READ_TABLES, "usdt_demands"] : PURCHASE_REQUEST_FAST_READ_TABLES);
+  const { db, fromFullCache, rawListings } = await readDbForCriticalTradeMutation(demandMode ? [...PURCHASE_REQUEST_FAST_READ_TABLES, "usdt_demands"] : PURCHASE_REQUEST_FAST_READ_TABLES);
   const demandInput = demandMode ? { buyerId: input.buyerId, demandId: input.usdtDemandId ?? "", offerId: input.usdtDemandOfferId ?? "",
     revision: input.usdtDemandRevision ?? 0, listingId: input.listingId, amount: input.usdtAmount,
     network: input.receivingNetwork, paymentMethod: input.paymentMethod, currency: input.currency, bankTransferProvider: input.bankTransferProvider } : null;
@@ -11848,9 +11850,77 @@ export async function createPurchaseRequest(input: {
   });
   const businessMs = Date.now() - businessStartedAt;
   const writeStartedAt = Date.now();
+  // Check the locked database version before timestamp-based merging can
+  // hide a winning edit from a host whose wall clock runs behind.
+  const validatePurchaseListing = (snapshot: AlphaExchangeDb) => {
+    const canonicalListing = snapshot.marketplaceListings.find((candidate) => candidate.id === input.listingId);
+    assertWiseTradeSnapshotCurrent(snapshot, canonicalListing, request);
+    const listingTermsChanged = !canonicalListing
+      || canonicalListing.sellerId !== listing.sellerId
+      || canonicalListing.updatedAt !== listing.updatedAt
+      || canonicalListing.status !== listing.status
+      || canonicalListing.activeTradeRequestId !== listing.activeTradeRequestId
+      || canonicalListing.availableAmount !== listing.availableAmount
+      || canonicalListing.minimumTrade !== listing.minimumTrade
+      || canonicalListing.maximumTrade !== listing.maximumTrade
+      || canonicalListing.price !== listing.price
+      || canonicalListing.currency !== listing.currency
+      || canonicalListing.network !== listing.network
+      || canonicalListing.bankAccountId !== listing.bankAccountId
+      || canonicalListing.bankTransferProvider !== listing.bankTransferProvider
+      || canonicalListing.wiseAccountId !== listing.wiseAccountId
+      || canonicalListing.bankName !== listing.bankName
+      || JSON.stringify(resolveListingPaymentMethods(canonicalListing.paymentMethods, canonicalListing.paymentMethod))
+        !== JSON.stringify(listingPaymentMethods);
+    if (listingTermsChanged) {
+      throw new TradeBlockedError(
+        "LISTING_CHANGED",
+        "This listing changed while your request was being submitted. Reopen it and review the latest terms.",
+        undefined,
+        { guard: "canonical-listing-terms-at-commit", listingId: input.listingId },
+      );
+    }
+    if (!canListingReceiveRequests(canonicalListing)) {
+      throw new TradeBlockedError(
+        "LISTING_UNAVAILABLE",
+        "This listing is no longer available for a new buyer.",
+        undefined,
+        { guard: "canonical-listing-open-at-commit", listingId: input.listingId },
+      );
+    }
+    assertSellerTradeCapacity(snapshot, canonicalListing, requestedUsdtAmount, request.id);
+    if (listingAmountIssue(canonicalListing, requestedUsdtAmount, listingUnreservedAmount(snapshot, canonicalListing, request.id))) {
+      throw new TradeBlockedError(
+        "LISTING_AMOUNT_CHANGED",
+        "The available amount or trade limits changed. Reopen the listing and choose an amount within the latest limits.",
+        undefined,
+        { guard: "canonical-listing-amount-at-commit", listingId: input.listingId },
+      );
+    }
+    return canonicalListing;
+  };
   await writeDb(db, {
     selectedTables: demandMode ? [...PURCHASE_REQUEST_CREATE_TABLES, "usdt_demands", "listings"] : PURCHASE_REQUEST_CREATE_TABLES,
     cacheResult: fromFullCache,
+    // Compare the original stored fields to the row under lock. UI defaults
+    // for legacy limits must never obscure a concurrent change.
+    purchaseListingGuard: {
+      id: input.listingId,
+      validate: (locked) => {
+        const original = rawListings.find(row => row.id === input.listingId);
+        if (!locked || !original || locked.id !== original.id || locked.sellerId !== original.sellerId
+          || locked.minimumTrade !== original.minimumTrade || locked.maximumTrade !== original.maximumTrade
+          || locked.availableAmount !== original.availableAmount || locked.activeTradeRequestId !== original.activeTradeRequestId
+          || locked.status !== original.status || locked.price !== original.price || locked.currency !== original.currency) {
+          throw new TradeBlockedError(
+            "LISTING_CHANGED",
+            "This listing changed while your request was being submitted. Reopen it and review the latest terms.",
+            undefined,
+            { guard: "locked-listing-at-commit", listingId: input.listingId },
+          );
+        }
+      },
+    },
     // A quote may change while the canonical trade is prepared or waiting for
     // another local write. Refresh outside the lock, then validate both prices
     // and the source expiry again in the commit guards below.
@@ -11900,6 +11970,7 @@ export async function createPurchaseRequest(input: {
           { guard: "latest-listing-participants-at-commit", listingId: input.listingId },
         );
       }
+      validatePurchaseListing(snapshot);
     },
     // Two tabs, a mobile-network retry, or two Vercel instances can validate
     // the same buyer snapshot before either request commits. Re-check the
@@ -11907,50 +11978,7 @@ export async function createPurchaseRequest(input: {
     // so concurrent submissions cannot exceed three slots or duplicate a seller.
     validateBeforeCommit: (snapshot) => {
       if (demandInput && demandMarket) commitDemandMatch(snapshot, demandInput, demandMarket, request);
-      const canonicalListing = snapshot.marketplaceListings.find((candidate) => candidate.id === input.listingId);
-      assertWiseTradeSnapshotCurrent(snapshot, canonicalListing, request);
-      const listingTermsChanged = !canonicalListing
-        || canonicalListing.sellerId !== listing.sellerId
-        || canonicalListing.updatedAt !== listing.updatedAt
-        || canonicalListing.status !== listing.status
-        || canonicalListing.activeTradeRequestId !== listing.activeTradeRequestId
-        || canonicalListing.availableAmount !== listing.availableAmount
-        || canonicalListing.minimumTrade !== listing.minimumTrade
-        || canonicalListing.maximumTrade !== listing.maximumTrade
-        || canonicalListing.price !== listing.price
-        || canonicalListing.currency !== listing.currency
-        || canonicalListing.network !== listing.network
-        || canonicalListing.bankAccountId !== listing.bankAccountId
-        || canonicalListing.bankTransferProvider !== listing.bankTransferProvider
-        || canonicalListing.wiseAccountId !== listing.wiseAccountId
-        || canonicalListing.bankName !== listing.bankName
-        || JSON.stringify(resolveListingPaymentMethods(canonicalListing.paymentMethods, canonicalListing.paymentMethod))
-          !== JSON.stringify(listingPaymentMethods);
-      if (listingTermsChanged) {
-        throw new TradeBlockedError(
-          "LISTING_CHANGED",
-          "This listing changed while your request was being submitted. Reopen it and review the latest terms.",
-          undefined,
-          { guard: "canonical-listing-terms-at-commit", listingId: input.listingId },
-        );
-      }
-      if (!canListingReceiveRequests(canonicalListing)) {
-        throw new TradeBlockedError(
-          "LISTING_UNAVAILABLE",
-          "This listing is no longer available for a new buyer.",
-          undefined,
-          { guard: "canonical-listing-open-at-commit", listingId: input.listingId },
-        );
-      }
-      assertSellerTradeCapacity(snapshot, canonicalListing, requestedUsdtAmount, request.id);
-      if (listingAmountIssue(canonicalListing, requestedUsdtAmount, listingUnreservedAmount(snapshot, canonicalListing, request.id))) {
-        throw new TradeBlockedError(
-          "LISTING_AMOUNT_CHANGED",
-          "The available amount or trade limits changed. Reopen the listing and choose an amount within the latest limits.",
-          undefined,
-          { guard: "canonical-listing-amount-at-commit", listingId: input.listingId },
-        );
-      }
+      const canonicalListing = validatePurchaseListing(snapshot);
 
       assertBuyerRequestCapacity(snapshot, input.buyerId, canonicalListing.sellerId, request.id);
 

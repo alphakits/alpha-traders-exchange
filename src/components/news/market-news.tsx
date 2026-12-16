@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import type { BriefItem, BriefTopic } from "@/lib/intelligence/brief";
 import { hebrew, hebrewHeadline, marketLabel, type Language } from "./story-language";
-import { isCurrentAlert, localDay } from "@/lib/intelligence/news-policy";
+import { BREAKING_WINDOW, isCurrentAlert, localDay } from "@/lib/intelligence/news-policy";
 import type { Board } from "@/lib/intelligence/member-board";
 import { EventResult } from "../intelligence/event-result";
 import { HighImpactTicker } from "./high-impact-ticker";
@@ -122,10 +122,16 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
     let timer:ReturnType<typeof setTimeout>;
     let active:AbortController|undefined;
     let locked=false;
+    let nextAt=0;
+    let retryAt=0;
+    let lastStarted=-Infinity;
+    const stories=url.includes("view=week")||url.includes("view=breaking");
     const cancel=()=>{clearTimeout(timer);active?.abort();active=undefined;};
     const lock=()=>{locked=true;deny(true);cancel();setSnapshot(undefined);setStatus("locked");setBusy(false);};
     async function read(){
       if(locked||document.hidden||active||!url)return;
+      clearTimeout(timer);
+      lastStarted=Date.now();
       const request=new AbortController();
       active=request;
       setBusy(true);
@@ -137,6 +143,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         if(res.status===401||res.status===403||res.status===404){lock();return;}
         if(!res.ok){
           wait=Math.max(30_000,Math.min(600_000,Number(res.headers.get("retry-after"))*1000||0));
+          retryAt=Date.now()+wait;
           throw Error();
         }
         const data:Board=await res.json();
@@ -146,6 +153,8 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           url.includes("view=markets")?"quotes" in data&&Array.isArray(data.quotes):
           url.includes("view=calendar")?"calendar" in data&&Array.isArray(data.calendar):"stories" in data&&Array.isArray(data.stories)))throw Error();
         const at=Date.now();
+        // Keep visible stories on a 20s cadence without overlapping slow reads.
+        if(stories)wait=Math.max(8_000,20_000-Math.max(0,at-lastStarted));
         setSnapshot(prev=>{
           const changes=new Map<string,number>();
           if(prev?.url===url&&"stories" in prev.data&&"stories" in data){
@@ -165,16 +174,29 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         clearTimeout(timeout);
         if(active===request){
           active=undefined;setBusy(false);
+          nextAt=Date.now()+wait;
           timer=setTimeout(read,wait);
         }
       }
     }
-    const resume=()=>{cancel();if(!document.hidden)void read();};
+    // A restore can fire visibility, pageshow, online and focus in one burst.
+    // Keep an active request and respect the server's retry window.
+    const resume=()=>{
+      if(document.hidden){cancel();setBusy(false);return;}
+      if(!url||locked||active)return;
+      clearTimeout(timer);
+      const delay=Math.max(retryAt,lastStarted+2_000)-Date.now();
+      if(delay>0)timer=setTimeout(read,delay);
+      else void read();
+    };
+    const focus=()=>{if(!document.hidden&&Date.now()>=nextAt)resume();};
+    const restore=(event:PageTransitionEvent)=>{if(event.persisted)resume();};
     const hide=()=>{cancel();setSnapshot(undefined);setStatus("loading");};
     window.addEventListener("alpha-auth-signed-out",lock);
     window.addEventListener("online",resume);
     window.addEventListener("pagehide",hide);
-    window.addEventListener("pageshow",resume);
+    window.addEventListener("pageshow",restore);
+    window.addEventListener("focus",focus);
     document.addEventListener("visibilitychange",resume);
     void read();
     return ()=>{
@@ -182,7 +204,8 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       window.removeEventListener("alpha-auth-signed-out",lock);
       window.removeEventListener("online",resume);
       window.removeEventListener("pagehide",hide);
-      window.removeEventListener("pageshow",resume);
+      window.removeEventListener("pageshow",restore);
+      window.removeEventListener("focus",focus);
       document.removeEventListener("visibilitychange",resume);
     };
   },[url,revision,lockedOut,deny]);
@@ -216,11 +239,12 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [revision,setRevision]=useState(0);
   const [now,setNow]=useState<number>();
   useEffect(()=>{
-    const update=()=>setNow(Date.now());
+    const update=()=>{if(!document.hidden)setNow(Date.now());};
     update();
     const timer=setInterval(update,30_000);
     document.addEventListener("visibilitychange",update);
-    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",update)};
+    window.addEventListener("focus",update);
+    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",update);window.removeEventListener("focus",update)};
   },[]);
   const days=now?newsWeek(now,previous):[];
   const selected=day!==undefined&&days.slice(0,7).includes(day)?day:undefined;
@@ -253,6 +277,14 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const available=breaking
     ? status==="ok"&&!week?.delayed ? week?.stories.filter(i=>isCurrentAlert(i,Math.max(now??0,snapshot?.at??0)))??[] : []
     : week?.stories??[];
+  // Expire at source time + the policy window, even while the next read is pending.
+  const deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW))
+    :view==="week"&&!archive&&now?end:Infinity;
+  useEffect(()=>{
+    if(!Number.isFinite(deadline))return;
+    const expiry=setTimeout(()=>{if(!document.hidden)setNow(Date.now());},Math.max(0,deadline-Date.now()));
+    return ()=>clearTimeout(expiry);
+  },[deadline]);
   const items=available.slice(0,maximum);
   const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(he?"he":ar?"ar":"en-GB",options);
   const short=(stamp:number)=>fmt(stamp,{month:"short",day:"numeric"});

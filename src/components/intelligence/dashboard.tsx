@@ -330,6 +330,7 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
       </> : <p>Worker limits unavailable.</p>}
       <p>Worker heartbeat · {stamp(stats.workerAt)} UTC</p>
       <h2>Source health</h2>
+      <p>For RSS feeds, the check gap measures the time between successful reads. The latest publication is the newest dated item in that feed. A quiet source can have an older headline even when checks succeed.</p>
       {!health.length && <p>No source checks available.</p>}
       {[...health].sort((a,b)=>b.failures-a.failures || Number(overdue(b,now))-Number(overdue(a,now))).map(h=><article key={h.name}>
         <div className={s.line}><h3 dir="auto">{h.name}</h3>
@@ -339,6 +340,11 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
         <dl className={s.pairs}>
           <div><dt>Last success · UTC</dt><dd>{stamp(h.lastSuccess)}</dd></div>
           <div><dt>Next attempt · UTC</dt><dd>{stamp(h.nextAttempt)}</dd></div>
+          {h.refreshFloorSec != null && Number.isFinite(h.refreshFloorSec) && h.refreshFloorSec>0 && <>
+            <div><dt>Feed minimum</dt><dd>{h.refreshFloorSec} s</dd></div>
+            <div><dt>Last check gap</dt><dd>{h.pollGapSec!=null && Number.isFinite(h.pollGapSec) && h.pollGapSec>=0 ? h.pollGapSec+" s" : "Unavailable"}</dd></div>
+            <div><dt>Latest publication · UTC</dt><dd>{stamp(h.latestPublication??null)}</dd></div>
+          </>}
           <div><dt>Requests</dt><dd>{h.requests}</dd></div>
           <div><dt>Ingest</dt><dd>{(h.bytes/1e6).toFixed(2)} MB</dd></div>
         </dl>

@@ -4562,6 +4562,7 @@ export class AlphaExchangeRepository {
        * state instead of allowing status-rank merging to choose a winner.
        */
       validateLatestBeforeCommit?: (snapshot: AlphaExchangeDb) => void;
+      purchaseListingGuard?: { id: string; validate: (locked: MarketplaceListing | undefined) => void };
       /**
        * For a narrowly scoped security-sensitive mutation, rebuilds the
        * candidate from the latest canonical snapshot while the advisory lock
@@ -4693,6 +4694,14 @@ export class AlphaExchangeRepository {
               || !/function .*pg_advisory_xact_lock.*does not exist/i.test(error.message)) throw error;
           }
 
+          // Some listing writers do not advance runtime_meta. Lock this row
+          // until commit even if the snapshot version appears unchanged.
+          const guard = options?.purchaseListingGuard;
+          if (guard) {
+            const locked = await queryWithLogging(client,
+              "select payload from alpha_exchange.listings where id = $1 for share", [guard.id]);
+            guard.validate(fromPayloadRows<MarketplaceListing>(locked.rows)[0]);
+          }
           const loadedVersion = getVersion(db);
           const currentMeta = await queryWithLogging(client,
             "select version::text as version from alpha_exchange.runtime_meta where singleton = true",

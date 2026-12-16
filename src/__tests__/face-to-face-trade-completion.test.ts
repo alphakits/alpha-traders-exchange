@@ -1492,6 +1492,30 @@ describe("guided cash-trade completion", () => {
     return createPurchaseRequest({ buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Ready Buyer", usdtAmount: "250", buyerReceivingWalletAddress: "0x7088a120cde7351dbf3e7831a9da3f74058c89a0", receivingNetwork: "BEP20", paymentMethod: "Cardless ATM Withdrawal", bankName: "Bank Hapoalim", cardlessWithdrawalCode: "482913", cardlessVerificationKind: "date_of_birth", cardlessVerificationValue: "25/08/1995", cardlessIlsAmount: "800", ...overrides });
   }
 
+  it.each([
+    ["minimum", { minimumTrade: "250.000001" }],
+    ["maximum", { maximumTrade: "249.999999" }],
+    ["inventory", { availableAmount: "249.999999" }],
+  ] as const)("checks committed stock despite an older writer clock (%s)", async (_field, change) => {
+    const repository = await getAlphaExchangeRepository();
+    const save = repository.saveSnapshot.bind(repository);
+    const spy = vi.spyOn(repository, "saveSnapshot").mockImplementationOnce(async (incoming, options) => {
+      const latest = currentSnapshot() as AlphaExchangeDb & { __runtimeVersion: number };
+      const listing = latest.marketplaceListings[0];
+      // Version is authoritative when another server's wall clock runs behind.
+      Object.assign(listing, change, { updatedAt: new Date(Date.parse(listing.updatedAt) - 1000).toISOString() });
+      latest.__runtimeVersion += 1;
+      return save(incoming, options);
+    });
+    try {
+      await expect(readyRequest()).rejects.toMatchObject({ code: "LISTING_CHANGED" });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(currentSnapshot().purchaseRequests).toHaveLength(0);
+      expect(currentSnapshot().notifications).toHaveLength(0);
+      expect(currentSnapshot().marketplaceListings[0]).toMatchObject(change);
+    } finally { spy.mockRestore(); }
+  });
+
   function confirmPreparedCode(requestId: string) {
     return updatePurchaseRequestStatus({ requestId, actorUserId: BUYER_ID, actorRole: "buyer",
       nextStatus: "payment_sent", usePreparedCardlessDetails: true, clientOperationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" });
