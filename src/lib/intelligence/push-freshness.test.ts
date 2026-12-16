@@ -23,6 +23,38 @@ const item = (title: string, age: number | null, extra: Partial<Signal> = {}) =>
 };
 const pending = async () => (await db.query("select kind from alpha_intelligence.outbox order by kind")).rows;
 
+const report = (url:string, title:string, age=30000, source="Al Jazeera") =>
+  item(title,age,{source,url,kind:"report",category:"politics"});
+const storyUrl="https://www.aljazeera.com/news/2026/12/16/fixture";
+it("retains first detection, publication and identity for index and RSS headline edits",async()=>{
+  const stored=report(storyUrl+"?ref=feed","First account");
+  expect(await persistEvents(client,[stored])).toBe(1);
+  expect(await persistEvents(client,[report(storyUrl+"#update","A corrected headline")])).toBe(0);
+  expect((await db.query("select id, payload->>'publishedAt' as published, payload->>'detectedAt' as detected from alpha_intelligence.events")).rows)
+    .toEqual([{id:stored.id,published:stored.publishedAt,detected:stored.detectedAt}]);
+  expect(await pending()).toHaveLength(1);
+});
+it("never re-alerts an edited initial article or merges distinct article paths",async()=>{
+  const a=report(storyUrl,"First report");
+  const b=report(storyUrl+"/","Corrected report");
+  expect(await persistEvents(client,[a,b],true)).toBe(1);
+  expect(await persistEvents(client,[b])).toBe(0);
+  expect(await pending()).toEqual([]);
+  expect(await persistEvents(client,[report(storyUrl+"-other","Other release")])).toBe(1);
+});
+it("deduplicates BBC tracking variants and DW localized slugs, leaving separate sources alone",async()=>{
+  const bbc="https://www.bbc.co.uk/news/articles/c123456789ab";
+  const dw="https://www.dw.com/en/name/a-12345678";
+  expect(await persistEvents(client,[report(bbc,"Original",10000,"BBC World"),report(dw,"Article",9000,"DW World")])).toBe(2);
+  expect(await persistEvents(client,[report(bbc+"?x=1","Correction",13000,"BBC Business"),report(dw.replace("name","slug"),"Changed",8000,"DW World")])).toBe(0);
+  expect(await persistEvents(client,[item("New primary notice",10000)])).toBe(1);
+});
+it("does not reinsert a pruned article from an old feed tail as newly detected news",async()=>{
+  expect(await persistEvents(client,[report(storyUrl,"Last month",31*86400000)])).toBe(0);
+  expect(await persistEvents(client,[report(storyUrl+"-2","A real delay",3600000)])).toBe(1);
+});
+
+
 beforeAll(async () => {
   await db.exec(`create schema alpha_intelligence;
     create table alpha_intelligence.events(id text primary key,detected timestamptz,feed_at timestamptz,latency bigint,payload jsonb);

@@ -9,7 +9,7 @@ const feeds: Feed[] = [
   ["Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", 60, "macro"],
   ["Fed speeches", "https://www.federalreserve.gov/feeds/speeches.xml", 90, "macro"],
   ["Fed testimony", "https://www.federalreserve.gov/feeds/testimony.xml", 300, "macro"],
-  ["ECB", "https://www.ecb.europa.eu/rss/press.html", 120, "macro"],
+  ["ECB", "https://www.ecb.europa.eu/rss/press.html", 60, "macro"],
   ["Bank of Japan", "https://www.boj.or.jp/en/rss/whatsnew.xml", 180, "macro"],
   ["Bank of England", "https://www.bankofengland.co.uk/rss/news", 3600, "macro"],
   ["Bank of Canada", "https://www.bankofcanada.ca/content_type/press-releases/feed/", 180, "macro"],
@@ -17,8 +17,8 @@ const feeds: Feed[] = [
   ["Swiss National Bank", "https://www.snb.ch/public/rss/en/news", 180, "macro"],
   ["HKMA releases", "https://www.hkma.gov.hk/eng/other-information/rss/rss_press-release.xml", 1800, "macro"],
   ["HKMA speeches", "https://www.hkma.gov.hk/eng/other-information/rss/rss_speeches.xml", 900, "macro"],
-  ["European Commission", "https://ec.europa.eu/commission/presscorner/api/rss?language=en", 300, "politics"],
-  ["BIS", "https://www.bis.org/doclist/all_pressrels.rss", 600, "regulation"],
+  ["European Commission", "https://ec.europa.eu/commission/presscorner/api/rss?language=en", 180, "politics"],
+  ["BIS", "https://www.bis.org/doclist/all_pressrels.rss", 240, "regulation"],
   ["BIS central bank speeches", "https://www.bis.org/doclist/cbspeeches.rss", 1800, "macro"],
   ["BLS indicators", "https://www.bls.gov/feed/bls_latest.rss", 120, "macro"],
   ["BEA", "https://apps.bea.gov/rss/rss.xml", 1020, "macro", "www.bea.gov"],
@@ -37,8 +37,8 @@ const feeds: Feed[] = [
   ["Chainalysis", "https://www.chainalysis.com/blog/feed/", 1800, "news", undefined, "report"],
   ["BleepingComputer", "https://www.bleepingcomputer.com/feed/", 600, "security", undefined, "report"],
   ["CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/", 300, "news", undefined, "report"],
-  ["Kraken status", "https://status.kraken.com/history.rss", 240, "security"],
-  ["Coinbase status", "https://status.coinbase.com/history.rss", 240, "security"],
+  ["Kraken status", "https://status.kraken.com/history.rss", 120, "security"],
+  ["Coinbase status", "https://status.coinbase.com/history.rss", 120, "security"],
 ];
 
 const xml = new XMLParser({ processEntities: false, parseTagValue: false, maxNestedTags: 32 });
@@ -234,15 +234,57 @@ function trumpX(token: string): Poller {
   } };
 }
 
+// Public, publisher-listed English news indexes often carry a new article
+// before it enters the slower RSS edition. Both use the same report source.
+// Read only the fixed index, never an address obtained from the XML.
+function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:number):Poller {
+  const aj=source==="Al Jazeera";
+  const host=new URL(endpoint).hostname;
+  const path=aj ? /^\/(?:news|economy|features)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+\/?$/
+    : /^\/en\/[a-z\d-]+\/a-\d{7,9}$/;
+  return {name:source+" news index",intervalSec,rss:true,timelyNews:true,async poll(read){
+    let refreshFloorSec=intervalSec;
+    const body=await read(endpoint,undefined,undefined,seconds=>{
+      if(Number.isSafeInteger(seconds)&&seconds>0)refreshFloorSec=Math.max(refreshFloorSec,Math.min(seconds,31_536_000));
+    });
+    const set=parseFeed(body,atom).urlset;
+    if(set?.["@_xmlns"]!=="http://www.sitemaps.org/schemas/sitemap/0.9" ||
+       set?.["@_xmlns:news"]!=="http://www.google.com/schemas/sitemap-news/0.9")
+      throw new Error("Invalid news index");
+    const rows=Array.isArray(set.url)?set.url:[set.url];
+    const cutoff=Date.now()-3*3600000;
+    let valid=false;
+    const signals:Signal[]=[];
+    for(const row of rows.slice(0,2000)){
+      const news=row?.["news:news"];
+      const outlet=news?.["news:publication"];
+      if(outlet?.["news:language"]!=="en"||outlet?.["news:name"]!==(aj?"Al Jazeera":"Deutsche Welle"))continue;
+      const url=article(row?.loc,host);
+      if(!url||!path.test(url.slice(("https://"+host).length)))continue;
+      // lastmod is an edit time and cannot make an old article fresh.
+      const publishedAt=publication(news["news:publication_date"]);
+      const headline=plain(news["news:title"]);
+      if(!publishedAt||!headline||headline.length>500)continue;
+      valid=true;
+      if(Date.parse(publishedAt)>=cutoff)signals.push({source,headline,url,category:"politics",kind:"report",publishedAt});
+    }
+    if(!valid)throw new Error("No valid publisher articles");
+    signals.sort((a,b)=>Date.parse(b.publishedAt!)-Date.parse(a.publishedAt!));
+    return {signals:signals.slice(0,40),refreshFloorSec};
+  }};
+}
+
 export function newsPollers(): Poller[] {
   const token = process.env.INTELLIGENCE_X_BEARER;
   return [
+    newsIndex("Al Jazeera","https://www.aljazeera.com/news-sitemap.xml",120),
+    newsIndex("DW World","https://www.dw.com/en/news-sitemap.xml",150),
     ...feeds.map(feed => ({...checked(feed[0], feed[1], feed[2], (body, floor) => rss(body, feed, floor), true),
       timelyNews: feed[2] <= 300 })),
     {...checked("White House", "https://www.whitehouse.gov/news/", 300, whiteHouse), timelyNews: true},
-    {...checked("US Treasury", "https://home.treasury.gov/news/press-releases", 300, treasury), timelyNews: true},
+    {...checked("US Treasury", "https://home.treasury.gov/news/press-releases", 180, treasury, true), timelyNews: true},
     checked("US Trade Representative", "https://ustr.gov/about-us/policy-offices/press-office/press-releases", 600, tradeRepresentative),
-    checked("UK OFSI", ofsi, 900, financialSanctions),
+    checked("UK OFSI", ofsi, 300, financialSanctions, true),
     checked("US Treasury OFAC", "https://ofac.treasury.gov/recent-actions", 600, html => listing(html, false)),
     checked("CFTC", "https://www.cftc.gov/PressRoom/PressReleases", 600, html => listing(html, true)),
     bluesky("apnews.com", "did:plc:a67zdrt4nl2tv2qojpngogbq"),

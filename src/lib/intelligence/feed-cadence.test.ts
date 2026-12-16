@@ -13,7 +13,8 @@ it.each([
   ["Al Jazeera",300],["ESMA",300],["BleepingComputer",600],
   ["Federal Reserve",60],["BBC Business",900],["BBC World",900],
   ["CoinDesk",300],["SEC releases",120],["SEC statements",180],
-  ["Bank of Canada",180],["Swiss National Bank",180],["Bank of England",3600],["BEA",1020],
+  ["ECB",60],["European Commission",180],["BIS",240],["Kraken status",120],["Coinbase status",120],
+  ["US Treasury",180],["UK OFSI",300],["Bank of Canada",180],["Swiss National Bank",180],["Bank of England",3600],["BEA",1020],
 ] as const)("avoids quiet-period drift for %s with budget headroom", (name,seconds)=>{
   const p=poller(name);
   expect(successDelay(p,100,low,time)).toBe(seconds*1000);

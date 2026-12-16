@@ -1,0 +1,54 @@
+// @vitest-environment node
+import { expect, it, vi } from "vitest";
+import { newsPollers } from "./news";
+
+const now = Date.now();
+const at = new Date(now-60_000).toISOString();
+const address = "https://www.aljazeera.com/news/2026/12/16/test-story";
+const row=(url=address, stamp=at, media="Al Jazeera", lang="en", title="Economic outlook") =>
+  '<url><loc>'+url+'</loc><lastmod>'+new Date().toISOString()+'</lastmod>'+
+  '<news:news><news:publication><news:name>'+media+'</news:name><news:language>'+lang+'</news:language></news:publication>'+
+  '<news:publication_date>'+stamp+'</news:publication_date><news:title>'+title+'</news:title></news:news></url>';
+const xml=(items:string)=>'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">'+items+'</urlset>';
+const poller=(s="Al Jazeera")=>newsPollers().find(p=>p.name===s+" news index")!;
+
+it("uses the publisher's date and link, never a modification time or a confirmed status",async()=>{
+  const read=vi.fn(async()=>xml(row()));
+  const p=poller();
+  const data=await p.poll(read);
+  expect(read.mock.calls[0]).toContain("https://www.aljazeera.com/news-sitemap.xml");
+  expect(data.signals).toEqual([{source:"Al Jazeera",publishedAt:at,url:address,kind:"report",category:"politics",headline:"Economic outlook"}]);
+  expect(data.refreshFloorSec).toBe(120);
+});
+it("only accepts dated English DW articles on the vetted host",async()=>{
+  const url="https://www.dw.com/en/sample/a-12345678";
+  const data=await poller("DW World").poll(async()=>xml(row(url,at,"Deutsche Welle")+row()+row(url,at,"Deutsche Welle","de")+row(url.replace("/a-","/v-"),at,"Deutsche Welle")));
+  expect(data.signals).toHaveLength(1);
+  expect(data.signals?.[0]).toMatchObject({source:"DW World",url,publishedAt:at,kind:"report"});
+});
+it.each([
+  row(address.replace(".com",".com.example.org")),row(address+"?q=1"),row(address.replace("/news/","/sports/")),
+  row(address.replace("https:","http:")),row(address,"2026-10-19"),row(address,new Date(now+7200000).toISOString()),
+  row(address,at,"Other"),row(address,at,"Al Jazeera","ar"),row(address,at,"Al Jazeera","en",""),
+])("rejects malformed or out-of-scope records %#",async invalid=>{
+  await expect(poller().poll(async()=>xml(invalid))).rejects.toThrow();
+});
+it("requires a real news namespace and rejects declarations",async()=>{
+  const p=poller();
+  await expect(p.poll(async()=>xml(row()).replace("sitemap-news","other"))).rejects.toThrow();
+  await expect(p.poll(async()=>"<!DOCTYPE test>"+xml(row()))).rejects.toThrow();
+});
+it("keeps an idle publisher healthy without replaying old headlines, honors cache minimums",async()=>{
+  const data=await poller().poll(async(_url,_headers,_body,onCache)=>{
+    onCache?.(420);return xml(row(address,new Date(now-86400000).toISOString()));
+  });
+  expect(data.signals).toEqual([]);
+  expect(data.refreshFloorSec).toBe(420);
+});
+it("uses newest first, limits volume, and leaves the existing RSS route in place",async()=>{
+  const body=xml(Array.from({length:48},(_,i)=>row(address+"-"+i,new Date(now-(50-i)*1000).toISOString())).join(""));
+  const data=await poller().poll(async()=>body);
+  expect(data.signals).toHaveLength(40);
+  expect(data.signals?.[0].url).toBe(address+"-47");
+  expect(newsPollers().find(p=>p.name==="Al Jazeera")?.intervalSec).toBe(300);
+});

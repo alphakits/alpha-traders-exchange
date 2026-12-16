@@ -97,16 +97,28 @@ export class Engine {
   }
   private async poll(p:Poller,h:Health){
     const id=this.id;
+    // A parse or storage failure must not bypass a publisher's minimum.
+    let retryFloor=p.intervalSec;
+    const remember=(seconds?:number)=>{
+      if(p.rss && seconds!==undefined && Number.isSafeInteger(seconds) && seconds>0)
+        retryFloor=Math.max(retryFloor,Math.min(seconds,31_536_000));
+    };
+    remember(h.refreshFloorSec);
     this.active++;
     try{
       const read=this.http.reader(h,()=>this.live(id));
       const {refreshFloorSec,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
-        const body=await read(...args);
+        const [url,headers,bodyText,cacheFloor]=args;
+        const body=await read(url,headers,bodyText,cacheFloor ? seconds=>{
+          remember(seconds);
+          cacheFloor(seconds);
+        } : undefined);
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         return body;
       });
       if(!this.live(id))return;
+      remember(refreshFloorSec);
       const detected=Date.now();
       const fingerprint=hash(JSON.stringify(data));
       const changed=fingerprint!==this.seen.get(p.name);
@@ -123,7 +135,12 @@ export class Engine {
           item.publishedAt && (!latest || item.publishedAt>latest) ? item.publishedAt : latest,null);
       }
       this.success(h,successDelay(p,empty,this.meter,Date.now(),refreshFloorSec));
-    }catch(e){if(this.live(id))await this.fail(h,e,p.intervalSec*1000);}
+    }catch(e){
+      if(this.live(id)){
+        if(p.rss)h.refreshFloorSec=retryFloor;
+        await this.fail(h,e,retryFloor*1000);
+      }
+    }
     finally{this.active--;this.busy.delete(p.name);}
   }
   private quiet=new Map<string,number>();

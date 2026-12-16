@@ -47,9 +47,66 @@ export const signalDeadline = `(detected + interval '15 minutes' - greatest(coal
 
 const eligible = `case d.sensitivity when 'maximum' then true when 'moderate' then severity <> 'early-signal'
   when 'high' then severity in ('high','critical') else severity = 'critical' end`;
+// Only article routes with immutable publisher identifiers qualify. Never
+// collapse rolling bulletins, exchange incidents, measurements or official
+// releases. Keep the existing event ID, original detection and device state.
+function articleKey(source:string,link:string) {
+  let url:URL;
+  try {url=new URL(link);}catch{return null;}
+  if(url.protocol!=="https:"||url.port||url.username||url.password)return null;
+  const path=url.pathname.replace(/\/$/,"");
+  if(source==="DW World"&&url.hostname==="www.dw.com"&&/^\/en\/[a-z\d-]+\/a-\d{7,9}$/.test(path))
+    return "dw:"+path.split("/").at(-1);
+  if((source==="BBC World"||source==="BBC Business")&&url.hostname==="www.bbc.co.uk"&&/^\/news\/articles\/[a-z\d]{12,13}$/.test(path))
+    return "bbc:"+path;
+  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:news|economy|features)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path))
+    return "aj:"+path;
+  if(source==="CoinDesk"&&url.hostname==="www.coindesk.com"&&/^\/[a-z\d-]+\/\d{4}\/\d{2}\/\d{2}\/[a-z\d-]+$/.test(path))
+    return "cd:"+path;
+  return null;
+}
+
+async function firstReports(db:PoolClient,rows:IntelEvent[]) {
+  const sources=new Set<string>();
+  const articles=new Map<string,IntelEvent>();
+  const other:IntelEvent[]=[];
+  for(const event of rows){
+    if(event.kind!=="report"||event.latencyMs===null){other.push(event);continue;}
+    const key=articleKey(event.source,event.url);
+    if(!key){other.push(event);continue;}
+    // A feed tail can outlive the 30-day event retention window.
+    if(event.latencyMs>=30*86400000)continue;
+    if(articles.has(key))continue;
+    articles.set(key,event);
+    sources.add(event.source);
+    if(key.startsWith("bbc:")){sources.add("BBC World");sources.add("BBC Business");}
+  }
+  if(!articles.size)return other;
+  // saveBatch owns this transaction. Serialize just competing report writes
+  // so concurrent RSS and index readers cannot both win on an edited title.
+  await db.query("select pg_advisory_xact_lock(1095520329, 1852143475)");
+  // Bound returned data to the requested articles. DW can change the
+  // localized slug but the final article number remains the same.
+  const paths=Array.from(articles.values(),event=>new URL(event.url).pathname.replace(/\/$/,""));
+  const endings=paths.map(path=>path.split("/").at(-1));
+  const prior=await db.query<{source:string;url:string}>(`
+    select distinct payload->>'source' as source,
+      rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/') as url
+    from alpha_intelligence.events
+    where payload->>'kind'='report' and payload->>'source'=any($1::text[]) and latency is not null
+      and detected >= now()-interval '30 days'
+      and split_part(rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/'),'/',-1)=any($2::text[])`,
+      [[...sources],endings]);
+  for(const old of prior.rows){
+    const key=articleKey(old.source,old.url);
+    if(key)articles.delete(key);
+  }
+  return other.concat([...articles.values()]);
+}
+
 export async function persistEvents(db:PoolClient, rows:IntelEvent[], initial=false) {
   const events=new Map<string,IntelEvent>();
-  for (const e of rows) {
+  for (const e of await firstReports(db,rows)) {
     const old=events.get(e.id);
     if(old) old.sources=[...new Set([...old.sources,...e.sources])];
     else events.set(e.id,e);

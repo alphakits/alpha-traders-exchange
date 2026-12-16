@@ -143,14 +143,22 @@ export class Transport {
           "User-Agent":"AlphaIntelligence/1.0 (+https://www.alphatraders.co.il)",...headers,...(rpcBody!==undefined?{"Content-Type":"application/json"}:{}),
           ...(cached?{"If-None-Match":cached.etag}:{})}});
       });
+      const control=response.headers.get("cache-control")??"";
+      const noStore=/(?:^|,)\s*no-store\s*(?:,|$)/i.test(control);
+      if(noStore)this.cache.delete(key);
       let lifetime:number|undefined;
       if(onCacheLifetime && (response.ok || response.status===304)){
-        const control=response.headers.get("cache-control")??"";
         const age=control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i);
         if(age && !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(control))lifetime=Number(age[1]);
         // A 304 can omit the unchanged representation's cache metadata.
         if(response.status===304 && !control)lifetime=cached?.lifetime;
-        if(lifetime!==undefined)onCacheLifetime(lifetime);
+        // Keep the full lifetime for a later 304. Only this HTTP response
+        // has aged. The configured interval and the XML TTL still apply.
+        if(lifetime!==undefined){
+          const raw=response.headers.get("age")??"";
+          const elapsed=/^\d+$/.test(raw)?Number(raw):0;
+          onCacheLifetime(Math.max(0,lifetime-(Number.isSafeInteger(elapsed)?elapsed:0)));
+        }
         if(cached && response.status===304)cached.lifetime=lifetime;
       }
       if(response.status===304&&cached)return cached.body;
@@ -177,7 +185,7 @@ export class Transport {
       this.cache.delete(key);
       // The White House news listing can exceed 200 kB. It is a single fixed URL.
       const limit=url==="https://www.whitehouse.gov/news/"?400000:200000;
-      if(rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body,lifetime});
+      if(!noStore&&rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body,lifetime});
       return body;
     };
   }
