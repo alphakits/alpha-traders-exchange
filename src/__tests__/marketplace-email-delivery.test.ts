@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as outbox from "@/lib/marketplace-email-outbox";
 import {
   buildMarketplaceEmail,
   sendMarketplaceEmail,
@@ -20,6 +21,7 @@ const payload: MarketplaceEmailPayload = {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -43,6 +45,62 @@ describe("marketplace email delivery", () => {
     expect(email.html).toContain('lang="ar" dir="rtl"');
     expect(email.html).toContain('lang="en" dir="ltr"');
   });
+
+  it.each(["", "#chat", "#trade-receipt"])("preserves a generated room ID containing phone-like digits with suffix %s", suffix => {
+    const actionPath = "/trade-room/purchase-deadbeef-0011-4321-8123-deadbeefface" + suffix;
+    const message = { en: "Call 0501234567", ar: "اتصل 0501234567" };
+    const mail = buildMarketplaceEmail({ ...payload, actionPath, message });
+    for (const locale of ["en", "ar"]) {
+      const expected = `https://www.alphatraders.co.il/${locale}${actionPath}`;
+      expect(mail.text).toContain(expected);
+      expect(mail.html).toContain(`href="${expected}"`);
+    }
+    expect(mail.html + mail.text).not.toContain("0501234567");
+    const unsafe = buildMarketplaceEmail({ ...payload, actionPath: actionPath + "?phone=0501234567" });
+    expect(unsafe.html + unsafe.text).not.toContain("0501234567");
+  });
+
+  it.each([
+    ["trade_accepted", {}, ["accepted"]],
+    ["trade_accepted", { acceptedWithPreparedWithdrawal: true }, ["payment_sent"]],
+    ["trade_cancelled", {}, ["cancelled"]],
+    ["trade_rejected", {}, ["declined"]],
+    ["trade_terms_updated", { tradeProposal: { id: "proposal", status: "pending" } }, ["pending", "accepted"]],
+    ["trade_terms_updated", { tradeProposal: { id: "proposal", status: "pending", partialDelivery: true } },
+      ["funds_received", "usdt_release_pending", "usdt_sent"]],
+  ] as const)("binds %s with %j to its eligible stages", async (event, metadata, statuses) => {
+    vi.stubEnv("RESEND_API_KEY", "synthetic-key");
+    vi.stubEnv("EMAIL_FROM", "Alpha <notifications@example.test>");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const queue = vi.spyOn(outbox, "enqueueMarketplaceEmail").mockResolvedValue({ ok: true, queued: true });
+    const idempotencyKey = event === "trade_terms_updated"
+      ? "trade-terms:request-1:proposal:pending:buyer"
+      : `trade-lifecycle:request-1:${event}:buyer`;
+    await sendMarketplaceEmail({ ...payload, event, ...metadata, recipientId: "buyer", recipientLocale: "en",
+      to: "buyer@example.test", idempotencyKey });
+    expect(queue).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: "request-1", recipientId: "buyer", requiredTradeStatuses: statuses, idempotencyKey,
+    }), expect.any(Function));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["/trade-room/..", "/trade-room/request%2Fother", "/trade-room/request-1/extra", "/trade-room/request-1?view=history"])(
+    "does not queue or transmit a lifecycle email for an ambiguous room link %s", async actionPath => {
+      vi.stubEnv("RESEND_API_KEY", "synthetic-key");
+      vi.stubEnv("EMAIL_FROM", "Alpha <notifications@example.test>");
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const queue = vi.spyOn(outbox, "enqueueMarketplaceEmail").mockResolvedValue({ ok: true, queued: true });
+      const result = await sendMarketplaceEmail({
+        ...payload, actionPath, recipientId: "buyer", recipientLocale: "en", to: "buyer@example.test",
+        idempotencyKey: "trade-lifecycle:request-1:trade_accepted:buyer",
+      });
+      expect(result).toMatchObject({ ok: false, reason: "invalid_trade_destination" });
+      expect(queue).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("supports the dedicated seller prestige promotion email event", () => {
     const email = buildMarketplaceEmail({

@@ -75,8 +75,9 @@ function synchronizeNotices(db: AlphaExchangeDb, request: PurchaseRequest, summa
     if (n.relatedRequestId !== request.id && (!request.tradeId || n.relatedTradeId !== request.tradeId)) continue;
     if (Date.parse(n.createdAt) < completion) continue;
     if (n.tradeSnapshot?.requestId === request.id) {
+      // Both device queues key deliveries by updatedAt. Refresh the displayed
+      // amounts without turning the old receipt into another completion alert.
       n.tradeSnapshot = { ...n.tradeSnapshot, usdtAmount: summary.after.usdtAmount, fiatAmount: summary.after.fiatAmount };
-      n.updatedAt = at;
     }
     // A prior generated instruction quoting the old fee must not remain actionable.
     if (!n.archivedAt && (n.reason === "commission_payment_due" || n.title === "Seller commission created"

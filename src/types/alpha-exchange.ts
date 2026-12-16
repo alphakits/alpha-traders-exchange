@@ -694,6 +694,8 @@ export interface AlphaExchangeNotification {
   eventKey?: string;
   /** Explicit user acknowledgement, separate from automatic incident resolution. */
   acknowledgedAt?: string;
+  /** This inbox revision was manually restored to unread, with no new push event. */
+  manualUnreadAt?: string;
   /** Hidden owner-alert acknowledgement retained after explicit deletion. */
   deletedAt?: string;
   demandEmail?: { demandId: string; offerId?: string; revision: number; state: "pending" | "queued" | "suppressed" };

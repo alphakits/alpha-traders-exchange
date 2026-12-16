@@ -14,6 +14,7 @@ import {
   getPremiumSellerProfile,
   getTradeRoomData,
   invalidateAlphaExchangeStoreCache,
+  markNotificationReadState,
   openTradeDispute,
   resolveTradeDisputeByAdmin,
   reportSeller,
@@ -427,6 +428,37 @@ describe("Trade content policy", () => {
     expect(alerts.map((entry) => entry.userId).sort()).toEqual([BUYER_ID, SELLER_ID].sort());
     expect(alerts.every((entry) => entry.state === "unread" && !entry.isRead && entry.whatsappChannelOnly !== true)).toBe(true);
     expect(alerts.every((entry) => entry.whatsappEvent === "trade_update" && entry.relatedRequestId === REQUEST_ID)).toBe(true);
+  });
+
+  it("keeps a second dispute in the same room separate from acknowledged notices and exact retries", async () => {
+    snapshot().purchaseRequests[0]!.status = "payment_sent";
+    reloadStoreFromSnapshot();
+    const cycle = async (reason: string) => {
+      const open = { purchaseRequestId: REQUEST_ID, openedByUserId: BUYER_ID, reason };
+      const dispute = await openTradeDispute(open);
+      expect((await openTradeDispute(open)).id).toBe(dispute.id);
+      const resolve = { disputeId: dispute.id, actorUserId: OWNER_ID, actorRole: "owner" as const, resolutionNotes: "Review complete" };
+      await resolveTradeDisputeByAdmin(resolve);
+      await resolveTradeDisputeByAdmin(resolve);
+    };
+
+    await cycle("Payment needs review");
+    const first = snapshot().notifications.filter(n => n.category === "dispute");
+    expect(first).toHaveLength(5);
+    for (const n of first) await markNotificationReadState({ userId: n.userId, notificationId: n.id, isRead: true });
+    vi.mocked(publishRealtimeEvent).mockClear();
+    await cycle("Please review the new receipt");
+
+    const all = snapshot().notifications.filter(n => n.category === "dispute");
+    const fresh = all.filter(n => !n.isRead);
+    expect(all.filter(n => n.isRead).map(n => n.id).sort()).toEqual(first.map(n => n.id).sort());
+    expect(fresh.filter(n => n.title === "Dispute opened").map(n => n.userId).sort()).toEqual([OWNER_ID, BUYER_ID, SELLER_ID].sort());
+    expect(fresh.filter(n => n.title === "Dispute review resolved").map(n => n.userId).sort()).toEqual([BUYER_ID, SELLER_ID].sort());
+    expect(fresh.filter(n => n.userId !== OWNER_ID).every(n => n.relatedRequestId === REQUEST_ID && n.actionHref === `/trade-room/${REQUEST_ID}`)).toBe(true);
+    expect(new Set(all.map(n => n.eventKey)).size).toBe(10);
+    const published = publishRealtimeEvent.mock.calls.flatMap(([event]) => event.type === "notification.created"
+      && event.payload.notification.category === "dispute" ? [event.payload.notification.id] : []);
+    expect(published.sort()).toEqual(fresh.map(n => n.id).sort());
   });
 
   it("publishes no dispute notice when persistence fails and publishes each committed notice once after retry", async () => {

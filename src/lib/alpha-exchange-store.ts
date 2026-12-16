@@ -696,6 +696,7 @@ export function sanitizeNotificationForClient(notification: AlphaExchangeNotific
   delete clientNotification.eventKey;
   delete clientNotification.deletedAt;
   delete clientNotification.acknowledgedAt;
+  delete clientNotification.manualUnreadAt;
   return clientNotification;
 }
 
@@ -5604,6 +5605,7 @@ function pushNotification(
         whatsappChannelOnly: channelOnly || undefined,
         archivedAt: nextState === "archived" ? createdAt : undefined,
         acknowledgedAt: nextState === "unread" ? undefined : duplicate.acknowledgedAt,
+        manualUnreadAt: undefined,
         updatedAt: nowIsoAfter(duplicate.updatedAt ?? duplicate.createdAt, createdAt),
       });
       db.notifications[duplicateIndex] = updated;
@@ -6056,7 +6058,18 @@ export function publishCompletedTradeCorrection(before: AlphaExchangeDb, after: 
   const oldNotices = new Map(before.notifications.map(item => [item.id, item]));
   for (const notification of after.notifications) {
     const prior = oldNotices.get(notification.id);
-    if (notification.whatsappChannelOnly || (prior && notification.updatedAt === prior.updatedAt)) continue;
+    if (notification.whatsappChannelOnly) continue;
+    if (!prior && request.completedTradeCorrectionId && notification.relatedRequestId === requestId
+      && (notification.userId === request.buyerId || notification.userId === request.sellerId)
+      && notification.eventKey === `trade-correction:${request.completedTradeCorrectionId}:${notification.userId}`) {
+      publishNotificationPublicationWithRealtime({ type: "notification.created", notification }, event =>
+        publishCommittedMutationEvent({ ...event, recipientUserId: notification.userId }));
+      continue;
+    }
+    // Archive and snapshot refreshes update open inboxes without a device alert.
+    if (prior && notification.updatedAt === prior.updatedAt
+      && notification.tradeSnapshot?.usdtAmount === prior.tradeSnapshot?.usdtAmount
+      && notification.tradeSnapshot?.fiatAmount === prior.tradeSnapshot?.fiatAmount) continue;
     publishCommittedMutationEvent({ type: prior ? "notification.updated" : "notification.created",
       recipientUserId: notification.userId, payload: { notification } });
   }
@@ -13335,7 +13348,14 @@ export async function postTradeRoomMessage(input: {
   const committedResult = committed as CommittedTradeRoomMessage | null;
   if (!committedResult) throw new Error("Failed to save message.");
   const sseStartedAt = Date.now();
+  // Only a nonparticipant owner has a second committed recipient. The sender's
+  // account role alone cannot establish that the message addressed both sides.
+  const notificationRecipientUserIds = new Set<string>();
   if (committedResult.created) {
+    notificationRecipientUserIds.add(committedResult.recipientUserId);
+    if (committedResult.ownerNotificationPublication) {
+      notificationRecipientUserIds.add(committedResult.ownerNotificationPublication.notification.userId);
+    }
     publishCommittedMutationEvent({
       type: "trade.message_created",
       payload: {
@@ -13351,6 +13371,7 @@ export async function postTradeRoomMessage(input: {
     message: committedResult.message,
     created: committedResult.created,
     notificationRecipientUserId: committedResult.recipientUserId,
+    notificationRecipientUserIds: [...notificationRecipientUserIds],
     notificationRecipientRole: committedResult.participantSide === "buyer" ? "seller" as const : "buyer" as const,
     senderParticipantRole: committedResult.participantSide,
     trade: committedResult.trade,
@@ -14081,9 +14102,15 @@ async function uploadTradeEvidenceAttempt(
       "usdt_sent",
     ]).has(nextRequest.status)
   ) {
+    // Exact upload retries returned above. Each committed replacement gets its
+    // own timeline entry, even if a participant restores a previous receipt.
+    const recipientId = input.side === "buyer" ? request.sellerId : request.buyerId;
+    const uploadEntry = nextRequest.timeline[nextRequest.timeline.length - 1];
     const publication = pushNotification(db, {
-      userId: input.side === "buyer" ? request.sellerId : request.buyerId,
+      userId: recipientId,
       category: "trade",
+      forceInApp: true,
+      eventKey: `trade-evidence:${uploadEntry.id}:${recipientId}`,
       title: "Trade evidence updated",
       message: "New evidence is available in your active Trade Room.",
       relatedRequestId: request.id,
@@ -19318,6 +19345,7 @@ export async function markNotificationReadState(input: { userId: string; notific
       const updated = enrichNotification(snapshot, {
         ...item, isRead: input.isRead, state, archivedAt: undefined,
         acknowledgedAt: input.isRead ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+        manualUnreadAt: input.isRead ? undefined : acknowledgedAt,
       });
       committedNotifications.push(updated);
       if (item.id === target.id) committedNotification = updated;
@@ -19359,6 +19387,7 @@ export async function updateNotificationState(input: { userId: string; notificat
       const updated = enrichNotification(snapshot, {
         ...item, state, isRead: state !== "unread", archivedAt: state === "archived" ? acknowledgedAt : undefined,
         acknowledgedAt: state !== "unread" ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+        manualUnreadAt: state === "unread" ? acknowledgedAt : undefined,
       });
       committedNotifications.push(updated);
       if (item.id === target.id) committedNotification = updated;
@@ -19716,8 +19745,10 @@ export async function openTradeDispute(input: {
       const ownerPublication = pushNotification(snapshot, {
         userId: adminUser.id,
         category: "dispute",
+        eventKey: `trade-dispute:${dispute.id}:opened:admin:${adminUser.id}`,
         title: "Dispute opened",
         message: `Dispute opened for trade ${dispute.tradeId}.`,
+        relatedRequestId: request.id,
         relatedTradeId: dispute.tradeId,
         relatedHref: adminPurchaseRequestsDestination(request.id),
         actionHref: adminPurchaseRequestsDestination(request.id),
@@ -19737,9 +19768,11 @@ export async function openTradeDispute(input: {
     const buyerPublication = pushNotification(snapshot, {
       userId: request.buyerId,
       category: "dispute",
+      eventKey: `trade-dispute:${dispute.id}:opened:participant:${request.buyerId}`,
       forceInApp: true,
       title: "Dispute opened",
       message: `A dispute was opened for trade ${dispute.tradeId}.`,
+      relatedRequestId: request.id,
       relatedTradeId: dispute.tradeId,
       relatedHref: requestDetailsHref(request.id),
       whatsappEvent: "trade_update",
@@ -19748,9 +19781,11 @@ export async function openTradeDispute(input: {
     const sellerPublication = pushNotification(snapshot, {
       userId: request.sellerId,
       category: "dispute",
+      eventKey: `trade-dispute:${dispute.id}:opened:participant:${request.sellerId}`,
       forceInApp: true,
       title: "Dispute opened",
       message: `A dispute was opened for trade ${dispute.tradeId}.`,
+      relatedRequestId: request.id,
       relatedTradeId: dispute.tradeId,
       relatedHref: requestDetailsHref(request.id),
       whatsappEvent: "trade_update",
@@ -19846,6 +19881,7 @@ export async function resolveTradeDisputeByAdmin(input: {
       const publication = pushNotification(snapshot, {
         userId,
         category: "dispute",
+        eventKey: `trade-dispute:${dispute.id}:resolved:participant:${userId}`,
         title: "Dispute review resolved",
         message: "An admin resolved the dispute review. Reopen the Trade Room for the next permitted action.",
         relatedRequestId: request.id,
