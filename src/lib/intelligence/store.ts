@@ -34,8 +34,15 @@ export const visibleEvent = `(payload->>'category' is distinct from 'liquidation
   or (jsonb_typeof(payload->'notionalUsdt')='number' and payload->'notionalUsdt' >= '1000000'::jsonb
     and payload->>'severity' in ('high','critical')))`;
 
-// A late arrival consumes part of the freshness window. For an undated
-// publication the worker only knows when it detected the observation.
+// A late arrival consumes part of the freshness window. Recheck publication
+// against the same device generation at enqueue and claim, including old rows.
+// An observed chain log or mempool sample can have an identity but no block time.
+export const freshSignal = `(not (payload ? 'backfill') and detected>=d.enrolled and (
+  (latency between 0 and 900000 and detected-latency*interval '1 millisecond'>=d.enrolled)
+  or (latency is null and payload->>'publishedAt' is null
+    and payload->>'category' in ('whale','stablecoin','flows')
+    and payload->>'externalId' ~* '^(btc:[a-f0-9]{64}|eth:0x[a-f0-9]{64}:[0-9]+(:removed)?)$')
+))`;
 export const signalDeadline = `(detected + interval '15 minutes' - greatest(coalesce(latency,0),0) * interval '1 millisecond')`;
 
 const eligible = `case d.sensitivity when 'maximum' then true when 'moderate' then severity <> 'early-signal'
@@ -67,10 +74,9 @@ export async function persistEvents(db:PoolClient, rows:IntelEvent[], initial=fa
     select id,case when payload->>'category'='health' then 'health' else 'signal' end,${signalDeadline},severity,d.enrolled
     from candidates c cross join alpha_intelligence.active_device d
     where detected>=d.enrolled and ${signalDeadline}>now() and ${visibleEvent} and (payload->>'category'='health' or ${eligible}) and
-      (payload->>'category'='health' or (latency between 0 and 900000)
-        or (not $2 and payload->>'publishedAt' is null))
+      (payload->>'category'='health' or ${freshSignal})
     on conflict do nothing
-  ) select count(*)::int n from candidates`,[JSON.stringify([...events.values()].map(e=>initial?{...e,backfill:true}:e)),initial]);
+  ) select count(*)::int n from candidates`,[JSON.stringify([...events.values()].map(e=>initial?{...e,backfill:true}:e))]);
   return result.rows[0].n as number;
 }
 

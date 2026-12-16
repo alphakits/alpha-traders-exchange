@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import webpush from "web-push";
 import type { Pool } from "pg";
 import { browserPushConfiguration, parseBrowserPushSubscription, pushHash } from "../push-signing";
-import { signalDeadline, visibleEvent } from "./store";
+import { freshSignal, signalDeadline, visibleEvent } from "./store";
 import { retryAfter } from "./transport";
 
 // A provider's Retry-After covers the entire active subscription, including
@@ -20,7 +20,7 @@ const claim = `with candidate as (
   and (o.kind in ('signal','test','health') or exists (
     select from alpha_intelligence.calendar cal where cal.source=o.schedule_source and cal.id=o.schedule_id
     and cal.at=o.scheduled_at and cal.at>now() and cal.payload->>'major'='true' and cal.payload->>'actual' is null))
-  and (o.kind<>'signal' or (e.id is not null and ${visibleEvent}))
+  and (o.kind<>'signal' or (e.id is not null and ${visibleEvent} and ${freshSignal}))
   and (o.kind<>'signal' or d.sensitivity='maximum' or
     (d.sensitivity='moderate' and severity<>'early-signal') or
     (d.sensitivity='high' and severity in ('high','critical')) or severity='critical')

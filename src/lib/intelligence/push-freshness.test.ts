@@ -1,0 +1,139 @@
+// @vitest-environment node
+import { PGlite } from "@electric-sql/pglite";
+import type { Pool, PoolClient } from "pg";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { eventFor, persistEvents } from "./store";
+import { deliver } from "./delivery";
+import type { Signal } from "./types";
+
+vi.mock("../push-signing", () => ({
+  browserPushConfiguration: () => ({}),
+  parseBrowserPushSubscription: () => ({}),
+  pushHash: (id: string) => id,
+}));
+
+const db = new PGlite();
+const client = db as unknown as PoolClient;
+const pool = db as unknown as Pool;
+const item = (title: string, age: number | null, extra: Partial<Signal> = {}) => {
+  const now = Date.now();
+  return eventFor({headline:title, category:"news", kind:"official", source:"Synthetic",
+    url:"https://example.test/release", publishedAt:age===null ? null : new Date(now-age).toISOString(),
+    ...extra}, now);
+};
+const pending = async () => (await db.query("select kind from alpha_intelligence.outbox order by kind")).rows;
+
+beforeAll(async () => {
+  await db.exec(`create schema alpha_intelligence;
+    create table alpha_intelligence.events(id text primary key,detected timestamptz,feed_at timestamptz,latency bigint,payload jsonb);
+    create table alpha_intelligence.active_device(enrolled timestamptz,subscription jsonb,sensitivity text);
+    create table alpha_intelligence.outbox(id text primary key,kind text,expires timestamptz,enrolled timestamptz,
+      severity text,queued timestamptz default now(),attempts int default 0,available timestamptz default now(),
+      status text default 'pending',schedule_source text,schedule_id text,scheduled_at timestamptz);
+    create table alpha_intelligence.runtime(lease_id uuid,lease_until timestamptz,push_after timestamptz,
+      push_generation timestamptz,push_claim uuid);
+    create table alpha_intelligence.calendar(source text,id text,at timestamptz,payload jsonb);`);
+}, 30000);
+afterAll(async () => { await db.close(); });
+beforeEach(async () => {
+  await db.exec(`truncate alpha_intelligence.events,alpha_intelligence.active_device,
+    alpha_intelligence.runtime,alpha_intelligence.outbox;
+    insert into alpha_intelligence.active_device values(now()-interval '2 minutes','{}','maximum');
+    insert into alpha_intelligence.runtime default values;`);
+});
+
+it("retains a recent initial import in history without sending it on first sight or replay", async () => {
+  const story = item("Imported release", 30000);
+  expect(await persistEvents(client,[story],true)).toBe(1);
+  expect(await persistEvents(client,[story])).toBe(0);
+  expect(await pending()).toEqual([]);
+});
+
+it("keeps untimed, future, stale and pre-enrollment stories off the device", async () => {
+  const stories = [item("No time", null),item("Future", -60000),item("Stale", 930000),
+    item("Before enrollment", 180000),item("Day alone", null,{publishedAt:"2026-01-01"}),
+    item("Missing report time", null,{kind:"report"}),item("No social time", null,{kind:"social",category:"social"})];
+  expect(await persistEvents(client,stories)).toBe(stories.length);
+  expect(await pending()).toEqual([]);
+});
+
+it("rechecks historical queued rows at claim time before any provider call", async () => {
+  await persistEvents(client,[item("Imported",2000)],true);
+  await persistEvents(client,[item("Missing",null),item("Before enrollment",200000)]);
+  await db.exec(`insert into alpha_intelligence.outbox(id,kind,expires,enrolled,severity)
+    select id,'signal',now()+interval '10 minutes',enrolled,'critical'
+    from alpha_intelligence.events cross join alpha_intelligence.active_device on conflict do nothing`);
+  expect(await pending()).toHaveLength(3);
+  const send = vi.fn();
+  await deliver(pool,send);
+  expect(send).not.toHaveBeenCalled();
+  expect((await db.query("select sum(attempts)::int attempts from alpha_intelligence.outbox")).rows).toEqual([{attempts:0}]);
+});
+
+it("delivers a fresh item once through a fake provider and honors preference changes", async () => {
+  const story = item("Current release", 2000);
+  await persistEvents(client,[story,story]);
+  await persistEvents(client,[story]);
+  expect(await pending()).toEqual([{kind:"signal"}]);
+  const send = vi.fn();
+  await db.exec("update alpha_intelligence.active_device set sensitivity='critical'; update alpha_intelligence.outbox set severity='moderate'");
+  await deliver(pool,send);
+  expect(send).not.toHaveBeenCalled();
+  await db.exec("update alpha_intelligence.active_device set sensitivity='maximum'");
+  await deliver(pool,send);
+  await deliver(pool,send);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect((await db.query("select attempts,status from alpha_intelligence.outbox")).rows).toEqual([{attempts:1,status:"accepted"}]);
+});
+
+it("preserves live chain observations and health alerts but suppresses imported chain samples", async () => {
+  const sample = {kind:"report",category:"whale",externalId:"btc:"+"a".repeat(64)} as const;
+  await persistEvents(client,[item("Initial sample",null,{...sample, externalId:"btc:"+"b".repeat(64)})],true);
+  await persistEvents(client,[item("Live sample",null,sample), item("Health",1000,{kind:"system",category:"health"})]);
+  expect(await pending()).toEqual([{kind:"health"},{kind:"signal"}]);
+  const send = vi.fn();
+  await deliver(pool,send);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("leaves renewed registrations, disabled devices and expired alerts alone", async () => {
+  const send = vi.fn();
+  await persistEvents(client,[item("First registration",2000)]);
+  await db.exec("update alpha_intelligence.active_device set enrolled=now()-interval '30 seconds'");
+  await deliver(pool,send);
+  await persistEvents(client,[item("Second registration",2000)]);
+  await db.exec("update alpha_intelligence.outbox set expires=now()-interval '1 second'");
+  await deliver(pool,send);
+  await persistEvents(client,[item("Disabled",2000)]);
+  await db.exec("delete from alpha_intelligence.active_device");
+  await deliver(pool,send);
+  expect(send).not.toHaveBeenCalled();
+  expect(await pending()).toHaveLength(3);
+});
+
+it("respects schedule changes while allowing device tests and current reminders", async () => {
+  await db.exec(`insert into alpha_intelligence.calendar values
+    ('fixture','new',now()+interval '3 minutes','{"major":true}'),
+    ('fixture','past',now()+interval '3 minutes','{"major":true,"actual":5}');
+    insert into alpha_intelligence.outbox(id,kind,expires,enrolled,schedule_source,schedule_id,scheduled_at)
+    select id,'5',at,enrolled,source,id,at from alpha_intelligence.calendar cross join alpha_intelligence.active_device;
+    insert into alpha_intelligence.outbox(id,kind,expires,enrolled)
+    select 'check','test',now()+interval '2 minutes',enrolled from alpha_intelligence.active_device`);
+  const send=vi.fn();
+  await deliver(pool,send);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect((await db.query("select id from alpha_intelligence.outbox where status='accepted' order by id")).rows)
+    .toEqual([{id:"check"},{id:"new"}]);
+});
+
+it("accepts live chain removals and rejects malformed IDs or undated daily comparisons",async () => {
+  await persistEvents(client,[
+    item("Removed",null,{kind:"report",category:"flows",externalId:"eth:0x"+"a".repeat(64)+":1:removed"}),
+    item("Bad ID",null,{kind:"report",category:"flows",externalId:"eth:0xabc"}),
+    item("Reference",null,{kind:"measurement",category:"price",externalId:"daily:EUR:2026-01-01"}),
+  ]);
+  expect(await pending()).toEqual([{kind:"signal"}]);
+  const send=vi.fn();
+  await deliver(pool,send);
+  expect(send).toHaveBeenCalledTimes(1);
+});
