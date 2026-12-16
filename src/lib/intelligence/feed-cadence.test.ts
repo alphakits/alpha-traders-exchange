@@ -10,7 +10,7 @@ const poller=(name:string)=>newsPollers().find(x=>x.name===name)!;
 afterEach(()=>vi.restoreAllMocks());
 
 it.each([
-  ["Al Jazeera",300],["ESMA",300],["BleepingComputer",600],
+  ["Al Jazeera",300],["ESMA",180],["BleepingComputer",240],["UK FCA",300],
   ["Federal Reserve",60],["BBC Business",900],["BBC World",900],
   ["CoinDesk",300],["SEC releases",120],["SEC statements",180],
   ["ECB",60],["European Commission",180],["BIS",240],["Kraken status",120],["Coinbase status",120],
@@ -62,4 +62,26 @@ it("retains a longer publisher cache lifetime on a conditional 304",async()=>{
   expect((await p.poll(read)).refreshFloorSec).toBe(900);
   expect(send.mock.calls[1][1].headers["If-None-Match"]).toBe('"v1"');
   expect(t.meter.bytes).toBe(Buffer.byteLength(xml("1")));
+});
+
+// Sampled publisher cache lifetimes and ages, plus a near-expiry case. The local interval must
+// not start the entire cache lifetime again on an already-aged response.
+it.each([
+  ["BleepingComputer","www.bleepingcomputer.com",600,116,484],
+  ["BleepingComputer","www.bleepingcomputer.com",600,291,309],
+  ["BleepingComputer","www.bleepingcomputer.com",600,599,240],
+  ["ESMA","www.esma.europa.eu",300,262,180],
+  ["UK FCA","www.fca.org.uk",900,219,681],
+] as const)("rechecks %s on %s after max-age %i with Age %i and minimum wait %i",async(name,host,maxAge,age,expected)=>{
+  const p=poller(name);
+  for(const [ttl,elapsed,wait] of [["0",age,expected],["0",0,maxAge],["30",age,1800]] as const){
+    const body=xml(ttl).replace("www.aljazeera.com",host);
+    const send=vi.fn().mockResolvedValue(new Response(body,{headers:{
+      "Cache-Control":"public, max-age="+maxAge,Age:String(elapsed)
+    }}));
+    const data=await p.poll(new Transport(new Meter(),send).reader(sourceHealth(p.name)));
+    expect(data.signals?.length).toBe(1);
+    expect(data.refreshFloorSec).toBe(wait);
+    expect(successDelay(p,100,low,time,data.refreshFloorSec)).toBe(wait*1000);
+  }
 });

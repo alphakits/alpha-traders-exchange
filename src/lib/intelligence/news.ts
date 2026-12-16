@@ -4,6 +4,8 @@ import type { Category, Poller, Signal } from "./types";
 
 // Fixed destinations only. Article links are data for the owner, never follow-up requests.
 // Respect the advertised RSS TTL where present (BoE, BBC, CoinDesk and BEA).
+// These local minima apply in addition to the remaining HTTP freshness.
+// Do not duplicate a CDN max-age here or an aged response waits twice.
 type Feed = [name: string, url: string, seconds: number, category: Category, articleHost?: string, kind?: "report" | "official"];
 const feeds: Feed[] = [
   ["Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml", 60, "macro"],
@@ -26,8 +28,8 @@ const feeds: Feed[] = [
   ["SEC statements", "https://www.sec.gov/news/speeches-statements.rss", 180, "regulation"],
   ["SEC trading suspensions", "https://www.sec.gov/enforcement-litigation/trading-suspensions/rss", 300, "regulation"],
   ["SEC litigation", "https://www.sec.gov/enforcement-litigation/litigation-releases/rss", 600, "regulation"],
-  ["ESMA", "https://www.esma.europa.eu/rss.xml", 300, "regulation"],
-  ["UK FCA", "https://www.fca.org.uk/news/rss.xml", 900, "regulation"],
+  ["ESMA", "https://www.esma.europa.eu/rss.xml", 180, "regulation"],
+  ["UK FCA", "https://www.fca.org.uk/news/rss.xml", 300, "regulation"],
   ["UN peace and security", "https://news.un.org/feed/subscribe/en/news/topic/peace-and-security/feed/rss.xml", 600, "politics", undefined, "report"],
   ["BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", 900, "politics", "www.bbc.co.uk", "report"],
   ["BBC Business", "https://feeds.bbci.co.uk/news/business/rss.xml", 900, "news", "www.bbc.co.uk", "report"],
@@ -35,7 +37,7 @@ const feeds: Feed[] = [
   ["Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", 300, "politics", undefined, "report"],
   ["SlowMist", "https://slowmist.medium.com/feed", 3600, "security", undefined, "report"],
   ["Chainalysis", "https://www.chainalysis.com/blog/feed/", 1800, "news", undefined, "report"],
-  ["BleepingComputer", "https://www.bleepingcomputer.com/feed/", 600, "security", undefined, "report"],
+  ["BleepingComputer", "https://www.bleepingcomputer.com/feed/", 240, "security", undefined, "report"],
   ["CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/", 300, "news", undefined, "report"],
   ["Kraken status", "https://status.kraken.com/history.rss", 120, "security"],
   ["Coinbase status", "https://status.coinbase.com/history.rss", 120, "security"],
