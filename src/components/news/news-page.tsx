@@ -60,8 +60,8 @@ function WeekDays({ start, today, locale, grouped, pinned, onJump }: {
   );
 }
 
-export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = false }: {
-  locale: NewsLocale; initialFeed: NewsFeed; initialNow: number; eventId?: string; embedded?: boolean;
+export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = false, loadOnMount = false }: {
+  locale: NewsLocale; initialFeed: NewsFeed; initialNow: number; eventId?: string; embedded?: boolean; loadOnMount?: boolean;
 }) {
   const isAr = locale === "ar";
   const Heading = embedded ? "h2" : "h1";
@@ -84,6 +84,7 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
   const [timeZone, setTimeZone] = useState("Asia/Jerusalem");
   const [deviceZone, setDeviceZone] = useState("Asia/Jerusalem");
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
+  const [initializing, setInitializing] = useState(loadOnMount);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshFeedback, setRefreshFeedback] = useState<RefreshFeedback | null>(null);
@@ -143,13 +144,14 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
       } finally {
         clearTimeout(timeout);
         inFlight = false;
-        if (!disposed) setRefreshing(false);
+        if (!disposed) { setRefreshing(false); setInitializing(false); }
       }
     }
     const onVisible = () => { if (document.visibilityState === "visible") { setNow(Date.now()); void refresh(); } };
     if (embedded) setNow(mountedAt);
     let firstCheck: ReturnType<typeof setTimeout> | undefined;
     if (refreshKey > 0) void refresh(true);
+    else if (loadOnMount) void refresh();
     else if (embedded) {
       const remaining = lastCheckStartedAt + cadence() - mountedAt;
       if (remaining <= 0) void refresh();
@@ -176,7 +178,7 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [embedded, initialNow, eventId, refreshKey, locale, router]);
+  }, [embedded, loadOnMount, initialNow, eventId, refreshKey, locale, router]);
 
   const weekly = feed.mode === "weekly";
   const stale = feed.status === "stale" || (feed.updatedAt !== null && now - Date.parse(feed.updatedAt) > newsFeedStaleAfterMs(feed));
@@ -219,6 +221,8 @@ export function NewsPage({ locale, initialFeed, initialNow, eventId, embedded = 
     }
     setScrollTarget(null);
   }, [scrollTarget, filter]);
+
+  if (initializing) return <p className={styles.empty} role="status">{isAr ? "جارٍ تحميل أخبار الدولار…" : "Loading USD news…"}</p>;
 
   const emptyMessages: Record<Filter, string> = isAr ? {
     week: "لا توجد أحداث اقتصادية مدرجة لهذا الأسبوع.",

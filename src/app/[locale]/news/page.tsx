@@ -37,11 +37,17 @@ export default async function NewsRoute({ params, searchParams }: {
     const destination = `/${language}/news${eventId ? `?event=${encodeURIComponent(eventId)}` : ""}`;
     redirect(getSignedOutPageDestination(destination));
   }
-  const feed = await readNewsFeed(now, eventId);
-  if (memberNewsEnabled()) {
+  // The default Today tab does not need the independent USD calendar.
+  // Linked events and the standalone calendar still render on the server.
+  const enabled = memberNewsEnabled();
+  const loadOnMount = enabled && !eventId;
+  const feed = loadOnMount
+    ? { status: "unavailable" as const, updatedAt: null, provider: null, events: [] }
+    : await readNewsFeed(now, eventId);
+  if (enabled) {
     return <NewsHub showTicker staging={process.env.ALPHA_INTELLIGENCE_STAGING === "true"} key={eventId ?? "news"} locale={language} calendarFirst={!!eventId}
       ownerHref={intelligenceOwner(user) ? `/${language}/admin/intelligence` : undefined}>
-      <NewsPage embedded locale={language} initialFeed={feed} initialNow={now} eventId={eventId} />
+      <NewsPage embedded loadOnMount={loadOnMount} locale={language} initialFeed={feed} initialNow={now} eventId={eventId} />
     </NewsHub>;
   }
   return <NewsPage key={eventId ?? "news"} locale={language} initialFeed={feed} initialNow={now} eventId={eventId} />;

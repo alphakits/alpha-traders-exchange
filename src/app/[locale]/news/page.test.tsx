@@ -61,9 +61,13 @@ describe("selected member updates", () => {
     mocks.session.mockResolvedValue({id:"member",role:"admin"});
     const plain = await request();
     expect(plain.props.calendarFirst).toBe(false);
+    expect(mocks.feed).not.toHaveBeenCalled();
+    expect(plain.props.children.props.loadOnMount).toBe(true);
     expect(plain.props.ownerHref).toBeUndefined();
     const linked = await request("te-123");
     expect(linked.props.calendarFirst).toBe(true);
+    expect(mocks.feed).toHaveBeenCalledOnce();
+    expect(linked.props.children.props.loadOnMount).toBe(false);
     expect(linked.props.children.props.eventId).toBe("te-123");
   });
   it("offers a dashboard shortcut only to the verified canonical owner", async () => {

@@ -116,7 +116,7 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
 }
 
 function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
-  const [snapshot,setSnapshot]=useState<{url:string;data:Board;at:number;changes:Map<string,number>}>();
+  const [snapshot,setSnapshot]=useState<{url:string;data:Board;at:number;offset:number;changes:Map<string,number>}>();
   const [status,setStatus]=useState<"loading"|"ok"|"offline"|"locked">("loading");
   const [busy,setBusy]=useState(false);
   const lockedOut=status==="locked";
@@ -168,6 +168,10 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           setStatus("offline");
           return;
         }
+        // Keep retry and snapshot deadlines on the device clock. Convert
+        // publisher instants using this response's own delivery time.
+        const delivered=res.headers?.get("X-Alpha-News-Time")??"";
+        const offset=stories&&/^\d{13}$/.test(delivered)?Number(delivered)-Date.now():0;
         const data:Board=await res.json();
         if(active!==request)return;
         if(typeof data?.delayed!=="boolean"||!(url.includes("view=context")?"releases" in data&&Array.isArray(data.releases)&&Array.isArray(data.agenda):
@@ -188,7 +192,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
             for(const item of data.stories){
               if(hasPlaceholderTime(item.source,item.publishedAt))continue;
               const old=known.get(item.id);
-              const published=Date.parse(item.publishedAt);
+              const published=Date.parse(item.publishedAt)-offset;
               if(!old){
                 // First appearance may be an old article, an import or a page shift.
                 if(!item.lateArrival&&published>=prev.at-10_000&&published<=at&&at-published<60_000)
@@ -199,7 +203,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
                 changes.set(item.id,prev.changes.get(item.id)!);
             }
           }
-          return {data,url,at,changes};
+          return {data,url,at,offset,changes};
         });setStatus("ok");
       }catch{
         if(active===request){
@@ -315,12 +319,13 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const data=snapshot?.data;
   const week=data&&"stories" in data?data:undefined;
   const clock=Math.max(now??0,snapshot?.at??0);
+  const offset=snapshot?.offset??0;
   const fresh=!!snapshot&&!!week&&status==="ok"&&!week.delayed&&clock<snapshot.at+60_000;
   const available=breaking
-    ? fresh ? week?.stories.filter(i=>isCurrentAlert(i,clock))??[] : []
+    ? fresh ? week?.stories.filter(i=>isCurrentAlert(i,clock+offset))??[] : []
     : week?.stories??[];
   // Expire at source time + the policy window, even while the next read is pending.
-  let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW))
+  let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW-offset))
     :view==="week"&&!archive&&now?end:Infinity;
   if(fresh&&snapshot){
     deadline=Math.min(deadline,snapshot.at+60_000);
@@ -341,10 +346,12 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   // A burst of transfers can fill the first screen before a publisher's
   // report arrives. Count the first three towards two recent publisher slots.
   const reports=today&&fresh&&section==="all"&&!high&&!query?available.filter(item=>{
-    const age=clock-Date.parse(item.publishedAt);
+    // Placement alone gets a minute for the server cache, poll and
+    // transfer to cross the five-minute boundary. Badges use source time.
+    const age=clock+offset-Date.parse(item.publishedAt);
     return !item.lateArrival&&publisherTopics.has(item.topic)&&
       (item.status==="confirmed"||item.status==="developing")&&
-      !hasPlaceholderTime(item.source,item.publishedAt)&&age>=0&&age<=5*60_000;
+      !hasPlaceholderTime(item.source,item.publishedAt)&&age>=0&&age<=6*60_000;
   }).slice(0,2).filter(item=>!available.slice(0,3).includes(item)):[];
   const reserved=[...late,...reports];
   const items=reserved.length?[...available.slice(0,3),...reserved,...available.slice(3).filter(i=>!reserved.includes(i))].slice(0,maximum)

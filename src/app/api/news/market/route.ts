@@ -164,11 +164,14 @@ export async function GET(request: Request) {
     if (result === null) return reject(503);
     // The publication window can end during a shared read or while cached.
     // Recheck each delivery without modifying the shared projection.
+    // Stamp the delivery after the shared read, including cache hits.
+    // The device clock may differ from the clock that admitted a story.
+    const now = Date.now();
+    const deliveryHeaders = { ...headers, "X-Alpha-News-Time": String(now) };
     if (typeof result !== "string") {
-      const now = Date.now();
-      return NextResponse.json({ ...result, stories: result.stories.filter(item => isCurrentAlert(item, now)) }, { headers });
+      return NextResponse.json({ ...result, stories: result.stories.filter(item => isCurrentAlert(item, now)) }, { headers: deliveryHeaders });
     }
-    return new NextResponse(result, { headers: { ...headers, "Content-Type": "application/json" } });
+    return new NextResponse(result, { headers: { ...deliveryHeaders, "Content-Type": "application/json" } });
   } catch {
     return reject(503);
   }

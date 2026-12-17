@@ -129,6 +129,7 @@ it("expires individual breaking stories during a shared read and on a hot cache 
     }
     vi.setSystemTime(start+2000);
     const cached=await GET(request("breaking"));
+    expect(cached.headers.get("X-Alpha-News-Time")).toBe(String(start+2000));
     expect(cached.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await cached.json()).toMatchObject({delayed:false,next:null,stories:[{id:rows[0].id}]});
     expect(query).toHaveBeenCalledOnce();

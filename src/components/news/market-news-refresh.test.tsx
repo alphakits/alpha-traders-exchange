@@ -333,3 +333,39 @@ it("keeps recent journalism visible during a burst and preserves all stories and
   fireEvent.click(screen.getByRole("button",{name:"High impact"}));await advance();
   expect(screen.queryByText("Currency report")).toBeNull();
 });
+
+it("keeps an on-time publisher discovery visible when polling crosses five minutes",async()=>{
+  const story=report(4.75);
+  const transfers=Array.from({length:10},(_,i)=>({...report(1),title:"Movement "+i,id:"m"+i,topic:"whale",status:"confirmed"}));
+  const read=vi.fn().mockResolvedValueOnce(reply(transfers)).mockImplementation(async()=>reply([...transfers,story]));
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  expect(screen.queryByText(story.title)).toBeNull();
+  await advance(20000);
+  expect(screen.getAllByRole("article")).toHaveLength(8);
+  expect(screen.getByText(story.title)).toBeTruthy();
+  expect(screen.queryByText("Delayed report")).toBeNull();
+  expect(screen.queryByText("Just updated")).toBeNull();
+  await advance(60000);
+  expect(screen.queryByText(story.title)).toBeNull();
+});
+
+it.each([-120000,960000])("uses delivery time to show and expire confirmed Breaking stories with a %d ms device error",async skew=>{
+  const server=Date.now();
+  vi.setSystemTime(server+skew);
+  const item={...report(0),source:"Federal Reserve",status:"confirmed",confidence:"high",topic:"rates",title:"New rate decision",publishedAt:new Date(server-10000).toISOString()};
+  const ending={...item,id:"ending",title:"Prior rate decision",publishedAt:new Date(server-BREAKING_WINDOW+2500).toISOString()};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>{
+    const res=reply(url.includes("view=breaking")?[item,ending]:[]);
+    res.headers.set("X-Alpha-News-Time",String(server));
+    return res;
+  }));
+  render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance();
+  fireEvent.click(screen.getByRole("button",{name:"Breaking"}));await advance(2499);
+  expect(screen.getByText(item.title)).toBeTruthy();
+  expect(screen.getByText(ending.title)).toBeTruthy();
+  await advance(1);
+  expect(screen.queryByText(ending.title)).toBeNull();
+  expect(screen.getByText(item.title)).toBeTruthy();
+});

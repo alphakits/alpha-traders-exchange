@@ -29,6 +29,16 @@ describe("USD News page", () => {
       expect(fetch).toHaveBeenCalledOnce();
     });
 
+  it("loads the USD calendar when opened without presenting a failed snapshot", async () => {
+    render(<NewsPage embedded loadOnMount locale="en" initialFeed={preparingFeed} initialNow={now} />);
+    expect(screen.getByRole("status").textContent).toContain("Loading USD news");
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith("/api/news",expect.objectContaining({cache:"no-store"}));
+    expect(screen.queryByText(/Loading USD news/)).toBeNull();
+    expect(screen.getAllByText(event.title).length).toBeGreaterThan(0);
+  });
+
   it("uses the time left on a fresh embedded snapshot and pauses in a hidden tab", async () => {
     vi.setSystemTime(now + 16_000);
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
