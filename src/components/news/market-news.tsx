@@ -91,7 +91,7 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
         {lead&&<span className={s.context}>{item.topic==="volume"?
           (he?"ההשוואה היא לממוצע חמש הדקות הקודמות ב־Binance.":ar?"المقارنة بين دقيقة واحدة ومتوسط الدقائق الخمس السابقة على منصة باينانس.":"One minute on Binance compared with the average of the previous five minutes."):
           why}</span>}
-        {!he&&item.status!=="unconfirmed"&&(item.reaction||item.topic==="price")&&<EventResult item={item} ar={ar}/>}
+        {item.status!=="unconfirmed"&&(item.reaction||item.topic==="price")&&<EventResult item={item} ar={ar} he={he}/>}
         <span className={s.credit}><bdi>{item.source}</bdi>
           <span><span className={s.open}>{he?"פרטים":ar?"التفاصيل":"Details"}</span><span className={s.close}>{he?"סגירה":ar?"إغلاق":"Close"}</span><ChevronDown size={16} aria-hidden/></span>
         </span>
@@ -136,7 +136,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
     for(const [k,until] of deadlines)if(until<=Date.now())deadlines.delete(k);
     let retryAt=deadlines.get(key)??0;
     if(retryAt)setStatus("offline");
-    let lastStarted=-Infinity;
+    let lastStarted=-Infinity, consecutiveTimeouts=0;
     const stories=url.includes("view=week")||url.includes("view=breaking");
     const cancel=()=>{clearTimeout(timer);active?.abort();active=undefined;};
     const lock=()=>{locked=true;deny(true);cancel();setSnapshot(undefined);setStatus("locked");setBusy(false);};
@@ -152,6 +152,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       try{
         const res=await fetch(url,{cache:"no-store",credentials:"same-origin",signal:request.signal});
         if(active!==request)return;
+        consecutiveTimeouts=0;
         if(res.status===401||res.status===403||res.status===404){lock();return;}
         if(!res.ok){
           const header=res.headers.get("retry-after")?.trim()??"";
@@ -182,6 +183,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
               !params.has("cursor")&&at-prev.at<60_000){
             const known=new Map(prev.data.stories.map(item=>[item.id,item]));
             for(const item of data.stories){
+              if(hasPlaceholderTime(item.source,item.publishedAt))continue;
               const old=known.get(item.id);
               const published=Date.parse(item.publishedAt);
               if(!old){
@@ -196,7 +198,14 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           }
           return {data,url,at,changes};
         });setStatus("ok");
-      }catch{if(active===request){setStatus("offline");wait=Math.max(wait,30_000);}}
+      }catch{
+        if(active===request){
+          setStatus("offline");
+          // Keep the first timed-out feed on cadence, then back off.
+          wait=stories&&request.signal.aborted&&++consecutiveTimeouts===1?
+            Math.max(8000,20000-Math.max(0,Date.now()-lastStarted)):Math.max(wait,30_000);
+        }
+      }
       finally{
         clearTimeout(timeout);
         if(active===request){
@@ -280,6 +289,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [start,end]=archive?[selected??days[0],days[selected===undefined?7:days.indexOf(selected)+1]]:localDay(now??0);
   const params=new URLSearchParams({view:breaking?"breaking":view});
   if(view==="week"&&!breaking){
+    if(!archive)params.set("today","1");
     params.set("start",String(start));params.set("end",String(end));
     if(high)params.set("high","1");
     if(section!=="all")params.set("topic",section);
@@ -295,7 +305,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [revoked,setRevoked]=useState(false);
   const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked);
   // Archive highlights are secondary. Avoid an extra database read on the main feed.
-  const ticker=useBoard(showTicker&&archive&&!he&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
+  const ticker=useBoard(showTicker&&archive&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
   const tickerData=ticker.snapshot?.data;
   const context=useBoard(view==="markets"&&!!snapshot&&!revoked?"/api/news/market?view=context":"",0,setRevoked);
   const evidence=context.status==="ok"?context.snapshot?.data:undefined;
@@ -323,6 +333,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   // Keep the first three current stories in place. Reserve up to two
   // visible slots for late arrivals on the front page of Today only.
   const today=view==="week"&&!archive&&!breaking&&!cursor;
+  const arrivals=today&&fresh?week?.arrivals??[]:[];
   const late=today&&fresh?available.slice(3).filter(i=>i.lateArrival).slice(0,2):[];
   const items=late.length?[...available.slice(0,3),...late,...available.slice(3).filter(i=>!late.includes(i))].slice(0,maximum)
     :available.slice(0,maximum);
@@ -351,9 +362,9 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
           aria-label={he ? "רענון החדשות" : ar?"تحديث الأخبار":"Refresh market updates"}><RefreshCw size={17} aria-hidden/></button>}
       </div>
     </div>
-    {showTicker&&archive&&!he&&<HighImpactTicker ar={ar} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
-      delayed={tickerData?.delayed===true||ticker.status==="offline"} headline={plainHeadline}
-      render={entry=><Story item={entry} lead={false} ar={ar} expanded/>}/>}
+    {showTicker&&archive&&<HighImpactTicker ar={ar} he={he} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
+      delayed={tickerData?.delayed===true||ticker.status==="offline"} headline={he?hebrewHeadline:plainHeadline}
+      render={entry=><Story item={entry} lead={false} ar={ar} he={he} expanded/>}/>}
     <div role="group" aria-label={he ? "מדורים" : ar?"أقسام الأخبار":"News sections"} className={s.sections}>
       <button type="button" aria-pressed={view==="week"} onClick={()=>setView("week")}><Newspaper size={16} aria-hidden/>{he ? "חדשות" : ar?"الأخبار":"Feed"}</button>
       <button type="button" aria-pressed={view==="markets"} onClick={()=>setView("markets")}><BarChart3 size={16} aria-hidden/>{he ? "שווקים" : ar?"الأسواق":"Markets"}</button>
@@ -407,7 +418,14 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
         {breaking&&<div className={s.breakingNote}><h2>{he?"מבזקי חדשות":ar?"أخبار عاجلة":"Breaking news"}</h2>
           <p>{he?"עדכונים מאומתים בעלי השפעה גבוהה ב־15 הדקות האחרונות.":ar?"أخبار مؤكدة عالية التأثير خلال آخر 15 دقيقة.":"Confirmed, high-impact updates from the past 15 minutes."}</p></div>}
         {breaking&&!items.length&&fresh&&<p className={s.notice}>{he?"אין מבזקים חדשים כרגע.":ar?"لا توجد أخبار عاجلة الآن.":"No breaking news right now."}</p>}
-        {!breaking&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
+        {arrivals.length>0&&<aside aria-label={he?"דיווחים שהגיעו באיחור":ar?"تقارير وصلت متأخرة":"Reports received late"}>
+          {arrivals.map(item=><Fragment key={item.id}>
+            <h2 className={s.date}>{full(Date.parse(item.publishedAt))}</h2>
+            <div className={s.updated}>{he?"דיווח שהגיע באיחור":ar?"تقرير وصل متأخرًا":"Delayed report"}</div>
+            <Story ar={ar} he={he} item={item} lead={false}/>
+          </Fragment>)}
+        </aside>}
+        {!breaking&&fresh&&!arrivals.length&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
         {items.map((item,i)=>{
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));

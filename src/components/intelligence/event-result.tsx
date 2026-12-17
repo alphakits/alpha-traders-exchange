@@ -35,7 +35,7 @@ function span(seconds:number,ar:boolean){
   if(ar)return [min&&min+" د",sec&&sec+" ث"].filter(Boolean).join(" ");
   return [min&&min+"m",sec&&sec+"s"].filter(Boolean).join(" ");
 }
-export function EventResult({item,ar=false}:{item:BriefItem|IntelEvent;ar?:boolean}) {
+export function EventResult({item,ar=false,he=false}:{item:BriefItem|IntelEvent;ar?:boolean;he?:boolean}) {
   const change=measured(item);
   const btc="topic" in item?item.reaction:item.observation;
   // The benchmark is a separate observation. It can never confirm a rumor
@@ -48,15 +48,15 @@ export function EventResult({item,ar=false}:{item:BriefItem|IntelEvent;ar?:boole
   const positive=point&&point.percent>0, negative=point&&point.percent<0;
   const tone=positive?"positive":negative?"negative":point?"flat":mixed?"mixed":"unknown";
   const Icon=positive?ArrowUpRight:negative?ArrowDownRight:point?Minus:mixed?ArrowLeftRight:CircleHelp;
-  const label=unconfirmed?(ar?"غير مؤكد":"Unconfirmed"):
+  const label=he?(unconfirmed?"לא מאומת":positive?"עלייה":negative?"ירידה":point?"ללא שינוי":mixed?"השפעה מעורבת אפשרית":"ההשפעה אינה ברורה"):unconfirmed?(ar?"غير مؤكد":"Unconfirmed"):
     positive?(ar?"ارتفاع":"Up"):negative?(ar?"انخفاض":"Down"):point?(ar?"دون تغيير":"Unchanged"):
     mixed?(ar?"تأثير محتمل متباين":"Mixed implications"):(ar?"الأثر غير واضح":"Effect unclear");
   return <span className={s.result} data-outcome={tone}>
-    <span className={s.key}>{ar?"النتيجة":"Result"}</span>
+    <span className={s.key}>{he?"תוצאה":ar?"النتيجة":"Result"}</span>
     <strong><Icon size={15} aria-hidden/>{label}{point&&<> <bdi dir="ltr">{point.asset} {signed(point.percent)}</bdi></>}</strong>
     <span className={s.note}>{point?
-      <>{change?.daily?(ar?"قراءة يومية":"Daily reference"):point.seconds?span(point.seconds,ar):""}
-        {!change&&(ar?" بعد الرصد · للمقارنة فقط":" after detection · benchmark")}</>:
-      (ar?"لا توجد حركة سعر موثقة":"No verified price move")}</span>
+      <>{change?.daily?(he?"נתון יומי":ar?"قراءة يومية":"Daily reference"):point.seconds?(he?point.seconds+" שניות":span(point.seconds,ar)):""}
+        {!change&&(he?" לאחר הזיהוי · להשוואה בלבד":ar?" بعد الرصد · للمقارنة فقط":" after detection · benchmark")}</>:
+      (he?"אין תנועת מחיר מאומתת":ar?"لا توجد حركة سعر موثقة":"No verified price move")}</span>
   </span>;
 }

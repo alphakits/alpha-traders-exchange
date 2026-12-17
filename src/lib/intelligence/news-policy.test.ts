@@ -97,3 +97,49 @@ it("keeps distinct official announcements with a shared title",async()=>{
   const result=await breaking(pool(announcement,{...announcement,id:"e".repeat(64),source:"ECB",url:"https://www.ecb.europa.eu/press/pr/example.html"}));
   expect(result.stories).toHaveLength(2);
 });
+
+const todayQuery=()=>selection(new URLSearchParams("view=week&today=1&start="+(now-420000)+"&end="+(now+85980000)),now);
+it("surfaces recent delayed reports across midnight in one read while keeping archive rows and cursors separate",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const recent={...wire,id:"f".repeat(64),arrival:true};
+  const db=pool(recent,announcement);
+  const result=await readBoard(db,todayQuery());
+  expect(db.query).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({stories:[{id:announcement.id}],arrivals:[{id:recent.id,lateArrival:true,publishedAt:wire.published}],next:null});
+  expect(JSON.stringify(result)).not.toMatch(/detectedAt|historical|source=test/);
+  expect(await readBoard(pool(recent),weekly())).toMatchObject({stories:[],next:null});
+});
+it("does not let rejected, old, historical, duplicate or untrusted arrivals take a supplement slot",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const blocked=[{current:false},{detectedAt:iso(1)},{detectedAt:iso(-900000)},{published:iso(-86400001)},
+    {historical:true},{published:iso(-90000)},{status:"unconfirmed"},{url:"https://invalid.example/"}]
+    .map(row=>({...wire,arrival:true,...row}));
+  const query=todayQuery();
+  for(const candidate of blocked)expect(JSON.stringify(await readBoard(pool(candidate),query))).not.toContain(wire.id);
+  const current={...wire,published:iso(-400000)};
+  const result=await readBoard(pool(current,{...current,arrival:true,id:"e".repeat(64)}),query);
+  expect(JSON.stringify(result)).not.toContain("e".repeat(64));
+});
+it("keeps all 80 chronological stories and the original next cursor even with extra late reports",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const news=Array.from({length:81},(_,i)=>({...announcement,id:i.toString(16).padStart(64,"0"),published:iso(-1000-i)}));
+  const result=await readBoard(pool(...news,{...wire,arrival:true}),todayQuery());
+  if(!("stories" in result))throw Error("week");
+  expect(result.stories).toHaveLength(80);
+  expect(result.next).toBe((now-1079)+"_"+news[79].id);
+  expect(result).toMatchObject({arrivals:[{id:wire.id}]});
+});
+it("stops a slow rejected scan before starting another batch",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const query=vi.fn(async()=>{vi.setSystemTime(Date.now()+8100);return {rows:Array(160).fill({...wire,status:"invalid"})};});
+  await expect(readBoard({query} as unknown as Pool,weekly())).rejects.toThrow();
+  expect(query).toHaveBeenCalledOnce();
+});
+it("keeps a revised public story at a page boundary from appearing twice",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const query=selection(new URLSearchParams("view=week&start="+(now-86400000)+"&end="+(now+1000)+"&cursor="+(now-1800000)+"_"+wire.id),now);
+  const result=await readBoard(pool(wire,{...announcement,id:"c".repeat(64),published:wire.published},
+    {...wire,id:"b".repeat(64),title:"Edited report"},{...wire,id:"a".repeat(64),published:iso(-1900000)}),query);
+  if(!("stories" in result))throw Error("week");
+  expect(result.stories.map(s=>s.id)).toEqual(["c".repeat(64),"a".repeat(64)]);
+});

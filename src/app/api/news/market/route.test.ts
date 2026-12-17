@@ -135,3 +135,15 @@ it("expires individual breaking stories during a shared read and on a hot cache 
     expect(mocks.auth).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
 });
+
+it("never shares a cached Today supplement with an ordinary archive of the same dates",async()=>{
+  const db={query:vi.fn(async()=>({rows:[{current:true}]})),waitingCount:0,totalCount:1,idleCount:1};
+  mocks.auth.mockResolvedValue({user:{id:"member"}});mocks.pool.mockReturnValue(db);
+  const now=Date.now();
+  const url="week&start="+(now-420000)+"&end="+(now+85980000);
+  for(const view of [url+"&today=1",url,url+"&today=1"]){
+    expect((await GET(request(view))).status).toBe(200);
+  }
+  expect(db.query).toHaveBeenCalledTimes(2);
+  expect(mocks.auth).toHaveBeenCalledTimes(3);
+});

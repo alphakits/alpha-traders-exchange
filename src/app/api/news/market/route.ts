@@ -25,7 +25,7 @@ function cacheKey(slice?: Slice) {
   if (!slice) return "brief";
   if (slice.view !== "week") return slice.view;
   if (slice.search) return null;
-  return JSON.stringify([slice.view, slice.start, slice.end, slice.topic, slice.high, slice.cursor]);
+  return JSON.stringify([slice.view, slice.start, slice.end, slice.topic, slice.high, slice.cursor, !!slice.today]);
 }
 
 async function project(pool: Pool, slice?: Slice) {
@@ -51,7 +51,9 @@ async function project(pool: Pool, slice?: Slice) {
     }
     if ((slice.view === "week" || slice.view === "breaking") && "stories" in data && Array.isArray(data.stories)
       && (data.next === null || typeof data.next === "string")) {
-      const page = { stories: data.stories, next: data.next, delayed };
+      const arrivals = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
+        Array.isArray(data.arrivals) && data.arrivals.length ? data.arrivals.slice(0, 2) : undefined;
+      const page = { stories: data.stories, next: data.next, delayed, ...(arrivals ? { arrivals } : {}) };
       return slice.view === "breaking" ? page : JSON.stringify(page);
     }
   }

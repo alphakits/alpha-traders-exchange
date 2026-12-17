@@ -245,3 +245,54 @@ it("distinguishes critical impact from the Arabic breaking tab",async()=>{
   expect(screen.getByRole("article").textContent).toContain("حرج");
   expect(screen.getByRole("article").textContent).not.toContain("عاجل");
 });
+
+it("separates reports from before local midnight and never shows them on an empty stale view",async()=>{
+  vi.setSystemTime(new Date(2026,11,17,0,7));
+  const arrival={...report(45),lateArrival:true};
+  const read=vi.fn().mockImplementationOnce(async()=>new Response(JSON.stringify({stories:[],arrivals:[arrival],next:null,delayed:false})))
+    .mockImplementation(async()=>new Response(JSON.stringify({stories:[],arrivals:[arrival],next:null,delayed:true})));
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  expect(read.mock.calls[0][0]).toContain("today=1");
+  expect(screen.getByText("Currency report")).toBeTruthy();
+  expect(screen.getByText("Delayed report")).toBeTruthy();
+  expect(screen.queryByText("Just updated")).toBeNull();
+  expect(screen.getByRole("article").querySelector("time")?.dateTime).toBe(arrival.publishedAt);
+  await advance(20000);
+  expect(screen.queryByText("Currency report")).toBeNull();
+  expect(screen.queryByText("No matching updates for this period.")).toBeNull();
+});
+it("retries a first timed out story read at 20 seconds, then backs off on repeated failure",async()=>{
+  const read=vi.fn((_url:string,options:RequestInit)=>new Promise<Response>((_,reject)=>{
+    options.signal?.addEventListener("abort",()=>reject(new Error("timeout")),{once:true});
+  }));
+  vi.stubGlobal("fetch",read);render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(19999);expect(read).toHaveBeenCalledOnce();
+  await advance(1);expect(read).toHaveBeenCalledTimes(2);
+  await advance(41999);expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);expect(read).toHaveBeenCalledTimes(3);
+});
+it("never marks a noon placeholder as just updated",async()=>{
+  vi.setSystemTime(Date.parse("2026-12-16T11:59:50.000Z"));
+  const item={...report(),source:"UN peace and security",publishedAt:"2026-12-16T12:00:00.000Z"};
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply([item])));
+  render(<NewsHub locale="en">Calendar</NewsHub>);await advance(20000);
+  expect(screen.queryByText("Just updated")).toBeNull();
+});
+
+it("supports a Hebrew archive ticker and measured results without loading a ticker on Today",async()=>{
+  const move={...report(),source:"Binance spot",topic:"price",value:1.5,symbol:"BTC",seconds:60,status:"confirmed"};
+  const read=vi.fn(async(url:string)=>url.includes("view=ticker")?
+    new Response(JSON.stringify({highlights:[move,{...move,id:"other",symbol:"ETH"}],delayed:true})):reply([move]));
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en" showTicker>Calendar</NewsHub>);await advance();
+  fireEvent.change(screen.getByRole("combobox",{name:"Language"}),{target:{value:"he"}});await advance();
+  expect(screen.getByText("תוצאה")).toBeTruthy();
+  expect(read).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button",{name:"ארכיון"}));await advance();
+  expect(screen.getByText("עדכוני הכותרות מתעכבים")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"השהיית כותרות"}));await advance();
+  expect(screen.getByRole("button",{name:"המשך כותרות"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"הכותרת הבאה"}));await advance();
+  expect(read.mock.calls.filter(([url])=>url.includes("view=ticker"))).toHaveLength(1);
+});

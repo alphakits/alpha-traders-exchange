@@ -5,11 +5,11 @@ import { publicSignal, signalNames } from "./member-signals";
 import { canBenchmark, observedBtc } from "./observed";
 import type { Quote, Scheduled } from "./types";
 
-export type WeekPage={stories:BriefItem[];delayed:boolean;next:string|null};
+export type WeekPage={stories:BriefItem[];arrivals?:BriefItem[];delayed:boolean;next:string|null};
 export type Ticker={highlights:BriefItem[];delayed:boolean};
 export type ContextBoard = { releases: BriefItem[]; agenda: Scheduled[]; delayed: boolean };
 export type Board=ContextBoard|WeekPage|Ticker|{quotes:Quote[];delayed:boolean}|{calendar:Scheduled[];delayed:boolean};
-type Slice={view:"week";start:number;end:number;cursor:string;topic:string;high:boolean;search:string};
+type Slice={view:"week";today?:boolean;start:number;end:number;cursor:string;topic:string;high:boolean;search:string};
 type Selection=Slice|{view:"markets"|"calendar"|"ticker"|"breaking"|"context"};
 const day=86400000;
 const pageSize=80, scanSize=160;
@@ -26,10 +26,11 @@ export function selection(params:URLSearchParams,now=Date.now()):Selection {
   if(view!=="week"||![start,end].every(Number.isSafeInteger)||start<now-16*day||end>now+8*day||
     start>=end||end-start>8*day||!["all","crypto","world","social","chain","liquidation"].includes(topic)||
     (cursor&&!/^\d{13}_[a-f0-9]{64}$/.test(cursor))||search.length>64||/[\p{Cc}]/u.test(search))throw new RangeError();
-  return {view,start,end,cursor,topic,search,high:params.get("high")==="1"};
+  const today=params.get("today")==="1"&&start<=now&&end>now&&end-start>=23*3600000&&end-start<=25*3600000;
+  return {view,start,end,cursor,topic,search,high:params.get("high")==="1",...(today?{today:true}:{})};
 }
 
-type Row=Candidate & {direction?:string;confidence?:string;before?:unknown;after?:unknown;detectedAt?:string;beforeAt?:string;afterAt?:string};
+type Row=Candidate & {current?:boolean;historical?:boolean;direction?:string;confidence?:string;before?:unknown;after?:unknown;detectedAt?:string;beforeAt?:string;afterAt?:string};
 export function weeklyItem(r:Row,now:number):BriefItem|null{
   if(!iso(r?.published)||Date.parse(r.published)>now||Date.parse(r.published)<now-16*day||
     typeof r.title!=="string"||!r.title.trim()||r.title.length>500||!r.id||!/^[a-f0-9]{64}$/.test(r.id)||
@@ -46,7 +47,7 @@ export function weeklyItem(r:Row,now:number):BriefItem|null{
     item.direction=r.direction;
   // Compute an observation from the two measured ticks. No raw publisher
   // payload, link parameters, dashboard notes or account state cross this API.
-  const reaction=item.status!=="unconfirmed"&&canBenchmark(r)&&observedBtc(r,now);
+  const reaction=item.status!=="unconfirmed"&&!hasPlaceholderTime(item.source,item.publishedAt)&&canBenchmark(r)&&observedBtc(r,now);
   if(reaction)item.reaction=reaction;
   return item;
 }
@@ -181,22 +182,34 @@ export async function breaking(pool: Pool): Promise<WeekPage> {
 async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
   const {start,end,topic,search,high,cursor}=params;
   const parts=cursor.split("_");
-  const until=new Date(Math.min(end,Date.now()+1)).toISOString();
-  let stamp=cursor?new Date(Number(parts[0])).toISOString():until;
-  let key=parts[1]||"",delayed=false;
+  const started=Date.now();
+  const until=new Date(Math.min(end,started+1)).toISOString();
+  const boundary=cursor?new Date(Number(parts[0])).toISOString():until;
+  // Revisit the cursor's timestamp only to seed identities of public rows
+  // already delivered. An actual ID contains only lowercase hex characters.
+  let stamp=boundary,key=cursor?"g":"",delayed=false;
   const stories:BriefItem[]=[];
   const articles=new Set<string>();
-  // Use only public rows for pagination and search matches. A batch that
-  // contains rejected rows must never return a cursor derived from those rows.
-  for(let page=0;page<16;page++){
-    const result=await pool.query(`select ${memberCurrent} as current,c.*
-    from alpha_intelligence.runtime r left join lateral (
-      select ${storyFields},payload ? 'backfill' as historical
-      from alpha_intelligence.events
-      where payload->>'kind' in ('official','measurement','report','social')
-        and payload->>'source'=any($8::text[])
-        and payload->>'publishedAt'>=$1 and payload->>'publishedAt'<$2
-        and (payload->>'publishedAt',id)<($3,$4)
+  const arrivals:BriefItem[]=[];
+  const accepts=(item:BriefItem)=>!search||(item.title+" "+item.source).toLowerCase().includes(search.toLowerCase());
+  const late=(row:Row,item:BriefItem,now:number)=>{
+    if(cursor||row.current!==true||row.historical!==false||!iso(row.detectedAt)||
+       (row.kind!=="official"&&row.kind!=="report")||item.status==="unconfirmed"||
+       !["news","politics","macro","security","regulation"].includes(row.category)||
+       hasPlaceholderTime(row.source,item.publishedAt))return false;
+    const detected=Date.parse(row.detectedAt),published=Date.parse(item.publishedAt);
+    return detected<=now&&now-detected<15*60_000&&detected-published>5*60_000&&now-published<day;
+  };
+  function finish(next:string|null):WeekPage{
+    const result:WeekPage={delayed,stories,next};
+    if(!delayed&&arrivals.length){
+      const ids=new Set(stories.map(s=>s.id));
+      const extra=arrivals.filter(item=>!ids.has(item.id)&&firstArticle(item,articles)).slice(0,2);
+      if(extra.length)result.arrivals=extra;
+    }
+    return result;
+  }
+  const filters=`payload->>'source'=any($8::text[])
         and (not $5::boolean or payload->>'severity' in ('high','critical'))
         and case $6::text when 'all' then true
           when 'social' then payload->>'kind'='social'
@@ -206,38 +219,56 @@ async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
             or payload->>'source' in ('CoinDesk','Chainalysis')
           when 'world' then payload->>'category' in ('news','macro','politics','regulation')
             and payload->>'source' not in ('CoinDesk','Chainalysis') else false end
-        and ($7::text='' or strpos(lower(concat_ws(' ',payload->>'headline',payload->>'source')),lower($7))>0)
-      order by payload->>'publishedAt' desc,id desc limit ${scanSize}
-    ) c on true order by published desc,id desc`,[new Date(start).toISOString(),until,
-      stamp,key,high,topic,search,allowedNames]);
+        and ($7::text='' or strpos(lower(concat_ws(' ',payload->>'headline',payload->>'source')),lower($7))>0)`;
+  // Read only a small recent detection window alongside the normal page.
+  // Never mix these rows into the publication-based seek or page size.
+  const recent=params.today&&!cursor?`union all (
+      select ${storyFields},payload ? 'backfill' as historical,true as arrival
+      from alpha_intelligence.events
+      where detected>now()-interval '15 minutes' and detected<=now() and latency>300000
+        and not (payload ? 'backfill') and payload->>'kind' in ('official','report')
+        and payload->>'status' in ('confirmed','developing')
+        and payload->>'category' in ('news','politics','macro','security','regulation')
+        and ${filters}
+      order by detected desc,id desc limit 24)`:"";
+  for(let page=0;page<16;page++){
+    if(page&&Date.now()-started>=8000)throw new Error("Member archive time budget");
+    const result=await pool.query(`select ${memberCurrent} as current,c.*
+    from alpha_intelligence.runtime r left join lateral (
+      (select ${storyFields},payload ? 'backfill' as historical,false as arrival
+       from alpha_intelligence.events
+       where payload->>'kind' in ('official','measurement','report','social')
+        and ${filters}
+        and payload->>'publishedAt'>=$1 and payload->>'publishedAt'<$2
+        and (payload->>'publishedAt',id)<($3,$4)
+       order by payload->>'publishedAt' desc,id desc limit ${scanSize})
+      ${page===0?recent:""}
+    ) c on true order by arrival desc,case when arrival then "detectedAt" end desc,published desc,id desc`,
+      [new Date(start).toISOString(),until,stamp,key,high,topic,search,allowedNames]);
     delayed ||= result.rows[0]?.current!==true;
     const now=Date.now();
-    for(const row of result.rows){
+    const rows=result.rows.filter(row=>!row.arrival);
+    if(!page&&recent&&!delayed)for(const row of result.rows){
+      if(!row.arrival)continue;
       const item=weeklyItem(row,now);
-      if(!item||search&&!(item.title+" "+item.source).toLowerCase().includes(search.toLowerCase()))continue;
-      if(!firstArticle(item,articles))continue;
-      // Surface a newly arrived, already older report without exporting worker
-      // timings, reordering cursors, or promoting it to Breaking.
-      if(!cursor && row.current===true && row.historical===false && iso(row.detectedAt) &&
-          (row.kind==="official" || row.kind==="report") && item.status!=="unconfirmed" &&
-          ["news","politics","macro","security","regulation"].includes(row.category) &&
-          !hasPlaceholderTime(row.source,item.publishedAt)){
-        const detected=Date.parse(row.detectedAt);
-        if(detected<=now && now-detected<15*60_000 && detected-Date.parse(item.publishedAt)>5*60_000)
-          item.lateArrival=true;
-      }
+      if(item&&accepts(item)&&late(row,item,now))arrivals.push({...item,lateArrival:true});
+    }
+    for(const row of rows){
+      const item=weeklyItem(row,now);
+      if(!item||!accepts(item)||!firstArticle(item,articles))continue;
+      if(cursor&&item.publishedAt===boundary&&item.id>=parts[1])continue;
+      if(late(row,item,now))item.lateArrival=true;
       if(stories.length===pageSize){
         const last=stories[pageSize-1];
-        return {delayed,stories,next:Date.parse(last.publishedAt)+"_"+last.id};
+        return finish(Date.parse(last.publishedAt)+"_"+last.id);
       }
       stories.push(item);
     }
-    if(result.rows.length<scanSize)return {delayed,stories,next:null};
-    const last=result.rows[scanSize-1];
+    if(rows.length<scanSize)return finish(null);
+    const last=rows[scanSize-1];
     stamp=last.published;
     key=last.id;
   }
-  // Fail visibly if an overloaded slice cannot be scanned within the budget.
   throw new Error("Member archive query limit");
 }
 
