@@ -83,3 +83,24 @@ it.each([["",true],["  ",true],["not-a-date",false],["2026-12-16",false],["2026-
   const data=await p.poll(async()=>'<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item><title>Exports</title><link>https://www.bbc.co.uk/news/articles/cab3d4ef6gh7</link><pubDate>'+primary+'</pubDate><dc:date>'+iso(-120000)+'</dc:date></item></channel></rss>');
   expect(data.signals?.[0].publishedAt).toBe(ok?iso(-120000):null);
 });
+
+it.each(["European Commission","SEC litigation"])("ignores an embedded event clock without a publication timestamp for %s",async name=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const p=newsPollers().find(x=>x.name===name)!;
+  const url=name==="European Commission"?"https://ec.europa.eu/commission/presscorner/detail/en/example":"https://www.sec.gov/enforcement-litigation/litigation-releases/example";
+  const data=await p.poll(async()=>'<rss><channel><item><title>Press notice</title><link>'+url+'</link><description><![CDATA[<time datetime="'+iso(-600000)+'">Meeting</time>]]></description></item></channel></rss>');
+  expect(data.signals?.[0].publishedAt).toBeNull();
+});
+it("retains the preceding successful read and floor only for a newly observed news batch",async()=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const p={name:"BBC World",rss:true,intervalSec:900,poll:async()=>({signals:[],refreshFloorSec:900})};
+  const save=vi.spyOn(store,"saveBatch").mockResolvedValue(1);
+  const engine=new Engine({} as Pool,[p],[]);
+  Object.assign(engine,{running:true,leaseDeadline:base+45000});
+  const h={...sourceHealth(p.name),lastReadAt:iso(-900000),lastSuccess:iso(-898000),refreshFloorSec:900};
+  await engine["poll"](p,h);
+  expect(save.mock.calls[0][6]).toEqual({previousReadAt:iso(-900000),floorSec:900});
+  vi.setSystemTime(base+900000);Object.assign(engine,{leaseDeadline:base+945000});
+  await engine["poll"](p,h);
+  expect(save).toHaveBeenCalledOnce();
+});

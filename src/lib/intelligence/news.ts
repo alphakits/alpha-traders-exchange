@@ -105,7 +105,9 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
     // A blank primary element can coexist with a valid Dublin Core date.
     // Never use a secondary field to override a malformed or future primary.
     const emptyPrimary = typeof row.pubDate === "string" && !row.pubDate.trim();
-    const date = emptyPrimary ? row["dc:date"] : row.pubDate ?? row["dc:date"] ?? decode(description).match(/<time datetime="([^"]+)"/)?.[1];
+    // A hearing or briefing in the description is not its release date.
+    const datedDescription = source==="European Commission" || source==="SEC litigation" ? "" : description;
+    const date = emptyPrimary ? row["dc:date"] : row.pubDate ?? row["dc:date"] ?? decode(datedDescription).match(/<time datetime="([^"]+)"/)?.[1];
     // Day-level metadata and Statuspage maintenance windows are not release instants.
     const incident = category === "security" && kind === "official";
     let publishedAt = host === "www.bis.org" || host === "www.hkma.gov.hk" || (incident && /THIS IS A SCHEDULED EVENT/i.test(description))

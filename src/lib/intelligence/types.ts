@@ -10,7 +10,8 @@ export type Assessment = { explanation:string; why:string; assets:string[]; scor
   severity:"critical"|"high"|"moderate"|"early-signal"; direction:"bullish"|"bearish"|"mixed"|"neutral";
   confidence:"low"|"medium"|"high"; status:"confirmed"|"unconfirmed"|"developing" };
 export type Observation = {percent:number;seconds:number};
-export type IntelEvent = Signal & Assessment & { id:string; backfill?:boolean; detectedAt:string; latencyMs:number|null; reaction?:string; observation?:Observation; sources:string[] };
+export type PollTiming = {previousReadAt:string; floorSec:number|null};
+export type IntelEvent = Signal & Assessment & { id:string; pollTiming?:PollTiming & {feed:string}; backfill?:boolean; detectedAt:string; latencyMs:number|null; reaction?:string; observation?:Observation; sources:string[] };
 export type Quote = { symbol:string; price:number; currency:string; at:string; source:string; changePct?:number; volatilityPct?:number; fundingPct?:number; openInterest?:number };
 export type Scheduled = {id:string; title:string; at:string; source:string; url:string; country:string; major:boolean; actual?:string; forecast?:string; previous?:string};
 export type Batch = {latestPublication?:string; signals?:Signal[]; refreshFloorSec?:number; quotes?:Quote[]; calendar?:Scheduled[]};

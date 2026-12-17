@@ -177,3 +177,30 @@ it("keeps a single first observation across newsfeed video edits but retains the
   expect(await pending()).toEqual([]);
   expect(await persistEvents(client,[report(storyUrl,"Separate written account")],true)).toBe(1);
 });
+
+it("separates immutable BBC article IDs even when the publication date and headline match",async()=>{
+  const a=report("https://www.bbc.co.uk/news/articles/cab3d4ef6gh7","Market update",60000,"BBC World");
+  const b=report("https://www.bbc.co.uk/news/articles/cab3d4ef6gh8","Market update",60000,"BBC World");
+  expect(await persistEvents(client,[a,b],true)).toBe(2);
+  expect(await persistEvents(client,[report(b.url,"Changed headline",30000,"BBC Business")])).toBe(0);
+  expect(await pending()).toEqual([]);
+});
+it("does not replay a previously undated BBC article when publication metadata returns",async()=>{
+  const url="https://www.bbc.co.uk/news/articles/cab3d4ef6gh7";
+  const a=item("Unstamped",null,{source:"BBC World",url,kind:"report"});
+  expect(await persistEvents(client,[a],true)).toBe(1);
+  const dated=report(url+"?ref=test","Release",60000,"BBC Business");
+  expect(await persistEvents(client,[dated])).toBe(1);
+  expect(await pending()).toEqual([]);
+  expect((await db.query("select payload->'backfill' as historical from alpha_intelligence.events where latency is not null")).rows).toEqual([{historical:true}]);
+  expect(await persistEvents(client,[{...a,id:"c".repeat(64)}])).toBe(0);
+});
+it("prefers dated reports in the same response and ignores later date loss",async()=>{
+  const url="https://www.bbc.co.uk/news/articles/cab3d4ef6gh7";
+  const a=item("Unknown clock",null,{source:"BBC World",url,kind:"report"});
+  const b=report(url,"Original report",60000,"BBC Business");
+  expect(await persistEvents(client,[a,b],true)).toBe(1);
+  expect((await db.query("select id from alpha_intelligence.events")).rows).toEqual([{id:b.id}]);
+  expect(await persistEvents(client,[a])).toBe(0);
+  expect(await pending()).toEqual([]);
+});

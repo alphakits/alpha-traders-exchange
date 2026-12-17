@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool,PoolClient } from "pg";
 import { classify } from "./classify";
-import type { Batch, Signal, IntelEvent, Health, Quote } from "./types";
+import type { Batch, Signal, IntelEvent, Health, Quote, PollTiming } from "./types";
 import { rollbackFailedTransaction } from "../postgres-transaction";
 
 export const hash = (s:string) => createHash("sha256").update(s).digest("hex");
@@ -24,7 +24,10 @@ export function eventFor(input:Signal, now:number):IntelEvent {
   // Preserve signs, decimals, numbers and negations. Never fuzzy-merge separate trades.
   const title=input.headline.normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim().replace(/[.!]+$/,"");
   const chainId=input.externalId && /^(?:eth:0x[\da-f]{64}:\d+(?::removed)?|btc:[\da-f]{64})$/i.test(input.externalId);
-  const identity=chainId ? [input.externalId] : input.externalId ? [input.source,input.externalId,title] : ["measurement","system","social"].includes(input.kind)
+  // A new daily bulletin can have the same title as a different article.
+  // Stable publisher paths survive caption edits and also distinguish those IDs.
+  const article=input.kind==="report"&&!input.externalId?articleKey(input.source,input.url):null;
+  const identity=article?["article",article,latencyMs===null?"undated":"timed"]:chainId ? [input.externalId] : input.externalId ? [input.source,input.externalId,title] : ["measurement","system","social"].includes(input.kind)
     ? [input.source,input.externalId||input.url,publishedAt,title]
     : [title,publishedAt ? new Date(stamp).toISOString().slice(0,10) : input.url];
   return {...input,publishedAt,...classify(input),id:hash(JSON.stringify(identity)),detectedAt:new Date(now).toISOString(),latencyMs,sources:[input.source]};
@@ -52,7 +55,7 @@ const eligible = `case d.sensitivity when 'maximum' then true when 'moderate' th
   when 'high' then severity in ('high','critical') else severity = 'critical' end`;
 // Only article routes with immutable publisher identifiers qualify. Never
 // collapse rolling bulletins, exchange incidents, measurements or official
-// releases. Keep the existing event ID, original detection and device state.
+// releases. Check prior rows by URL so old title-based IDs remain authoritative.
 function articleKey(source:string,link:string) {
   let url:URL;
   try {url=new URL(link);}catch{return null;}
@@ -74,12 +77,13 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
   const articles=new Map<string,IntelEvent>();
   const other:IntelEvent[]=[];
   for(const event of rows){
-    if(event.kind!=="report"||event.latencyMs===null){other.push(event);continue;}
+    if(event.kind!=="report"){other.push(event);continue;}
     const key=articleKey(event.source,event.url);
     if(!key){other.push(event);continue;}
     // A feed tail can outlive the 30-day event retention window.
-    if(event.latencyMs>=30*86400000)continue;
-    if(articles.has(key))continue;
+    if(event.latencyMs!==null&&event.latencyMs>=30*86400000)continue;
+    const chosen=articles.get(key);
+    if(chosen&&(chosen.latencyMs!==null||event.latencyMs===null))continue;
     articles.set(key,event);
     sources.add(event.source);
     if(key.startsWith("bbc:")){sources.add("BBC World");sources.add("BBC Business");}
@@ -92,17 +96,23 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
   // localized slug but the final article number remains the same.
   const paths=Array.from(articles.values(),event=>new URL(event.url).pathname.replace(/\/$/,""));
   const endings=paths.map(path=>path.split("/").at(-1));
-  const prior=await db.query<{source:string;url:string}>(`
-    select distinct payload->>'source' as source,
+  const prior=await db.query<{source:string;url:string;timed:boolean}>(`
+    select distinct latency is not null as timed,payload->>'source' as source,
       rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/') as url
     from alpha_intelligence.events
-    where payload->>'kind'='report' and payload->>'source'=any($1::text[]) and latency is not null
+    where payload->>'kind'='report' and payload->>'source'=any($1::text[])
       and detected >= now()-interval '30 days'
       and split_part(rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/'),'/',-1)=any($2::text[])`,
       [[...sources],endings]);
   for(const old of prior.rows){
     const key=articleKey(old.source,old.url);
-    if(key)articles.delete(key);
+    if(!key)continue;
+    const candidate=articles.get(key);
+    if(!candidate)continue;
+    // Leave the original observation untouched. Restoring a missing release
+    // date makes the item readable in history, but must never trigger a push.
+    if(!old.timed&&candidate.latencyMs!==null)articles.set(key,{...candidate,backfill:true});
+    else articles.delete(key);
   }
   return other.concat([...articles.values()]);
 }
@@ -140,10 +150,15 @@ export async function persistEvents(db:PoolClient, rows:IntelEvent[], initial=fa
   return result.rows[0].n as number;
 }
 
-export async function saveBatch(pool:Pool, batch:Batch, now:number, source:string, initial=false, leaseId?:string) {
+export async function saveBatch(pool:Pool, batch:Batch, now:number, source:string, initial=false, leaseId?:string, timing?:PollTiming) {
   const {signals=[],calendar,quotes=[]}=batch;
   if(signals.length>2000 || quotes.length>1000 || (calendar?.length??0)>5000) throw Error("batch limit");
   const events=signals.map(s=>eventFor(s,now));
+  if(timing&&Date.parse(timing.previousReadAt)<now){
+    for(const event of events)if(event.kind==="official"||event.kind==="report"){
+      event.pollTiming={feed:source,previousReadAt:timing.previousReadAt,floorSec:timing.floorSec};
+    }
+  }
   const latest=new Map<string,Quote>();
   for(const q of quotes) {
     if(!Number.isFinite(q.price)||!Number.isFinite(Date.parse(q.at))||!q.symbol||q.symbol.length>50) throw Error("invalid quote");

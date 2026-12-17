@@ -123,7 +123,14 @@ export class Engine {
       const detected=Date.now();
       const fingerprint=hash(JSON.stringify(data));
       const changed=fingerprint!==this.seen.get(p.name);
-      if(changed) await saveBatch(this.pool,data,detected,p.name,!h.lastSuccess,id);
+      // Capture the preceding successful read before replacing health. This is
+      // diagnostic context only, never part of identity or the change fingerprint.
+      if(changed){
+        const previous=p.rss&&h.lastReadAt?Date.parse(h.lastReadAt):NaN;
+        const timing=Number.isFinite(previous)&&previous<detected?
+          {previousReadAt:new Date(previous).toISOString(),floorSec:h.refreshFloorSec??null}:undefined;
+        await saveBatch(this.pool,data,detected,p.name,!h.lastSuccess,id,timing);
+      }
       if(!this.live(id))return;
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
