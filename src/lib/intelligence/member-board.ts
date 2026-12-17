@@ -204,7 +204,11 @@ async function weekly(pool:Pool,params:Slice):Promise<WeekPage>{
     const result:WeekPage={delayed,stories,next};
     if(!delayed&&arrivals.length){
       const ids=new Set(stories.map(s=>s.id));
-      const extra=arrivals.filter(item=>!ids.has(item.id)&&firstArticle(item,articles)).slice(0,2);
+      // The scan may have seen an 81st article only to establish next.
+      // Suppress supplements only when the article actually made the page.
+      const emitted=new Set<string>();
+      for(const story of stories)firstArticle(story,emitted);
+      const extra=arrivals.filter(item=>!ids.has(item.id)&&firstArticle(item,emitted)).slice(0,2);
       if(extra.length)result.arrivals=extra;
     }
     return result;

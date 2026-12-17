@@ -37,6 +37,7 @@ const labels:Record<BriefTopic,[string,string,string,string]>={
   regulation:["Regulation","التنظيم","A rule or enforcement decision can change which services investors can use.","قد يغيّر القرار التنظيمي الخدمات المتاحة للمستثمرين."],
   security:["Security","الأمان","An interruption can limit access to funds or make trading harder.","قد يصعّب التوقف الوصول إلى الأموال أو التداول."],
 };
+const publisherTopics=new Set<BriefTopic>(["rates","economy","politics","regulation","security","world","crypto"]);
 const cryptoTopics=new Set<BriefTopic>(["price","volume","derivatives","liquidation","peg","crypto","supply","whale","flows"]);
 const impact={critical:["Critical","حرج"],high:["High","مرتفع"],moderate:["Moderate","متوسط"],"early-signal":["Early signal","إشارة مبكرة"]};
 const outlook={bullish:["Potentially bullish","صعود محتمل"],bearish:["Potentially bearish","هبوط محتمل"],
@@ -152,9 +153,9 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       try{
         const res=await fetch(url,{cache:"no-store",credentials:"same-origin",signal:request.signal});
         if(active!==request)return;
-        consecutiveTimeouts=0;
         if(res.status===401||res.status===403||res.status===404){lock();return;}
         if(!res.ok){
+          consecutiveTimeouts=0;
           const header=res.headers.get("retry-after")?.trim()??"";
           const at=Date.now();
           const delay=/^[0-9]+$/.test(header)?Number(header)*1000:
@@ -173,6 +174,8 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           url.includes("view=ticker")?"highlights" in data&&Array.isArray(data.highlights):
           url.includes("view=markets")?"quotes" in data&&Array.isArray(data.quotes):
           url.includes("view=calendar")?"calendar" in data&&Array.isArray(data.calendar):"stories" in data&&Array.isArray(data.stories)))throw Error();
+        // Headers alone do not mean the body arrived before the deadline.
+        consecutiveTimeouts=0;
         const at=Date.now();
         deadlines.delete(key);
         // Keep visible stories on a 20s cadence without overlapping slow reads.
@@ -335,7 +338,16 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const today=view==="week"&&!archive&&!breaking&&!cursor;
   const arrivals=today&&fresh?week?.arrivals??[]:[];
   const late=today&&fresh?available.slice(3).filter(i=>i.lateArrival).slice(0,2):[];
-  const items=late.length?[...available.slice(0,3),...late,...available.slice(3).filter(i=>!late.includes(i))].slice(0,maximum)
+  // A burst of transfers can fill the first screen before a publisher's
+  // report arrives. Count the first three towards two recent publisher slots.
+  const reports=today&&fresh&&section==="all"&&!high&&!query?available.filter(item=>{
+    const age=clock-Date.parse(item.publishedAt);
+    return !item.lateArrival&&publisherTopics.has(item.topic)&&
+      (item.status==="confirmed"||item.status==="developing")&&
+      !hasPlaceholderTime(item.source,item.publishedAt)&&age>=0&&age<=5*60_000;
+  }).slice(0,2).filter(item=>!available.slice(0,3).includes(item)):[];
+  const reserved=[...late,...reports];
+  const items=reserved.length?[...available.slice(0,3),...reserved,...available.slice(3).filter(i=>!reserved.includes(i))].slice(0,maximum)
     :available.slice(0,maximum);
   const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(he?"he":ar?"ar":"en-GB",options);
   const short=(stamp:number)=>fmt(stamp,{month:"short",day:"numeric"});

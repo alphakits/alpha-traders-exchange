@@ -165,3 +165,14 @@ it("projects only the validated dated publisher prefix on newsfeed clips",async(
   expect(await readBoard(input,selection(args))).toMatchObject({stories:[{url,status:"developing"}]});
   expect(await readBoard(input,selection(new URLSearchParams("view=breaking")))).toMatchObject({stories:[]});
 });
+
+it("keeps a late publisher at position 81 in arrivals without changing the page cursor",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const rows=Array.from({length:80},(_,i)=>({...announcement,id:i.toString(16).padStart(64,"0"),published:iso(-1000-i)}));
+  const article={...wire,published:iso(-400000)};
+  const result=await readBoard(pool(...rows,article,{...article,arrival:true}),todayQuery());
+  if(!("stories" in result))throw Error("week");
+  expect(result.stories.map(item=>item.id)).toEqual(rows.map(row=>row.id));
+  expect(result.next).toBe((now-1079)+"_"+rows[79].id);
+  expect(result.arrivals).toMatchObject([{id:article.id,lateArrival:true}]);
+});

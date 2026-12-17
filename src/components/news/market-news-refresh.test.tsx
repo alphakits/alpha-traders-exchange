@@ -296,3 +296,40 @@ it("supports a Hebrew archive ticker and measured results without loading a tick
   fireEvent.click(screen.getByRole("button",{name:"הכותרת הבאה"}));await advance();
   expect(read.mock.calls.filter(([url])=>url.includes("view=ticker"))).toHaveLength(1);
 });
+
+it("backs off after repeated timeouts reading a story body even when headers arrived",async()=>{
+  const read=vi.fn(async(_url:string,options:RequestInit)=>({ok:true,status:200,
+    json:()=>new Promise<never>((_,reject)=>options.signal?.addEventListener("abort",()=>reject(Error("body stalled")),{once:true})),
+  }));
+  vi.stubGlobal("fetch",read);render(<NewsHub locale="en">Calendar</NewsHub>);
+  await advance(20000);expect(read).toHaveBeenCalledTimes(2);
+  await advance(41999);expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("keeps recent journalism visible during a burst and preserves all stories and filter order",async()=>{
+  vi.setSystemTime(Date.parse("2026-12-16T12:01:00Z"));
+  const burst=Array.from({length:10},(_,i)=>({...report(1),id:String(i),title:"Transfer "+i,topic:"whale",status:"confirmed"}));
+  const old={...report(45),id:"old",title:"Older article"};
+  const unverified={...report(2),id:"unverified",title:"Rumour",status:"unconfirmed"};
+  const delayed={...report(30),id:"late",title:"Older arrival",lateArrival:true};
+  const placeholder={...report(1),source:"UN peace and security",title:"Date only article",id:"placeholder"};
+  const rows=[...burst,placeholder,unverified,report(4),delayed,old];
+  const read=vi.fn(async()=>reply(rows));
+  vi.stubGlobal("fetch",read);render(<NewsHub locale="en">Calendar</NewsHub>);await advance();
+  const articles=()=>screen.getAllByRole("article");
+  expect(articles()).toHaveLength(8);
+  for(let i=0;i<3;i++)expect(articles()[i].textContent).toContain(burst[i].title);
+  expect(screen.getByText("Currency report")).toBeTruthy();
+  expect(screen.getByText("Delayed report")).toBeTruthy();
+  expect(screen.queryByText("Rumour")).toBeNull();
+  expect(screen.queryByText("Date only article")).toBeNull();
+  expect(screen.queryByText("Older article")).toBeNull();
+  expect(screen.queryByText("Just updated")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Show more"}));
+  expect(articles()).toHaveLength(rows.length);
+  for(const row of rows)expect(screen.getByText(row.title)).toBeTruthy();
+  expect(read).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button",{name:"High impact"}));await advance();
+  expect(screen.queryByText("Currency report")).toBeNull();
+});
