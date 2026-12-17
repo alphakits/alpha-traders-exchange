@@ -143,3 +143,25 @@ it("keeps a revised public story at a page boundary from appearing twice",async(
   if(!("stories" in result))throw Error("week");
   expect(result.stories.map(s=>s.id)).toEqual(["c".repeat(64),"a".repeat(64)]);
 });
+
+it("shows only canonical dated rolling news pages as developing and never as verified breaking",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const url="https://www.aljazeera.com/news/liveblog/2026/12/16/trade-developments";
+  const report={...announcement,source:"Al Jazeera",url:url+"?ref=test",title:"Live trade developments",category:"politics",kind:"report"};
+  const input=pool(report,{...report,title:"Later caption",id:"a".repeat(64)},
+    ...[url.replace("/news/","/sports/"),url.replace(".com",".com.example.org"),url.replace("/16/","/extra/"),url+"/more"].map((url,i)=>({...report,id:String(i).repeat(64),url})));
+  const args=new URLSearchParams({view:"week",start:String(now-86400000),end:String(now+1)});
+  const weekly=await readBoard(input,selection(args));
+  expect(weekly).toMatchObject({stories:[{status:"developing",title:report.title,url}]});
+  expect(await readBoard(input,selection(new URLSearchParams("view=breaking")))).toMatchObject({stories:[]});
+});
+
+it("projects only the validated dated publisher prefix on newsfeed clips",async()=>{
+  vi.useFakeTimers().setSystemTime(now);
+  const url="https://www.aljazeera.com/video/newsfeed/2026/12/16/aje-onl-nf_energy-markets";
+  const report={...announcement,source:"Al Jazeera",url:url+"?traffic_source=rss",title:"Energy markets",category:"politics",kind:"report",status:"developing"};
+  const input=pool(report,...[url.replace("nf_","nf__"),url.replace("newsfeed","live"),url.replace("nf_","nf%5f"),url.replace(".com",".com.example.org"),url.replace("aje-onl-nf_","other_"),url.replace("energy-markets","1".repeat(12)),url+"/more"].map((url,i)=>({...report,id:String(i).repeat(64),url})));
+  const args=new URLSearchParams({view:"week",start:String(now-86400000),end:String(now+1)});
+  expect(await readBoard(input,selection(args))).toMatchObject({stories:[{url,status:"developing"}]});
+  expect(await readBoard(input,selection(new URLSearchParams("view=breaking")))).toMatchObject({stories:[]});
+});

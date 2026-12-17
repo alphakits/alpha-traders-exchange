@@ -146,6 +146,14 @@ for (const method of methods) {
       await expect(adjust).toBeEnabled();
       // Both participants keep the room open; proposals and accepted totals must sync without a reload.
       // First increase, then reduce: both directions share the two-turn limit.
+      // Keyboard focus and bottom-aligned scrolling must leave the entire action tappable.
+      await adjust.evaluate(el => el.scrollIntoView({ block: "end", behavior: "instant" }));
+      await expect.poll(() => adjust.evaluate(el => {
+        const nav = document.querySelector('[data-testid="trade-room-mobile-navigation"]');
+        const rect = el.getBoundingClientRect();
+        const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return Boolean(nav && rect.bottom <= nav.getBoundingClientRect().top && el.contains(target));
+      })).toBe(true);
       await adjust.click();
       await sellerPage.getByLabel(method === methods[2] ? "New withdrawal amount (ILS)" : "Correct USDT amount", {exact:true}).fill(method === methods[2] ? "3000" : "1500");
       await sellerPage.getByRole("button", {name:"Propose corrected amount", exact:true}).click();

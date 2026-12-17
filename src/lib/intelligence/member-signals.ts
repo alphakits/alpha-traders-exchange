@@ -19,7 +19,7 @@ const routes = new Map<string, Route>([
   ["DW World", {kind:"report",category:"politics",topic:"world",host:"www.dw.com",
     path:/^\/en\/[a-z\d-]+\/a-\d{7,9}$/}],
   ["Al Jazeera", {kind:"report",category:"politics",topic:"world",host:"www.aljazeera.com",
-    path:/^\/(?:news|economy|opinions|features|video\/[a-z\d-]+)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+\/?$/}],
+    path:/^\/(?:(?:news|news\/liveblog|economy|opinions|features|video\/[a-z\d-]+)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+|video\/newsfeed\/\d{4}\/\d{1,2}\/\d{1,2}\/aje-onl-nf_[a-z\d-]+)\/?$/}],
   ["SlowMist", {kind:"report",category:"security",topic:"security",host:"slowmist.medium.com",
     path:/^\/[a-z\d-]+-[a-f\d]{12}$/}],
   ["Chainalysis", {kind:"report",category:"news",topic:"crypto",host:"www.chainalysis.com",
