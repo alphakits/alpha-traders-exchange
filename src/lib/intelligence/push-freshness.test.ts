@@ -224,3 +224,10 @@ it("never pages a device about an initial rolling headline and keeps other repor
   expect(await persistEvents(client,[report(storyUrl,"New article")])).toBe(1);
   expect(await pending()).toEqual([{kind:"signal"}]);
 });
+
+it("keeps a legacy newsfeed observation after an indexed clip with the publisher prefix changes title",async()=>{
+  const url=storyUrl.replace("/news/","/video/newsfeed/").replace("fixture","aje-onl-nf_energy-markets");
+  expect(await persistEvents(client,[{...report(url+"?traffic_source=rss","Original clip"),id:"prior-clip"}],true)).toBe(1);
+  expect(await persistEvents(client,[report(url,"Updated title")])).toBe(0);
+  expect(await pending()).toEqual([]);
+});

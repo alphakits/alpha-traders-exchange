@@ -67,7 +67,7 @@ function articleKey(source:string,link:string,published:string|null) {
     return "dw:"+path.split("/").at(-1);
   if((source==="BBC World"||source==="BBC Business")&&url.hostname==="www.bbc.co.uk"&&/^\/news\/articles\/[a-z\d]{12,13}$/.test(path))
     return "bbc:"+path;
-  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:news|economy|features|video\/newsfeed)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path))
+  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:(?:news|economy|features|video\/newsfeed)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+|video\/newsfeed\/\d{4}\/\d{1,2}\/\d{1,2}\/aje-onl-nf_[a-z\d-]+)$/.test(path))
     return "aj:"+path;
   if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/news\/liveblog\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path)
     &&published&&/T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(published)&&Number.isFinite(Date.parse(published)))

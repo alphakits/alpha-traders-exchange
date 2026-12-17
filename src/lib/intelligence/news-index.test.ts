@@ -83,3 +83,10 @@ it("does not import old reports, foreign hosts or undated pages",async()=>{
   const data=await poller().poll(async()=>xml(row(address)+row(url,old)+row(url,"")+row(url.replace(".com",".com.example.org"))));
   expect(data.signals?.map(s=>s.url)).toEqual([address]);
 });
+
+it("reads the publisher's dated newsfeed video prefix without admitting other underscores",async()=>{
+  const url=address.replace("/news/","/video/newsfeed/").replace("test-story","aje-onl-nf_energy-markets");
+  const clips=[url,url.replace("/newsfeed/","/live/"),url.replace("aje-onl-nf_","other_"),url.replace("energy-","energy_"),url.replace("_","%5F"),url+"/extra",url.replace(".com",".com.example.org")];
+  const data=await poller().poll(async()=>xml(clips.map(link=>row(link)).join("")));
+  expect(data.signals?.map(s=>s.url)).toEqual([url]);
+});
