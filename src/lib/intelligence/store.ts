@@ -26,7 +26,7 @@ export function eventFor(input:Signal, now:number):IntelEvent {
   const chainId=input.externalId && /^(?:eth:0x[\da-f]{64}:\d+(?::removed)?|btc:[\da-f]{64})$/i.test(input.externalId);
   // A new daily bulletin can have the same title as a different article.
   // Stable publisher paths survive caption edits and also distinguish those IDs.
-  const article=input.kind==="report"&&!input.externalId?articleKey(input.source,input.url,publishedAt):null;
+  const article=(input.kind==="report"||input.kind==="official")&&!input.externalId?articleKey(input.source,input.url,publishedAt):null;
   const identity=article?["article",article,latencyMs===null?"undated":"timed"]:chainId ? [input.externalId] : input.externalId ? [input.source,input.externalId,title] : ["measurement","system","social"].includes(input.kind)
     ? [input.source,input.externalId||input.url,publishedAt,title]
     : [title,publishedAt ? new Date(stamp).toISOString().slice(0,10) : input.url];
@@ -56,13 +56,17 @@ export const signalDeadline = `(detected + interval '15 minutes' - greatest(coal
 const eligible = `case d.sensitivity when 'maximum' then true when 'moderate' then severity <> 'early-signal'
   when 'high' then severity in ('high','critical') else severity = 'critical' end`;
 // Prefer immutable publisher identifiers. Keep distinct publication instants
-// separate on rolling news pages. Never collapse measurements or official
-// releases. Check prior rows by URL so old title-based IDs remain authoritative.
+// separate on rolling pages. Use only specific numbered SEC release paths
+// for official notices. Legacy title-based IDs remain authoritative.
 function articleKey(source:string,link:string,published:string|null) {
   let url:URL;
   try {url=new URL(link);}catch{return null;}
   if(url.protocol!=="https:"||url.port||url.username||url.password)return null;
   const path=url.pathname.replace(/\/$/,"");
+  if(source==="SEC litigation"&&url.hostname==="www.sec.gov"&&/^\/enforcement-litigation\/litigation-releases\/lr-\d{1,8}$/.test(path))
+    return "sec-litigation:"+path;
+  if(source==="SEC releases"&&url.hostname==="www.sec.gov"&&/^\/newsroom\/press-releases\/\d{4}-\d{1,6}(?:-[a-z\d-]+)?$/.test(path))
+    return "sec-release:"+path;
   if(source==="DW World"&&url.hostname==="www.dw.com"&&/^\/en\/[a-z\d-]+\/a-\d{7,9}$/.test(path))
     return "dw:"+path.split("/").at(-1);
   if((source==="BBC World"||source==="BBC Business")&&url.hostname==="www.bbc.co.uk"&&/^\/news\/articles\/[a-z\d]{12,13}$/.test(path))
@@ -80,12 +84,12 @@ function articleKey(source:string,link:string,published:string|null) {
   return null;
 }
 
-async function firstReports(db:PoolClient,rows:IntelEvent[]) {
+async function firstPublications(db:PoolClient,rows:IntelEvent[]) {
   const sources=new Set<string>();
   const articles=new Map<string,IntelEvent>();
   const other:IntelEvent[]=[];
   for(const event of rows){
-    if(event.kind!=="report"){other.push(event);continue;}
+    if((event.kind!=="report"&&event.kind!=="official")||event.externalId){other.push(event);continue;}
     const key=articleKey(event.source,event.url,event.publishedAt);
     if(!key){other.push(event);continue;}
     // A feed tail can outlive the 30-day event retention window.
@@ -108,7 +112,7 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
     select distinct latency is not null as timed,payload->>'source' as source,payload->>'publishedAt' as published,
       rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/') as url
     from alpha_intelligence.events
-    where payload->>'kind'='report' and payload->>'source'=any($1::text[])
+    where payload->>'kind' in ('report','official') and payload->>'source'=any($1::text[])
       and detected >= now()-interval '30 days'
       and split_part(rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/'),'/',-1)=any($2::text[])`,
       [[...sources],endings]);
@@ -127,7 +131,7 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
 
 export async function persistEvents(db:PoolClient, rows:IntelEvent[], initial=false) {
   const events=new Map<string,IntelEvent>();
-  for (const e of await firstReports(db,rows)) {
+  for (const e of await firstPublications(db,rows)) {
     const old=events.get(e.id);
     if(old) old.sources=[...new Set([...old.sources,...e.sources])];
     else events.set(e.id,e);

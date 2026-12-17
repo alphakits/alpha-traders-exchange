@@ -80,7 +80,7 @@ function article(link: unknown, host: string) {
     const url = new URL(decode(link.trim()));
     if (url.hostname !== host || url.username || url.password || url.port) return null;
     if (host === "www.boj.or.jp" && url.protocol === "http:") url.protocol = "https:";
-    return url.protocol === "https:" ? url.href : null;
+    return url.protocol === "https:" && url.href.length <= 2048 ? url.href : null;
   } catch { return null; }
 }
 
@@ -96,8 +96,14 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
   if (/^\d+$/.test(ttl)) floor(Number(ttl) * 60);
   const items = document.rss?.channel?.item ?? document["rdf:RDF"]?.item;
   const signals: Signal[] = [];
-  // HKMA embeds the year's archive. Bound the initial import and replay to recent items.
-  for (const row of (Array.isArray(items) ? items : [items]).slice(0, host === "www.hkma.gov.hk" ? 30 : 100)) {
+  // Some publishers prepend a long archive to a recent release. Inspect
+  // a bounded tail of the same response, without importing that archive.
+  // HKMA and BIS entries have no precise time and retain their existing caps.
+  const limit = host === "www.hkma.gov.hk" ? 30 : 100;
+  const scan = host === "www.hkma.gov.hk" || host === "www.bis.org" ? limit : 1000;
+  const cutoff = new Date(Date.now() - 86400000).toISOString();
+  const candidates = Array.isArray(items) ? items : [items];
+  for (const [index,row] of candidates.slice(0,scan).entries()) {
     const url = article(row?.link, host);
     const headline = plain(row?.title);
     if (!url || !headline) continue;
@@ -114,6 +120,7 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
       ? null : publication(date);
     // Some EU items expose only local midnight, encoded as 22:00 or 23:00 GMT.
     if (source === "European Commission" && publishedAt && brusselsTime.format(Date.parse(publishedAt)) === "00:00:00") publishedAt = null;
+    if (index >= limit && (!publishedAt || publishedAt < cutoff)) continue;
     const signal: Signal = { source, headline, url, category, kind, publishedAt };
     if (source === "BLS indicators" || source.includes("speeches") || incident) {
       signal.detail = plain(description).slice(0, 500);
@@ -125,7 +132,13 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
     }
     signals.push(signal);
   }
-  return signals;
+  if (signals.length <= limit) return signals;
+  // Preserve the publisher's relative order for selected rows. Only displace
+  // older timed entries, keeping undated notices and equal-time ties stable.
+  const dated = signals.filter(s => s.publishedAt);
+  const omit = new Set(dated.reverse().sort((a,b) => a.publishedAt! < b.publishedAt! ? -1 : a.publishedAt! > b.publishedAt! ? 1 : 0)
+    .slice(0,signals.length-limit));
+  return signals.filter(s => !omit.has(s));
 }
 
 function treasury(html: string): Signal[] {
@@ -192,14 +205,18 @@ function listing(body: string, cftc: boolean): Signal[] {
 
 function checked(name: string, url: string, intervalSec: number,
   parse: (body: string, floor: (seconds: number) => void) => Signal[], isRss = false): Poller {
-  return { name, intervalSec, rss:isRss, async poll(read) {
+  return { name, intervalSec, rss:isRss, async poll(read, onRefreshFloor) {
     const agent = process.env.INTELLIGENCE_SEC_USER_AGENT?.trim();
     const headers = url.startsWith("https://www.sec.gov/") && agent ? { "User-Agent": agent } : undefined;
     // Never use an article timestamp as the feed refresh period. A publisher
     // can raise the minimum between polls in its RSS or HTTP response.
     let refreshFloorSec = intervalSec;
     const floor = (seconds: number) => {
-      if (Number.isSafeInteger(seconds) && seconds > 0) refreshFloorSec = Math.max(refreshFloorSec, Math.min(31_536_000,seconds));
+      if (Number.isSafeInteger(seconds) && seconds > 0) {
+        refreshFloorSec = Math.max(refreshFloorSec, Math.min(31_536_000,seconds));
+        // Keep a newly learned XML minimum even if all entries fail validation.
+        onRefreshFloor?.(refreshFloorSec);
+      }
     };
     const signals = parse(await read(url, headers, undefined, isRss ? floor : undefined),floor).filter(s => s.headline);
     if (!signals.length) throw new Error("No valid source entries");
@@ -248,8 +265,8 @@ function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:
   const aj=source==="Al Jazeera";
   const host=new URL(endpoint).hostname;
   const path=aj ? /^\/(?:(?:news|economy|features|video\/newsfeed|news\/liveblog)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+|video\/newsfeed\/\d{4}\/\d{1,2}\/\d{1,2}\/aje-onl-nf_[a-z\d-]+)\/?$/
-    : /^\/en\/[a-z\d-]+\/a-\d{7,9}$/;
-  return {name:source+" news index",intervalSec,rss:true,timelyNews:true,async poll(read){
+    : /^\/en\/[a-z\d-]+\/a-\d{7,9}\/?$/;
+  return {name:source+" news index",intervalSec,conserveSec:intervalSec+60,rss:true,timelyNews:true,async poll(read){
     let refreshFloorSec=intervalSec;
     const body=await read(endpoint,undefined,undefined,seconds=>{
       if(Number.isSafeInteger(seconds)&&seconds>0)refreshFloorSec=Math.max(refreshFloorSec,Math.min(seconds,31_536_000));
@@ -284,8 +301,8 @@ function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:
 export function newsPollers(): Poller[] {
   const token = process.env.INTELLIGENCE_X_BEARER;
   return [
-    newsIndex("Al Jazeera","https://www.aljazeera.com/news-sitemap.xml",120),
-    newsIndex("DW World","https://www.dw.com/en/news-sitemap.xml",150),
+    newsIndex("Al Jazeera","https://www.aljazeera.com/news-sitemap.xml",60),
+    newsIndex("DW World","https://www.dw.com/en/news-sitemap.xml",90),
     ...feeds.map(feed => ({...checked(feed[0], feed[1], feed[2], (body, floor) => rss(body, feed, floor), true),
       timelyNews: feed[2] <= 300 })),
     {...checked("White House", "https://www.whitehouse.gov/news/", 300, whiteHouse), timelyNews: true},

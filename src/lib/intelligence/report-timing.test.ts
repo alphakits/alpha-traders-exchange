@@ -186,3 +186,93 @@ it.each([["BBC World","https://www.bbc.co.uk/news/articles/cab3d4ef6gh7"],["BBC 
   const result=await p.poll(async()=>'<rss><channel><item><title>Notice</title><link>'+url+'</link><description><![CDATA[<time datetime="'+iso(-600000)+'">Meeting</time>]]></description></item></channel></rss>');
   expect(result.signals?.[0].publishedAt).toBeNull();
 });
+
+it("defers a due but unsent poll by one second when two slow header reads exhausted the host queue deadline",async()=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const p=newsPollers().find(x=>x.name==="SEC releases")!;
+  const engine=new Engine({} as Pool,[p],[]);
+  Object.assign(engine,{running:true,leaseDeadline:base+45000});
+  const h={...sourceHealth(p.name),lastSuccess:iso(-123000)};
+  const request=vi.fn(async()=>{await Promise.resolve();vi.setSystemTime(Date.now()+8000);return new Response("ok");});
+  Object.assign(engine.http,{request});
+  const first=engine.http.reader(sourceHealth("a"))("https://www.sec.gov/a");
+  const second=engine.http.reader(sourceHealth("b"))("https://www.sec.gov/b");
+  // Submit the queued reads at the same instant, before either header arrives.
+  await Promise.all([first,second,engine["poll"](p,h)]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(h).toMatchObject({requests:0,failures:0,lastSuccess:iso(-123000),nextAttempt:iso(17000)});
+});
+
+it("reschedules an untouched calendar after host throttling but backs off a partially sent batch",async()=>{
+  vi.useFakeTimers().setSystemTime(base);
+  vi.spyOn(Math,"random").mockReturnValue(0);
+  const p={name:"calendar",intervalSec:600,poll:async(read:import("./types").Read)=>{
+    await read("https://first.example/index");
+    await read("https://second.example/details");
+    return {};
+  }};
+  const engine=new Engine({} as Pool,[p],[]);
+  const request=vi.fn(async()=>new Response("ok"));
+  Object.assign(engine.http,{request});
+  Object.assign(engine,{running:true,leaseDeadline:base+45000});
+  const h=sourceHealth(p.name);
+  engine.http.restoreCooldowns({"first.example":base+20000,"second.example":base+40000});
+  await engine["poll"](p,h);
+  expect(h).toMatchObject({failures:0,requests:0,nextAttempt:iso(20000)});
+  vi.setSystemTime(base+20000);
+  await engine["poll"](p,h);
+  expect(h).toMatchObject({failures:1,requests:1,nextAttempt:iso(620000)});
+});
+
+it.each([[120,30,600,1800],[120,30,2400,2400],[3600,30,2400,3600]])("respects a new XML minimum even if there are no usable items (previous %i, ttl %i, cache %i)",async(prior,ttl,cache,expected)=>{
+  vi.useFakeTimers().setSystemTime(base);
+  vi.spyOn(Math,"random").mockReturnValue(0);
+  const p=newsPollers().find(x=>x.name==="SEC releases")!;
+  const engine=new Engine({} as Pool,[p],[]);
+  const save=vi.spyOn(store,"saveBatch").mockResolvedValue(0);
+  const h={...sourceHealth(p.name),refreshFloorSec:prior};
+  Object.assign(engine,{running:true,leaseDeadline:base+45000});
+  Object.assign(engine.http,{request:vi.fn(async()=>new Response("<rss><channel><ttl>"+ttl+"</ttl><item><title>X</title></item></channel></rss>",{headers:{"cache-control":"max-age="+cache}}))});
+  await engine["poll"](p,h);
+  expect(save).not.toHaveBeenCalled();
+  expect(h).toMatchObject({failures:1,requests:1,refreshFloorSec:expected,nextAttempt:iso(expected*1000),lastSuccess:null});
+});
+
+const secItem=(n:number,time:string,slug=String(n))=>"<item><title>Release "+n+"</title><link>https://www.sec.gov/enforcement-litigation/litigation-releases/lr-"+slug+"</link><pubDate>"+time+"</pubDate></item>";
+const secRss=(body:string)=>newsPollers().find(x=>x.name==="SEC litigation")!.poll(async()=>"<rss><channel>"+body+"</channel></rss>");
+it.each(["older","invalid"])("finds a fresh release behind 100 %s entries in a single bounded response",async mode=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const first=Array.from({length:100},(_,i)=>mode==="invalid"?"<item><title>Missing link</title></item>":secItem(i,iso(-3600000-i*1000))).join("");
+  const input=first+secItem(101,iso(-60000));
+  const result=await secRss(input);
+  expect(result.signals?.some(x=>x.headline==="Release 101")).toBe(true);
+  expect(result.signals).toHaveLength(mode==="invalid"?1:100);
+  expect(await secRss(input)).toEqual(result);
+});
+it("isolates an overlong URL after escaping and preserves the valid batch",async()=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const bad=secItem(1,iso(-2000),"界".repeat(240));
+  const result=await secRss(bad+secItem(2,iso(-1000)));
+  expect(result.signals?.map(s=>store.eventFor(s,base).headline)).toEqual(["Release 2"]);
+  await expect(secRss(bad)).rejects.toThrow("No valid source entries");
+});
+
+it.each([["Al Jazeera",60,120],["DW World",90,150]] as const)(
+  "accelerates %s only with usage headroom and honors publisher minimums", (source,fast,usual)=>{
+    vi.spyOn(Math,"random").mockReturnValue(0);
+    const p=newsPollers().find(x=>x.name===source+" news index")!;
+    expect(successDelay(p,100,low,base)).toBe(fast*1000);
+    expect(successDelay(p,0,low,base,420)).toBe(420000);
+    expect(successDelay(p,0,{...low,bytes:3600},base)).toBe(usual*1000);
+    expect(successDelay(p,0,{...low,requests:360},base)).toBe(usual*1000);
+    expect(successDelay(p,100,{...low,requests:450},base)).toBeGreaterThanOrEqual(usual*2000);
+  });
+
+it("leaves old archive overflow out and keeps original tie order at the RSS cap",async()=>{
+  vi.useFakeTimers().setSystemTime(base);
+  const first=Array.from({length:100},(_,i)=>secItem(i,iso(-60000))).join("");
+  const input=first+secItem(100,iso(-60000))+secItem(101,iso(-86401000));
+  const result=await secRss(input);
+  expect(result.signals?.map(x=>x.headline)).toEqual(Array.from({length:100},(_,i)=>"Release "+i));
+  expect((await secRss("<item/>".repeat(100)+secItem(1,iso(-90000000))+secItem(2,iso(-1000)))).signals?.map(x=>x.headline)).toEqual(["Release 2"]);
+});

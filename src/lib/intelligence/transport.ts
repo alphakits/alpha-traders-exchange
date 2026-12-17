@@ -13,15 +13,20 @@ export function delayFor(minimum:number, failures:number, empty:number, retry=0)
 
 // With adequate daily headroom, avoid doubling the wait on a quiet news
 // feed. Publisher floors still apply, including on budget-constrained days.
-export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews"|"rss"|"inReleaseWindow">, quiet: number,
+export function successDelay(p: Pick<Poller,"intervalSec"|"timelyNews"|"rss"|"inReleaseWindow"|"conserveSec">, quiet: number,
   budget: Pick<Meter,"requests"|"maxCalls"|"bytes"|"maxBytes">, now = Date.now(), floorSec = 0) {
-  const minimum = Math.max(p.intervalSec, floorSec) * 1000;
+  // A faster index read is optional. Restore the original interval once
+  // projected usage reaches 70%, before the general 80% quiet-feed backoff.
+  const dayFraction = (now % 86_400_000) / 86_400_000;
+  const accelerate = budget.requests < budget.maxCalls * dayFraction * 0.7 &&
+    budget.bytes < budget.maxBytes * dayFraction * 0.7;
+  const minimum = Math.max(p.intervalSec, floorSec, accelerate ? 0 : p.conserveSec ?? 0) * 1000;
   const normal = delayFor(minimum, 0, quiet);
   const fixed=p.rss || (p.inReleaseWindow && p.intervalSec===60);
   if (minimum <= 0 || (!fixed && (!p.timelyNews || minimum > 300_000))) return normal;
   // Conserve at least 20% headroom relative to the elapsed UTC day.
   // Leave the normal backoff in place when budgets are small or exhausted.
-  const share = (now % 86_400_000) / 86_400_000 * 0.8;
+  const share = dayFraction * 0.8;
   if (!(budget.requests < budget.maxCalls * share && budget.bytes < budget.maxBytes * share)) return normal;
   if (fixed) return minimum;
   return Math.min(normal, Math.max(minimum, 285_000));
@@ -103,7 +108,9 @@ export class Transport {
       if(previous)await previous;
       this.checkCooldown(host);
       const slot=Math.max(Date.now(),this.slots.get(host)??0);
-      if(slot>deadline)throw new Problem("Provider queue busy",slot-Date.now());
+      // Slow headers alone may consume the entire queue window, even
+      // when the next slot has already opened. Return a positive deferral.
+      if(slot>deadline)throw new Problem("Provider queue busy",Math.max(1000,slot-Date.now()));
       const wait=slot-Date.now();
       if(wait>0)await sleep(wait);
       this.checkCooldown(host);

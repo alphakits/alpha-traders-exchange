@@ -18,7 +18,7 @@ it("uses the publisher's date and link, never a modification time or a confirmed
   const data=await p.poll(read);
   expect(read.mock.calls[0]).toContain("https://www.aljazeera.com/news-sitemap.xml");
   expect(data.signals).toEqual([{source:"Al Jazeera",publishedAt:at,url:address,kind:"report",category:"politics",headline:"Economic outlook"}]);
-  expect(data.refreshFloorSec).toBe(120);
+  expect(data.refreshFloorSec).toBe(60);
 });
 it("only accepts dated English DW articles on the vetted host",async()=>{
   const url="https://www.dw.com/en/sample/a-12345678";
@@ -89,4 +89,10 @@ it("reads the publisher's dated newsfeed video prefix without admitting other un
   const clips=[url,url.replace("/newsfeed/","/live/"),url.replace("aje-onl-nf_","other_"),url.replace("energy-","energy_"),url.replace("_","%5F"),url+"/extra",url.replace(".com",".com.example.org")];
   const data=await poller().poll(async()=>xml(clips.map(link=>row(link)).join("")));
   expect(data.signals?.map(s=>s.url)).toEqual([url]);
+});
+
+it("accepts a DW article's trailing slash without widening the path rules",async()=>{
+  const url="https://www.dw.com/en/sample/a-12345678/";
+  const result=await poller("DW World").poll(async()=>xml(row(url,at,"Deutsche Welle")+row(url+"fake",at,"Deutsche Welle")));
+  expect(result.signals?.map(s=>s.url)).toEqual([url]);
 });

@@ -244,3 +244,20 @@ it("retains the first BleepingComputer observation per dated security report acr
   expect(new Set([first.id,other.id,revised.id]).size).toBe(3);
   expect(await persistEvents(client,[other,revised],true)).toBe(2);
 });
+
+it.each([
+  ["SEC litigation","https://www.sec.gov/enforcement-litigation/litigation-releases/lr-"],
+  ["SEC releases","https://www.sec.gov/newsroom/press-releases/2026-"]
+])("distinguishes same-day %s captions and preserves legacy detection and outbox records",async(source,prefix)=>{
+  const path=(n:number)=>prefix+n+(source==="SEC releases"?"-market-update":"");
+  const notice=(n:number,title:string)=>item(title,30000,{source,url:path(n),category:"regulation"});
+  const one=notice(12345,"Same case");
+  const two=notice(12346,"Same case");
+  expect(one.id).not.toBe(two.id);
+  const old={...one,id:"f".repeat(64)};
+  expect(await persistEvents(client,[old],true)).toBe(1);
+  expect(await persistEvents(client,[notice(12345,"Updated caption"),two])).toBe(1);
+  expect(await persistEvents(client,[notice(12346,"Corrected")])).toBe(0);
+  expect((await db.query("select id from alpha_intelligence.events order by id")).rows).toEqual([{id:two.id},{id:old.id}]);
+  expect(await pending()).toHaveLength(1);
+});
