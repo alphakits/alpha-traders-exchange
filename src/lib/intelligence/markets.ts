@@ -194,7 +194,7 @@ function stablecoin(symbol: string): Poller {
         currency: "USD",
       };
       if (time <= last) return {};
-      last = time;
+      let committedLevel = level;
       const pct = (q.price - 1) * 100;
       const magnitude = Math.abs(pct);
       const band = magnitude + 1e-10 >= 2 ? 3 : magnitude + 1e-10 >= 0.5 ? 2 : magnitude + 1e-10 >= 0.2 ? 1 : 0;
@@ -211,7 +211,7 @@ function stablecoin(symbol: string): Poller {
             "stablecoin",
           ),
         );
-        level = next;
+        committedLevel = next;
       } else if (level && magnitude <= 0.1 + 1e-10) {
         signals.push(
           measurement(
@@ -223,9 +223,10 @@ function stablecoin(symbol: string): Poller {
             "stablecoin",
           ),
         );
-        level = 0;
+        committedLevel = 0;
       }
-      return { quotes: [q], signals };
+      // A rejected write must not consume this observation or its threshold.
+      return { quotes: [q], signals, onSaved() { last = time; level = committedLevel; } };
     },
   };
 }

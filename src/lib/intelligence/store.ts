@@ -72,6 +72,9 @@ function articleKey(source:string,link:string,published:string|null) {
   if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/news\/liveblog\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path)
     &&published&&/T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(published)&&Number.isFinite(Date.parse(published)))
     return "aj-live:"+path+":"+Date.parse(published);
+  if(source==="BleepingComputer"&&url.hostname==="www.bleepingcomputer.com"&&/^\/news\/[a-z\d-]+\/[a-z\d-]+$/.test(path)
+    &&published&&/T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(published)&&Number.isFinite(Date.parse(published)))
+    return "bc:"+path+":"+Date.parse(published);
   if(source==="CoinDesk"&&url.hostname==="www.coindesk.com"&&/^\/[a-z\d-]+\/\d{4}\/\d{2}\/\d{2}\/[a-z\d-]+$/.test(path))
     return "cd:"+path;
   return null;

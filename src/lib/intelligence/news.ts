@@ -106,7 +106,7 @@ function rss(body: string, [source, feed, , category, host = new URL(feed).hostn
     // Never use a secondary field to override a malformed or future primary.
     const emptyPrimary = typeof row.pubDate === "string" && !row.pubDate.trim();
     // A hearing or briefing in the description is not its release date.
-    const datedDescription = source==="European Commission" || source==="SEC litigation" ? "" : description;
+    const datedDescription = ["European Commission","SEC litigation","BBC World","BBC Business","BleepingComputer"].includes(source) ? "" : description;
     const date = emptyPrimary ? row["dc:date"] : row.pubDate ?? row["dc:date"] ?? decode(datedDescription).match(/<time datetime="([^"]+)"/)?.[1];
     // Day-level metadata and Statuspage maintenance windows are not release instants.
     const incident = category === "security" && kind === "official";

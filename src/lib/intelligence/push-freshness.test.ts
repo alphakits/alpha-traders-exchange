@@ -231,3 +231,16 @@ it("keeps a legacy newsfeed observation after an indexed clip with the publisher
   expect(await persistEvents(client,[report(url,"Updated title")])).toBe(0);
   expect(await pending()).toEqual([]);
 });
+
+it("retains the first BleepingComputer observation per dated security report across title edits",async()=>{
+  const url="https://www.bleepingcomputer.com/news/security/new-guidance/";
+  const source="BleepingComputer";
+  const first=report(url+"?via=rss","First statement",45000,source);
+  await persistEvents(client,[{...first,id:"old-security-identifier"}],true);
+  expect(await persistEvents(client,[eventFor({...first,url,headline:"Revised statement"},Date.now())])).toBe(0);
+  expect(await pending()).toEqual([]);
+  const other=eventFor({...first,url:url.replace("new-guidance","next-guidance")},Date.now());
+  const revised=eventFor({...first,url,publishedAt:new Date(Date.now()-1000).toISOString()},Date.now());
+  expect(new Set([first.id,other.id,revised.id]).size).toBe(3);
+  expect(await persistEvents(client,[other,revised],true)).toBe(2);
+});

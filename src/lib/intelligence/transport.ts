@@ -156,6 +156,7 @@ export class Transport {
       const noStore=/(?:^|,)\s*no-store\s*(?:,|$)/i.test(control);
       if(noStore)this.cache.delete(key);
       let lifetime:number|undefined;
+      let reportLifetime:(()=>void)|undefined;
       if(onCacheLifetime && (response.ok || response.status===304)){
         const age=control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i);
         if(age && !/(?:^|,)\s*(?:no-store|no-cache)\b/i.test(control))lifetime=Number(age[1]);
@@ -166,10 +167,15 @@ export class Transport {
         if(lifetime!==undefined){
           const raw=response.headers.get("age")??"";
           const elapsed=/^\d+$/.test(raw)?Number(raw):0;
-          onCacheLifetime(Math.max(0,lifetime-(Number.isSafeInteger(elapsed)?elapsed:0)));
+          const remaining=lifetime-(Number.isSafeInteger(elapsed)?elapsed:0);
+          const received=performance.now();
+          // Cache age advances during a slow download. Account only for
+          // complete seconds, leaving the XML TTL and adapter floors intact.
+          reportLifetime=()=>onCacheLifetime(Math.max(0,remaining-Math.max(0,Math.floor((performance.now()-received)/1000))));
         }
         if(cached && response.status===304)cached.lifetime=lifetime;
       }
+      if(response.status===304||!response.ok||!response.body)reportLifetime?.();
       if(response.status===304&&cached)return cached.body;
       if(!response.ok||!response.body){
         void response.body?.cancel().catch(()=>{});
@@ -188,7 +194,7 @@ export class Transport {
           if(size>2097152)throw new Problem("Response too large");
           chunks.push(Buffer.from(value));
         }
-      }finally{await reader.cancel().catch(()=>{});}
+      }finally{await reader.cancel().catch(()=>{});reportLifetime?.();}
       const body=Buffer.concat(chunks).toString("utf8");
       const etag=response.headers.get("etag");
       this.cache.delete(key);

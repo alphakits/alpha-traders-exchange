@@ -98,6 +98,7 @@ export class Engine {
   }
   private async poll(p:Poller,h:Health){
     const id=this.id;
+    const priorRequests=h.requests;
     // A parse or storage failure must not bypass a publisher's minimum.
     let retryFloor=p.intervalSec;
     const remember=(seconds?:number)=>{
@@ -108,7 +109,7 @@ export class Engine {
     this.active++;
     try{
       const read=this.http.reader(h,()=>this.live(id));
-      const {refreshFloorSec,latestPublication,...data}=await p.poll(async(...args)=>{
+      const {refreshFloorSec,latestPublication,onSaved,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         const [url,headers,bodyText,cacheFloor]=args;
         const body=await read(url,headers,bodyText,cacheFloor ? seconds=>{
@@ -132,6 +133,8 @@ export class Engine {
         await saveBatch(this.pool,data,detected,p.name,!h.lastSuccess,id,timing);
       }
       if(!this.live(id))return;
+      // Advance the adapter only for a durable batch under the active lease.
+      onSaved?.();
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
       this.quiet.set(p.name,empty);
@@ -153,6 +156,14 @@ export class Engine {
       this.success(h,delay,fixed?detected:saved);
     }catch(e){
       if(this.live(id)){
+        // A shared host can defer a due feed before it sends anything.
+        // Its own previous minimum has already elapsed. Retain the last
+        // real result while the transport continues enforcing the host gate.
+        if(p.rss&&h.requests===priorRequests&&e instanceof Problem&&
+           (e.label==="Provider cooldown"||e.label==="Provider queue busy")&&Number.isFinite(e.delay)&&e.delay>0){
+          h.nextAttempt=new Date(Date.now()+Math.max(1000,Math.min(e.delay,31_536_000_000))).toISOString();
+          return;
+        }
         if(p.rss)h.refreshFloorSec=retryFloor;
         await this.fail(h,e,retryFloor*1000);
       }
