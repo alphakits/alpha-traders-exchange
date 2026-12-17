@@ -86,3 +86,25 @@ it.each([
     expect(successDelay(p,100,low,time,data.refreshFloorSec)).toBe(wait*1000);
   }
 });
+
+it("backs off a denied endpoint without freezing another feed or losing the HTTP status during cleanup",async()=>{
+  const denied=new Response("no",{status:403});
+  vi.spyOn(denied.body!,"cancel").mockRejectedValue(new Error("cleanup"));
+  const send=vi.fn().mockResolvedValueOnce(denied).mockResolvedValueOnce(new Response("other"));
+  const t=new Transport(new Meter(),send);
+  await expect(t.reader(sourceHealth("rss"))("https://example.test/news")).rejects.toMatchObject({label:"HTTP 403",delay:3600000});
+  expect(t.cooldowns()).toEqual({});
+  await expect(t.reader(sourceHealth("calendar"))("https://example.test/calendar")).resolves.toBe("other");
+});
+
+it.each([[60,3600000],[7200,7200000]])("retains explicit host Retry-After %i on denied requests over a restart",async(seconds,delay)=>{
+  const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:403,headers:{"Retry-After":String(seconds)}}));
+  const t=new Transport(new Meter(),send), start=Date.now();
+  await expect(t.reader(sourceHealth("rss"))("https://example.test/feed")).rejects.toMatchObject({label:"HTTP 403",delay});
+  expect(t.cooldowns()["example.test"]).toBeGreaterThanOrEqual(start+seconds*1000);
+  expect(t.cooldowns()["example.test"]).toBeLessThanOrEqual(Date.now()+seconds*1000);
+  const resumed=new Transport(new Meter(),send);
+  resumed.restoreCooldowns(t.cooldowns());
+  await expect(resumed.reader(sourceHealth("calendar"))("https://example.test/calendar")).rejects.toMatchObject({label:"Provider cooldown"});
+  expect(send).toHaveBeenCalledTimes(1);
+});

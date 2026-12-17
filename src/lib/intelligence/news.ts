@@ -247,7 +247,7 @@ function trumpX(token: string): Poller {
 function newsIndex(source:"Al Jazeera"|"DW World", endpoint:string, intervalSec:number):Poller {
   const aj=source==="Al Jazeera";
   const host=new URL(endpoint).hostname;
-  const path=aj ? /^\/(?:news|economy|features|video\/newsfeed)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+\/?$/
+  const path=aj ? /^\/(?:news|economy|features|video\/newsfeed|news\/liveblog)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+\/?$/
     : /^\/en\/[a-z\d-]+\/a-\d{7,9}$/;
   return {name:source+" news index",intervalSec,rss:true,timelyNews:true,async poll(read){
     let refreshFloorSec=intervalSec;

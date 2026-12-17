@@ -109,6 +109,14 @@ export class Transport {
       this.checkCooldown(host);
       this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:300));
       const response=await send();
+      if(response.status===403){
+        // A refusal applies to this endpoint. Only an explicit Retry-After
+        // pauses other adapters on this host. Keep the status even if cleanup fails.
+        const retry=retryAfter(response.headers.get("retry-after"));
+        if(retry>0)this.pausedUntil.set(host,Math.max(this.pausedUntil.get(host)??0,Math.min(8.64e15,Date.now()+retry)));
+        void response.body?.cancel().catch(()=>{});
+        throw new Problem("HTTP 403",Math.max(3600000,retry));
+      }
       if(response.status===429||response.status===503){
         const delay=retryAfter(response.headers.get("retry-after"))||5000;
         const until=Math.min(8.64e15,Date.now()+delay);
@@ -164,7 +172,7 @@ export class Transport {
       }
       if(response.status===304&&cached)return cached.body;
       if(!response.ok||!response.body){
-        await response.body?.cancel();
+        void response.body?.cancel().catch(()=>{});
         throw new Problem("HTTP "+response.status,retryAfter(response.headers.get("retry-after")));
       }
       const chunks:Buffer[]=[];

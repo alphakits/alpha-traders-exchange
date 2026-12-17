@@ -204,3 +204,23 @@ it("prefers dated reports in the same response and ignores later date loss",asyn
   expect(await persistEvents(client,[a])).toBe(0);
   expect(await pending()).toEqual([]);
 });
+
+const rollingUrl=storyUrl.replace("/news/","/news/liveblog/");
+it("retains one observation per rolling URL and publication instant across legacy and new reports",async()=>{
+  const first=report(rollingUrl,"Early account",90000);
+  expect(await persistEvents(client,[{...first,id:"old-caption-key"}],true)).toBe(1);
+  const edit={...first,headline:"New caption",url:rollingUrl+"/?ref=rss"};
+  expect(await persistEvents(client,[eventFor(edit,Date.now())])).toBe(0);
+  const next=report(rollingUrl,"Early account",5000);
+  expect(next.id).not.toEqual(first.id);
+  expect(await persistEvents(client,[next])).toBe(1);
+  expect(await pending()).toEqual([]);
+});
+it("never pages a device about an initial rolling headline and keeps other reports eligible",async()=>{
+  const first=report(rollingUrl,"Live report");
+  const second=report(rollingUrl+"-other","Live report");
+  expect(await persistEvents(client,[first,second])).toBe(2);
+  expect(await pending()).toEqual([]);
+  expect(await persistEvents(client,[report(storyUrl,"New article")])).toBe(1);
+  expect(await pending()).toEqual([{kind:"signal"}]);
+});

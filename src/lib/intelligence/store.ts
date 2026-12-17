@@ -26,7 +26,7 @@ export function eventFor(input:Signal, now:number):IntelEvent {
   const chainId=input.externalId && /^(?:eth:0x[\da-f]{64}:\d+(?::removed)?|btc:[\da-f]{64})$/i.test(input.externalId);
   // A new daily bulletin can have the same title as a different article.
   // Stable publisher paths survive caption edits and also distinguish those IDs.
-  const article=input.kind==="report"&&!input.externalId?articleKey(input.source,input.url):null;
+  const article=input.kind==="report"&&!input.externalId?articleKey(input.source,input.url,publishedAt):null;
   const identity=article?["article",article,latencyMs===null?"undated":"timed"]:chainId ? [input.externalId] : input.externalId ? [input.source,input.externalId,title] : ["measurement","system","social"].includes(input.kind)
     ? [input.source,input.externalId||input.url,publishedAt,title]
     : [title,publishedAt ? new Date(stamp).toISOString().slice(0,10) : input.url];
@@ -43,7 +43,9 @@ export const visibleEvent = `(payload->>'category' is distinct from 'liquidation
 // A late arrival consumes part of the freshness window. Recheck publication
 // against the same device generation at enqueue and claim, including old rows.
 // An observed chain log or mempool sample can have an identity but no block time.
-export const freshSignal = `(not (payload ? 'backfill') and detected>=d.enrolled and (
+export const freshSignal = `(not (payload ? 'backfill') and detected>=d.enrolled
+  and not (coalesce(payload->>'source','')='Al Jazeera' and coalesce(payload->>'url','') like 'https://www.aljazeera.com/news/liveblog/%')
+  and (
   (latency between 0 and 900000 and detected-latency*interval '1 millisecond'>=d.enrolled)
   or (latency is null and payload->>'publishedAt' is null
     and payload->>'category' in ('whale','stablecoin','flows')
@@ -53,10 +55,10 @@ export const signalDeadline = `(detected + interval '15 minutes' - greatest(coal
 
 const eligible = `case d.sensitivity when 'maximum' then true when 'moderate' then severity <> 'early-signal'
   when 'high' then severity in ('high','critical') else severity = 'critical' end`;
-// Only article routes with immutable publisher identifiers qualify. Never
-// collapse rolling bulletins, exchange incidents, measurements or official
+// Prefer immutable publisher identifiers. Keep distinct publication instants
+// separate on rolling news pages. Never collapse measurements or official
 // releases. Check prior rows by URL so old title-based IDs remain authoritative.
-function articleKey(source:string,link:string) {
+function articleKey(source:string,link:string,published:string|null) {
   let url:URL;
   try {url=new URL(link);}catch{return null;}
   if(url.protocol!=="https:"||url.port||url.username||url.password)return null;
@@ -67,6 +69,9 @@ function articleKey(source:string,link:string) {
     return "bbc:"+path;
   if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/(?:news|economy|features|video\/newsfeed)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path))
     return "aj:"+path;
+  if(source==="Al Jazeera"&&url.hostname==="www.aljazeera.com"&&/^\/news\/liveblog\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+$/.test(path)
+    &&published&&/T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(published)&&Number.isFinite(Date.parse(published)))
+    return "aj-live:"+path+":"+Date.parse(published);
   if(source==="CoinDesk"&&url.hostname==="www.coindesk.com"&&/^\/[a-z\d-]+\/\d{4}\/\d{2}\/\d{2}\/[a-z\d-]+$/.test(path))
     return "cd:"+path;
   return null;
@@ -78,7 +83,7 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
   const other:IntelEvent[]=[];
   for(const event of rows){
     if(event.kind!=="report"){other.push(event);continue;}
-    const key=articleKey(event.source,event.url);
+    const key=articleKey(event.source,event.url,event.publishedAt);
     if(!key){other.push(event);continue;}
     // A feed tail can outlive the 30-day event retention window.
     if(event.latencyMs!==null&&event.latencyMs>=30*86400000)continue;
@@ -96,8 +101,8 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
   // localized slug but the final article number remains the same.
   const paths=Array.from(articles.values(),event=>new URL(event.url).pathname.replace(/\/$/,""));
   const endings=paths.map(path=>path.split("/").at(-1));
-  const prior=await db.query<{source:string;url:string;timed:boolean}>(`
-    select distinct latency is not null as timed,payload->>'source' as source,
+  const prior=await db.query<{source:string;url:string;timed:boolean;published:string|null}>(`
+    select distinct latency is not null as timed,payload->>'source' as source,payload->>'publishedAt' as published,
       rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/') as url
     from alpha_intelligence.events
     where payload->>'kind'='report' and payload->>'source'=any($1::text[])
@@ -105,7 +110,7 @@ async function firstReports(db:PoolClient,rows:IntelEvent[]) {
       and split_part(rtrim(split_part(split_part(payload->>'url','?',1),'#',1),'/'),'/',-1)=any($2::text[])`,
       [[...sources],endings]);
   for(const old of prior.rows){
-    const key=articleKey(old.source,old.url);
+    const key=articleKey(old.source,old.url,old.published);
     if(!key)continue;
     const candidate=articles.get(key);
     if(!candidate)continue;
