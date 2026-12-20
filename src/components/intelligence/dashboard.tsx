@@ -2,6 +2,7 @@
 
 import { coverage, usageWarnings, sampleAge } from "@/lib/intelligence/operations";
 import { staleQuote } from "@/lib/intelligence/news-policy";
+import { newsClockOffset } from "@/lib/intelligence/news-clock";
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
@@ -51,7 +52,8 @@ async function requestJson(path:string, scope:AbortSignal, options:RequestInit={
     // Never follow a sign-in redirect with an enrollment POST or mistake a login
     // page for a temporary outage while continuing to show a private snapshot.
     const response = await fetch(path,{...options,cache:"no-store",redirect:"manual",signal:controller.signal});
-    return {response, body:response.ok && !deniedResponse(response) ? await response.json() : null};
+    const headersAt = Date.now();
+    return {response, headersAt, body:response.ok && !deniedResponse(response) ? await response.json() : null};
   } finally {
     clearTimeout(timer);
     scope.removeEventListener("abort",cancel);
@@ -440,16 +442,20 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
   const [category,setCategory] = useState("");
   const [severity,setSeverity] = useState("");
   const [cursor,setCursor] = useState("");
-  const [result,setResult] = useState<{key:string;value:Snapshot;received:number}>();
+  const [result,setResult] = useState<{key:string;value:Snapshot;received:number;offset:number}>();
   const [offline,setOffline] = useState(false);
   const [locked,setLocked] = useState(false);
   const [revision,setRevision] = useState(0);
-  const [now,setNow] = useState(0);
+  const [deviceNow,setDeviceNow] = useState(0);
   const refresh = () => setRevision(n=>n+1);
   const key = new URLSearchParams(Object.entries({q,category,severity,cursor}).filter(([,v])=>v)).toString();
   // Limit how long an outage may keep private data visible between successful
   // session checks. The retry loop can repopulate it after reauthorization.
-  const data = result && Math.abs(now-result.received)<90_000 ? result.value : undefined;
+  const currentResult = result && Math.abs(deviceNow-result.received)<90_000 ? result : undefined;
+  const data = currentResult?.value;
+  // Only displayed instants and freshness use server time. Session expiry and
+  // retry deadlines stay on the device clock even when the offset changes.
+  const now = deviceNow + (currentResult?.offset ?? 0);
   const fresh = result?.key === key;
   const heartbeatAge = now-Date.parse(data?.stats.workerAt ?? "");
   const active = heartbeatAge >= -10_000 && heartbeatAge < 90_000;
@@ -460,8 +466,8 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
     return ()=>clearTimeout(timer);
   },[search,q]);
   useEffect(()=>{
-    setNow(Date.now());
-    const clock=setInterval(()=>{if (!document.hidden) setNow(Date.now());},1000);
+    setDeviceNow(Date.now());
+    const clock=setInterval(()=>{if (!document.hidden) setDeviceNow(Date.now());},1000);
     const lock=()=>{setLocked(true);setResult(undefined);};
     window.addEventListener("alpha-auth-signed-out",lock);
     return ()=>{clearInterval(clock);window.removeEventListener("alpha-auth-signed-out",lock);};
@@ -483,7 +489,7 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
       if (document.hidden) { suspend();return; }
       if (!suspended) return;
       suspended=false;
-      setNow(Date.now());
+      setDeviceNow(Date.now());
       void read();
     }
     function restore(event:PageTransitionEvent) {
@@ -497,7 +503,7 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
       current = controller;
       let delay = 8000;
       try {
-        const {response,body} = await requestJson(endpoint+(key ? "?"+key : ""),controller.signal);
+        const {response,headersAt,body} = await requestJson(endpoint+(key ? "?"+key : ""),controller.signal);
         if (deniedResponse(response)) {
           if (!controller.signal.aborted) {setLocked(true);setResult(undefined);}
           return;
@@ -510,7 +516,8 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
         if (!value.stats || ![value.events,value.quotes,value.calendar,value.health].every(Array.isArray)) throw new Error();
         if (!controller.signal.aborted) {
           const received=Date.now();
-          setResult({key,value,received});setOffline(false);setNow(received);
+          const offset=newsClockOffset(response.headers.get("X-Alpha-News-Time"),headersAt);
+          setResult({key,value,received,offset});setOffline(false);setDeviceNow(received);
         }
       } catch {
         if (!controller.signal.aborted) setOffline(true);

@@ -19,6 +19,7 @@ export function isCurrentAlert(item: BriefItem, now: number) {
 
 // Daily observations have a date, not an intraday timestamp. Allow weekends.
 export function staleQuote(q: Quote, now: number) {
+  if (q.sourceDelayed) return true;
   const age = now - Date.parse(q.at);
   if (!Number.isFinite(age) || age < -10_000) return true;
   if (/^\d{4}-\d{2}-\d{2}$/.test(q.at)) return age >= 4 * 86_400_000;

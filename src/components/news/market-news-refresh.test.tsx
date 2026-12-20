@@ -369,3 +369,61 @@ it.each([-120000,960000])("uses delivery time to show and expire confirmed Break
   expect(screen.queryByText(ending.title)).toBeNull();
   expect(screen.getByText(item.title)).toBeTruthy();
 });
+
+it.each([-16,16])("uses server time for prices and upcoming events with %d minutes of skew",async minutes=>{
+  const server=Date.now();
+  vi.setSystemTime(server+minutes*60_000);
+  const event={id:"release",title:"Employment figures",at:new Date(server+60_000).toISOString(),
+    country:"US",major:true,source:"BLS calendar",url:"https://www.bls.gov/schedule/"};
+  const quote={symbol:"BTC",currency:"USDT",at:new Date(server-30_000).toISOString(),source:"Binance spot",price:84000,changePct:1};
+  const stale={...quote,symbol:"ETH",at:new Date(server-240_000).toISOString()};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>{
+    const payload=url.includes("view=markets")?{quotes:[quote,stale]}:url.includes("view=context")?
+      {releases:[],agenda:[event]}:url.includes("view=calendar")?{calendar:[event]}:{stories:[],next:null};
+    return new Response(JSON.stringify({...payload,delayed:false}),{headers:{"X-Alpha-News-Time":String(Date.now()-minutes*60_000)}});
+  }));
+  render(<NewsHub locale="en">USD</NewsHub>);await advance();
+  fireEvent.click(screen.getByRole("button",{name:"Markets"}));await advance();await advance();
+  expect(screen.getAllByText(/Analysis paused/)).toHaveLength(1);
+  expect(screen.getByText(/Positive momentum/)).toBeTruthy();
+  expect(screen.getByText(event.title)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Calendar"}));await advance();
+  expect(screen.getByText(/Up next/)).toBeTruthy();
+  await advance(60_000);
+  expect(screen.queryByText(/Up next/)).toBeNull();
+});
+
+it.each([-16,16])("selects Today using the corrected local midnight, %d minute device error",async minutes=>{
+  const server=minutes>0?new Date(2026,11,16,23,59,58).getTime():new Date(2026,11,17,0,1).getTime();
+  vi.setSystemTime(server+minutes*60_000);
+  const read=vi.fn(async(url:string)=>{
+    const data=reply(url.includes("start="+localDay(Date.now()-minutes*60_000)[0])?[report(2)]:[]);
+    data.headers.set("X-Alpha-News-Time",String(Date.now()-minutes*60_000));
+    return data;
+  });
+  vi.stubGlobal("fetch",read);
+  render(<NewsHub locale="en">USD</NewsHub>);await advance();await advance();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read.mock.calls[1][0]).toContain("start="+localDay(server)[0]);
+  expect(screen.getByText("Currency report")).toBeTruthy();
+  await advance(2000);
+  expect(read).toHaveBeenCalledTimes(minutes>0?3:2);
+  expect(read.mock.calls.at(-1)?.[0]).toContain("start="+localDay(server+2000)[0]);
+});
+
+it("reserves timely off-page articles once, without displacing the tail of a full page",async()=>{
+  const front=Array.from({length:80},(_,n)=>({...report(1),id:"x"+n,title:"Transfer "+n,topic:"whale"}));
+  const other={...report(2),id:"second",title:"Second article"};
+  const data={stories:front,delayed:false,next:"older",reports:[report(2),{...report(2)},other]};
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify(data))));
+  render(<NewsHub locale="en">USD</NewsHub>);await advance();
+  expect(screen.getAllByText("Currency report")).toHaveLength(1);
+  expect(screen.getByText("Second article")).toBeTruthy();
+  expect(screen.getAllByRole("article")).toHaveLength(8);
+  expect(screen.queryByText("Delayed report")).toBeNull();
+  const more=screen.getByRole("button",{name:"Show more"});
+  for(let i=0;i<10;i++)fireEvent.click(more);
+  expect(screen.getAllByRole("article")).toHaveLength(82);
+  expect(screen.getByText("Transfer 79")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"Older updates"})).toBeTruthy();
+});

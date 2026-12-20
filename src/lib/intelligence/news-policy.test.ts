@@ -50,6 +50,7 @@ it("keeps upcoming results and private forecasts out of market context",async()=
 it("distinguishes a weekend from a stale daily series and rejects future clock skew",()=>{
   const q={symbol:"S&P 500",source:"FRED daily",price:10,currency:"pts",at:"2026-12-13"};
   expect(staleQuote(q,now)).toBe(false);
+  expect(staleQuote({...q,sourceDelayed:true},now)).toBe(true);
   expect(staleQuote({...q,at:"2026-12-08"},now)).toBe(true);
   expect(staleQuote({...q,at:iso(30000)},now)).toBe(true);
   expect(staleQuote({...q,at:iso(-121000)},now)).toBe(true);

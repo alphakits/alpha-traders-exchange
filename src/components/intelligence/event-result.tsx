@@ -8,7 +8,8 @@ type Measured = {asset:string; percent:number; seconds?:number; daily?:boolean};
 function measured(item:BriefItem | IntelEvent):Measured|undefined {
   if(item.status!=="confirmed")return;
   if("topic" in item){
-    if(item.source==="Binance spot"&&item.topic==="price"&&item.symbol&&item.value!=null&&Number.isFinite(item.value))
+    const venue=item.source==="Binance spot"||(item.source==="Gold API"&&item.symbol==="XAU");
+    if(venue&&item.topic==="price"&&item.symbol&&item.value!=null&&Number.isFinite(item.value))
       return {asset:item.symbol,percent:item.value,seconds:item.seconds};
     return;
   }

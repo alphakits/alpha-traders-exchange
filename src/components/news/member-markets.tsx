@@ -10,7 +10,7 @@ import { MARKET_ASSETS } from "../../lib/crypto-market-data";
 import type { Quote } from "../../lib/intelligence/types";
 import s from "./member-markets.module.css";
 
-type Props = { context?: ContextBoard; ar: boolean; he?: boolean; quotes: Quote[]; delayed: boolean };
+type Props = { offset?: number; context?: ContextBoard; ar: boolean; he?: boolean; quotes: Quote[]; delayed: boolean };
 const sections = ["crypto", "futures", "global", "fx"] as const;
 type Section = typeof sections[number];
 const names: Record<Section, [string, string]> = {
@@ -148,9 +148,10 @@ function Instrument({q, ar, he, now, context, delayed}: {context?: ContextBoard;
   </details>;
 }
 
-export function MemberMarkets({ar, he=false, quotes, delayed, context}: Props) {
+export function MemberMarkets({offset=0, ar, he=false, quotes, delayed, context}: Props) {
   const [picked, setPicked] = useState<Section>("crypto");
-  const [now, setNow] = useState(0);
+  const [deviceNow, setNow] = useState(0);
+  const now = deviceNow ? deviceNow + offset : 0;
   useEffect(() => {
     const update = () => { if (!document.hidden) setNow(Date.now()); };
     update();

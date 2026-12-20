@@ -7,7 +7,8 @@ import {
   LockKeyhole, Newspaper, RefreshCw, ShieldCheck, Waves, Zap,
 } from "lucide-react";
 import type { BriefItem, BriefTopic } from "@/lib/intelligence/brief";
-import { hebrew, hebrewHeadline, marketLabel, type Language } from "./story-language";
+import { newsClockOffset } from "@/lib/intelligence/news-clock";
+import { hebrew, hebrewHeadline, marketLabel, pegHeadline, type Language } from "./story-language";
 import { BREAKING_WINDOW, isCurrentAlert, localDay, hasPlaceholderTime } from "@/lib/intelligence/news-policy";
 import type { Board } from "@/lib/intelligence/member-board";
 import { EventResult } from "../intelligence/event-result";
@@ -44,6 +45,7 @@ const outlook={bullish:["Potentially bullish","صعود محتمل"],bearish:["P
   mixed:["Mixed outlook","توقعات متباينة"],neutral:["Neutral outlook","توقعات محايدة"]};
 const trust={high:["High","عالية"],medium:["Medium","متوسطة"],low:["Low","منخفضة"]};
 function plainHeadline(item:BriefItem,ar:boolean){
+  if(item.topic==="peg")return pegHeadline(item,ar?"ar":"en");
   const symbol=item.symbol;
   if(item.topic==="volume")return ar?`بلغ حجم تداول ${symbol} في دقيقة ${item.value} ضعف المتوسط`:
     `${symbol} trading volume reached ${item.value}× its recent average`;
@@ -64,14 +66,18 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
   const lang = he ? "he" : ar ? "ar" : "en";
   const dayOnly=hasPlaceholderTime(item.source,item.publishedAt);
   const dayLabel=he?"תאריך בלבד":ar?"التاريخ فقط":"Date only";
-  const why=he?hebrew[item.topic][1]:labels[item.topic][ar?3:2];
+  const why=item.source==="Gold API"&&item.symbol==="XAU"?
+    (he?"זהו שינוי במחיר הזהב בדולרים לאונקיה. המחיר בפועל עשוי להשתנות בין ספקים.":
+      ar?"هذه حركة سعر أونصة الذهب بالدولار. قد تختلف الأسعار بين مزوّدي البيانات.":
+      "This move measures gold in US dollars per ounce. Other providers may quote different prices."):
+    he?hebrew[item.topic][1]:labels[item.topic][ar?3:2];
   const words=labels[item.topic];
   const title=he?hebrewHeadline(item):plainHeadline(item,ar);
   const n=ar?1:0;
   const movement=item.topic==="price"?item.value:undefined;
   const tone=movement?movement>0?"bullish":"bearish":undefined;
   const Icon=tone==="bullish"?TrendingUp:tone==="bearish"?TrendingDown:item.topic==="social"?MessageCircle:item.topic==="liquidation"?Zap:item.topic==="volume"?BarChart3:
-    cryptoTopics.has(item.topic)?Waves:(item.topic==="politics"||item.topic==="world")?Globe2:item.topic==="security"?ShieldCheck:Landmark;
+    cryptoTopics.has(item.topic)&&item.source!=="Gold API"?Waves:(item.topic==="politics"||item.topic==="world")?Globe2:item.topic==="security"?ShieldCheck:Landmark;
   return <article className={s.story} data-lead={lead} data-impact={item.severity}>
     <details open={expanded}>
       <summary>
@@ -115,8 +121,8 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
   </article>;
 }
 
-function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
-  const [snapshot,setSnapshot]=useState<{url:string;data:Board;at:number;offset:number;changes:Map<string,number>}>();
+function useBoard(url:string,revision:number,deny:(locked:boolean)=>void,sync?:(offset:number)=>void) {
+  const [snapshot,setSnapshot]=useState<{url:string;data:Board;at:number;changes:Map<string,number>}>();
   const [status,setStatus]=useState<"loading"|"ok"|"offline"|"locked">("loading");
   const [busy,setBusy]=useState(false);
   const lockedOut=status==="locked";
@@ -171,7 +177,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         // Keep retry and snapshot deadlines on the device clock. Convert
         // publisher instants using this response's own delivery time.
         const delivered=res.headers?.get("X-Alpha-News-Time")??"";
-        const offset=stories&&/^\d{13}$/.test(delivered)?Number(delivered)-Date.now():0;
+        const offset=newsClockOffset(delivered,Date.now());
         const data:Board=await res.json();
         if(active!==request)return;
         if(typeof data?.delayed!=="boolean"||!(url.includes("view=context")?"releases" in data&&Array.isArray(data.releases)&&Array.isArray(data.agenda):
@@ -181,6 +187,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         // Headers alone do not mean the body arrived before the deadline.
         consecutiveTimeouts=0;
         const at=Date.now();
+        if(delivered){sync?.(offset);}
         deadlines.delete(key);
         // Keep visible stories on a 20s cadence without overlapping slow reads.
         if(stories)wait=Math.max(8_000,20_000-Math.max(0,at-lastStarted));
@@ -203,7 +210,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
                 changes.set(item.id,prev.changes.get(item.id)!);
             }
           }
-          return {data,url,at,offset,changes};
+          return {data,url,at,changes};
         });setStatus("ok");
       }catch{
         if(active===request){
@@ -251,7 +258,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       window.removeEventListener("focus",focus);
       document.removeEventListener("visibilitychange",resume);
     };
-  },[url,revision,lockedOut,deny]);
+  },[url,revision,lockedOut,deny,sync]);
   return {status,busy,snapshot:snapshot?.url===url?snapshot:undefined};
 }
 
@@ -280,7 +287,11 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [query,setQuery]=useState("");
   const [paging,setPaging]=useState({key:"",cursor:"",maximum:8});
   const [revision,setRevision]=useState(0);
-  const [now,setNow]=useState<number>();
+  const [deviceNow,setNow]=useState<number>();
+  // Keep the last correction when a day or view change replaces the snapshot.
+  // Local calendar arithmetic still uses the reader's time zone.
+  const [offset,setOffset]=useState(0);
+  const now=deviceNow===undefined?undefined:deviceNow+offset;
   useEffect(()=>{
     const update=()=>{if(!document.hidden)setNow(Date.now());};
     update();
@@ -310,7 +321,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   if(cursor)params.set("cursor",cursor);
   const url=view==="usd"||!now?"":"/api/news/market?"+params;
   const [revoked,setRevoked]=useState(false);
-  const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked);
+  const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked,setOffset);
   // Archive highlights are secondary. Avoid an extra database read on the main feed.
   const ticker=useBoard(showTicker&&archive&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
   const tickerData=ticker.snapshot?.data;
@@ -318,15 +329,14 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const evidence=context.status==="ok"?context.snapshot?.data:undefined;
   const data=snapshot?.data;
   const week=data&&"stories" in data?data:undefined;
-  const clock=Math.max(now??0,snapshot?.at??0);
-  const offset=snapshot?.offset??0;
+  const clock=Math.max(deviceNow??0,snapshot?.at??0);
   const fresh=!!snapshot&&!!week&&status==="ok"&&!week.delayed&&clock<snapshot.at+60_000;
   const available=breaking
     ? fresh ? week?.stories.filter(i=>isCurrentAlert(i,clock+offset))??[] : []
     : week?.stories??[];
   // Expire at source time + the policy window, even while the next read is pending.
   let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW-offset))
-    :view==="week"&&!archive&&now?end:Infinity;
+    :view==="week"&&!archive&&now?end-offset:Infinity;
   if(fresh&&snapshot){
     deadline=Math.min(deadline,snapshot.at+60_000);
     for(const changed of snapshot.changes.values()){
@@ -345,17 +355,20 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const late=today&&fresh?available.slice(3).filter(i=>i.lateArrival).slice(0,2):[];
   // A burst of transfers can fill the first screen before a publisher's
   // report arrives. Count the first three towards two recent publisher slots.
-  const reports=today&&fresh&&section==="all"&&!high&&!query?available.filter(item=>{
+  const candidates=today&&fresh&&section==="all"&&!high&&!query
+    ? Array.from(new Map([...(week?.reports??[]),...available].map(item=>[item.id,item])).values()) : [];
+  const reports=candidates.filter(item=>{
     // Placement alone gets a minute for the server cache, poll and
     // transfer to cross the five-minute boundary. Badges use source time.
     const age=clock+offset-Date.parse(item.publishedAt);
     return !item.lateArrival&&publisherTopics.has(item.topic)&&
       (item.status==="confirmed"||item.status==="developing")&&
       !hasPlaceholderTime(item.source,item.publishedAt)&&age>=0&&age<=6*60_000;
-  }).slice(0,2).filter(item=>!available.slice(0,3).includes(item)):[];
+  }).sort((a,b)=>Date.parse(b.publishedAt)-Date.parse(a.publishedAt))
+    .slice(0,2).filter(item=>!available.slice(0,3).includes(item));
   const reserved=[...late,...reports];
-  const items=reserved.length?[...available.slice(0,3),...reserved,...available.slice(3).filter(i=>!reserved.includes(i))].slice(0,maximum)
-    :available.slice(0,maximum);
+  const ordered=reserved.length?[...available.slice(0,3),...reserved,...available.slice(3).filter(i=>!reserved.includes(i))]:available;
+  const items=ordered.slice(0,maximum);
   const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(he?"he":ar?"ar":"en-GB",options);
   const short=(stamp:number)=>fmt(stamp,{month:"short",day:"numeric"});
   const full=(stamp:number)=>fmt(stamp,{weekday:"long",month:"short",day:"numeric"});
@@ -431,8 +444,8 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
       {!data&&status!=="offline"&&<p role="status" className={s.notice+" "+s.loading}>{he ? "טוען עדכוני שוק…" : ar?"جارٍ تحميل الأخبار…":"Loading market updates…"}</p>}
       {((!data&&status==="offline")||(view==="week"&&(status==="offline"||data?.delayed||!!week&&!fresh)))&&<p className={s.notice} role="status">
         {he ? "העדכונים מתעכבים. ייתכן שהמידע אינו עדכני." : ar?"التحديثات متأخرة. قد تكون الأخبار المعروضة قديمة.":"Updates are delayed. Displayed stories may be out of date."}</p>}
-      {data&&"quotes" in data&&<MemberMarkets ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
-      {data&&"calendar" in data&&<MemberCalendar ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
+      {data&&"quotes" in data&&<MemberMarkets offset={offset} ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
+      {data&&"calendar" in data&&<MemberCalendar offset={offset} ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
       {week&&<section aria-label={he ? "עדכוני השוק" : ar?"أخبار الأسواق":"Market updates"} className={s.content}>
         {breaking&&<div className={s.breakingNote}><h2>{he?"מבזקי חדשות":ar?"أخبار عاجلة":"Breaking news"}</h2>
           <p>{he?"עדכונים מאומתים בעלי השפעה גבוהה ב־15 הדקות האחרונות.":ar?"أخبار مؤكدة عالية التأثير خلال آخر 15 دقيقة.":"Confirmed, high-impact updates from the past 15 minutes."}</p></div>}
@@ -449,14 +462,14 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));
           return <Fragment key={item.id}>
-            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={fresh&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at))}>
-              {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
+            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={fresh&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at+offset))}>
+              {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at+offset).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
             {today&&item.lateArrival?<div className={s.updated}>{he?"דיווח שהגיע באיחור":ar?"تقرير وصل متأخرًا":"Delayed report"}</div>:
              fresh&&!archive&&clock-(snapshot?.changes.get(item.id)??-Infinity)<60_000&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
             <Story ar={ar} he={he} item={item} lead={i===0}/>
           </Fragment>;
         })}
-        {maximum<available.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{he ? "להציג עוד" : ar?"عرض المزيد":"Show more"}</button>:
+        {maximum<ordered.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{he ? "להציג עוד" : ar?"عرض المزيد":"Show more"}</button>:
           week.next&&<button type="button" className={s.older} onClick={()=>changePage(week.next!)}>{he ? "עדכונים קודמים" : ar?"أخبار أقدم":"Older updates"}</button>}
         <p className={s.foot}>{he?"השעות מוצגות לפי המכשיר. כותרות המקור נשמרות בשפת הפרסום. ההשפעה והכיוון הם הערכות.":ar?"الأوقات حسب جهازك. نعرض أخباراً من مصادر مختارة وتصفية المراكز من مليون USDT. التأثير والاتجاه تقديريان.":"Times are local to your device. Selected sources. Individual liquidations start at 1 million USDT. Impact and outlook are estimates."}</p>
       </section>}

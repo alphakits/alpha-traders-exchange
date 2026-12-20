@@ -32,7 +32,23 @@ export function marketLabel(item: BriefItem, language: Language) {
   return ["Multiple markets", "أسواق متعددة", "מספר שווקים"][n];
 }
 
+export function pegHeadline(item: BriefItem, language: Language) {
+  const {symbol,value} = item;
+  if (item.topic !== "peg" || item.source !== "Kraken" || (symbol !== "USDT" && symbol !== "USDC")) return item.title;
+  if (item.pegRecovered) {
+    if (language === "he") return `המחיר של ${symbol} ב־Kraken חזר לטווח של 0.1% מדולר אחד`;
+    if (language === "ar") return `عاد سعر ${symbol} على كراكن إلى نطاق 0.1% من دولار واحد`;
+    return `${symbol} returned to within 0.1% of one dollar on Kraken`;
+  }
+  if (value == null || !Number.isFinite(value) || value === 0) return item.title;
+  const amount = Math.abs(value) + "%";
+  if (language === "he") return `המחיר של ${symbol} ב־Kraken ${value > 0 ? "גבוה" : "נמוך"} ב־${amount} מדולר אחד`;
+  if (language === "ar") return `سعر ${symbol} على كراكن ${value > 0 ? "أعلى" : "أقل"} من دولار واحد بنسبة ${amount}`;
+  return `${symbol} traded ${amount} ${value > 0 ? "above" : "below"} one dollar on Kraken`;
+}
+
 export function hebrewHeadline(item: BriefItem) {
+  if (item.topic === "peg") return pegHeadline(item,"he");
   const {symbol,value,seconds} = item;
   if (value == null || !symbol) return item.title;
   if (item.topic === "volume") return `מחזור המסחר בדקה אחת ב־${symbol} הגיע לפי ${value} מהממוצע האחרון`;

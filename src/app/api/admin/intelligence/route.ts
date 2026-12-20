@@ -31,7 +31,11 @@ async function handle(request:Request, write:boolean) {
   try{
     const pool=getRuntimePostgresPool();
     if(!pool)return reject(503);
-    if(!write)return json(await snapshot(pool,url.searchParams,user.id));
+    if(!write){
+      const response=json(await snapshot(pool,url.searchParams,user.id));
+      response.headers.set("X-Alpha-News-Time",String(Date.now()));
+      return response;
+    }
     const size=Number(request.headers.get("content-length"));
     if(!(size>0&&size<=4096))return reject(413);
     const parsed=command.safeParse(await request.json().catch(()=>null));

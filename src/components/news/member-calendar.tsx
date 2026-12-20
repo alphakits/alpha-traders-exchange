@@ -6,7 +6,7 @@ import { readNewsResult, releaseVerdict } from "@/lib/economic-news/result-tone"
 import type { Scheduled } from "@/lib/intelligence/types";
 import s from "./member-calendar.module.css";
 
-type Props = { ar: boolean; he?: boolean; events: Scheduled[]; delayed: boolean };
+type Props = { offset?: number; ar: boolean; he?: boolean; events: Scheduled[]; delayed: boolean };
 const regionNames: Record<string, [string, string]> = {
   US: ["United States", "الولايات المتحدة"], GB: ["United Kingdom", "بريطانيا"],
   AU: ["Australia", "أستراليا"], JP: ["Japan", "اليابان"], "Euro area": ["Euro area", "منطقة اليورو"],
@@ -74,10 +74,11 @@ function safeSource(url: string) {
   } catch { /* Leave the publisher name visible without a link. */ }
 }
 
-export function MemberCalendar({ ar, he=false, events, delayed }: Props) {
+export function MemberCalendar({ offset=0, ar, he=false, events, delayed }: Props) {
   const [next, setNext] = useState(false);
   const [major, setMajor] = useState(false);
-  const [now, setNow] = useState(Date.now);
+  const [deviceNow, setNow] = useState(Date.now);
+  const now = deviceNow + offset;
   const target = useRef<HTMLElement>(null);
 
   useEffect(() => {

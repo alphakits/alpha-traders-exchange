@@ -53,7 +53,11 @@ async function project(pool: Pool, slice?: Slice) {
       && (data.next === null || typeof data.next === "string")) {
       const arrivals = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
         Array.isArray(data.arrivals) && data.arrivals.length ? data.arrivals.slice(0, 2) : undefined;
-      const page = { stories: data.stories, next: data.next, delayed, ...(arrivals ? { arrivals } : {}) };
+      const reports = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
+        slice.topic === "all" && !slice.high && !slice.search &&
+        Array.isArray(data.reports) && data.reports.length ? data.reports.slice(0, 2) : undefined;
+      const page = { stories: data.stories, next: data.next, delayed,
+        ...(arrivals ? { arrivals } : {}), ...(reports ? { reports } : {}) };
       return slice.view === "breaking" ? page : JSON.stringify(page);
     }
   }

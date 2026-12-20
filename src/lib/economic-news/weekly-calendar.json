@@ -345,8 +345,12 @@
       "previous": null,
       "revised": null,
       "reference": "Opening statement · Meeting of 8–9 Dec 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.federalreserve.gov/newsevents/2026-december.htm"
+      "publishedAt": "2026-12-09T19:30:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20261209.pdf",
+      "outcome": {
+        "en": "Chair Warsh said the committee voted unanimously to raise the target range by 25 basis points to 4.00%–4.25%. Growth remained strong and inflation exceeded the 2% goal.",
+        "ar": "قال الرئيس وارش إن اللجنة وافقت بالإجماع على رفع نطاق الفائدة المستهدف بمقدار 25 نقطة أساس إلى 4.00%–4.25%. وظل النمو قوياً وتجاوز التضخم هدف 2%."
+      }
     },
     {
       "id": "official-bls-core-cpi-mom-20261210",
@@ -406,7 +410,7 @@
       "revised": null,
       "reference": "Week ending 5 Dec 2026",
       "publishedAt": "2026-12-10T13:30:00Z",
-      "sourceUrl": "https://www.dol.gov/ui/data.pdf"
+      "sourceUrl": "https://www.dol.gov/sites/dolgov/files/OPA/newsreleases/ui-claims/20261767.pdf"
     },
     {
       "id": "official-fed-waller-payments-discussion-20261211",
@@ -443,6 +447,25 @@
       }
     },
     {
+      "id": "official-fed-bowman-regulatory-modernization-20261215",
+      "agency": "fed",
+      "title": "Bowman on modernizing financial regulation",
+      "titleAr": "بومان حول تحديث التنظيم المالي",
+      "scheduledAt": "2026-12-15T12:00:00Z",
+      "timing": "exact",
+      "kind": "speech",
+      "actual": null,
+      "previous": null,
+      "revised": null,
+      "reference": "Financial Stability Board, virtual remarks",
+      "publishedAt": "2026-12-15T12:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/speech/bowman20261215a.htm",
+      "outcome": {
+        "en": "Bowman called for supervision to focus on material risks and for oversight to be proportionate to each institution’s risk profile.",
+        "ar": "دعت بومان إلى تركيز الرقابة على المخاطر الجوهرية وتكييف مستوى الإشراف مع طبيعة مخاطر كل مؤسسة."
+      }
+    },
+    {
       "id": "official-bls-core-ppi-mom-20261215",
       "agency": "bls",
       "title": "Core PPI (MoM)",
@@ -471,6 +494,25 @@
       "reference": "November 2026",
       "publishedAt": "2026-12-15T13:30:00Z",
       "sourceUrl": "https://www.bls.gov/news.release/archives/ppi_12152026.htm"
+    },
+    {
+      "id": "official-fed-bowman-banking-testimony-20261215",
+      "agency": "fed",
+      "title": "Bowman testifies on banking supervision",
+      "titleAr": "شهادة بومان بشأن الرقابة المصرفية",
+      "scheduledAt": "2026-12-15T15:00:00Z",
+      "timing": "exact",
+      "kind": "speech",
+      "actual": null,
+      "previous": null,
+      "revised": null,
+      "reference": "Senate Banking Committee",
+      "publishedAt": "2026-12-15T15:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/testimony/bowman20261215a.htm",
+      "outcome": {
+        "en": "Bowman discussed completing bank capital reforms and revising the Federal Reserve’s stress tests.",
+        "ar": "ناقشت بومان استكمال إصلاحات رأس المال المصرفي وتعديل اختبارات الضغط التي يجريها الاحتياطي الفيدرالي."
+      }
     },
     {
       "id": "official-census-core-retail-sales-mom-20261216",
@@ -534,7 +576,26 @@
       "revised": "195K",
       "reference": "Week ending 12 Dec 2026",
       "publishedAt": "2026-12-17T13:30:00Z",
-      "sourceUrl": "https://www.dol.gov/ui/data.pdf"
+      "sourceUrl": "https://www.dol.gov/sites/dolgov/files/OPA/newsreleases/ui-claims/20261879.pdf"
+    },
+    {
+      "id": "official-fed-bowman-community-supervision-20261218",
+      "agency": "fed",
+      "title": "Bowman on community bank supervision",
+      "titleAr": "بومان حول الرقابة على البنوك المحلية",
+      "scheduledAt": "2026-12-18T16:00:00Z",
+      "timing": "exact",
+      "kind": "speech",
+      "actual": null,
+      "previous": null,
+      "revised": null,
+      "reference": "Community bank roundtable, Little Rock, Arkansas",
+      "publishedAt": "2026-12-18T16:00:00Z",
+      "sourceUrl": "https://www.federalreserve.gov/newsevents/speech/bowman20261218a.htm",
+      "outcome": {
+        "en": "Bowman said supervision of community banks should focus on material risks, including cybersecurity threats.",
+        "ar": "قالت بومان إن الرقابة على البنوك المحلية ينبغي أن تركّز على المخاطر الجوهرية، بما فيها تهديدات الأمن السيبراني."
+      }
     },
     {
       "id": "official-bea-core-pce-mom-20261223",
@@ -897,5 +958,5 @@
       "sourceUrl": "https://www.census.gov/retail/marts/www/marts_current.pdf"
     }
   ],
-  "resultsVerifiedAt": "2026-12-20T17:28:13Z"
+  "resultsVerifiedAt": "2026-12-20T21:56:19Z"
 }

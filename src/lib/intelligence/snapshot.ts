@@ -1,7 +1,7 @@
 import { hasPlaceholderTime } from "./news-policy";
 import { workerLimits } from "./operations";
 import type { Pool } from "pg";
-import type { IntelEvent, Snapshot } from "./types";
+import type { IntelEvent, Snapshot, Quote, Health } from "./types";
 import { canBenchmark, observedBtc } from "./observed";
 import { visibleEvent } from "./store";
 import { browserPushConfiguration } from "../push-signing";
@@ -99,7 +99,14 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
   const usage=r.usage_sample;
   const monthlyUsd=usage?.seconds>=60?Math.round((usage.rss/1e9*10+usage.vcpu*20)*100)/100:null;
   const now=Date.now();
-  return {events:events.slice(0,50).map(event=>ownerEvent(event,now)),next,quotes:r.quotes??[],calendar:r.calendar??[],health:r.health??[],
+  const quotes=(r.quotes??[]).map((quote:Quote)=>{
+    if(quote.source!=="FRED daily")return quote;
+    const provider=r.health?.find((h:Health)=>h.name==="FRED "+quote.symbol);
+    const age=now-Date.parse(provider?.lastSuccess??"");
+    return provider?.failures===0&&!provider.error&&age>=-10_000&&age<=3*3600_000
+      ? quote : {...quote,sourceDelayed:true};
+  });
+  return {events:events.slice(0,50).map(event=>ownerEvent(event,now)),next,quotes,calendar:r.calendar??[],health:r.health??[],
     sensitivity:r.sensitivity,push:!!r.push,vapidKey:browserPushConfiguration()?.publicKey??null,
     ...(owner && r.push && r.push_test ? {pushTest:r.push_test} : {}),
     stats:{...r.stats,limits:workerLimits(usage),workerAt:r.heartbeat?.toISOString()??null,bytes:Number(r.bytes),requests:r.requests,
