@@ -114,7 +114,7 @@ export class Transport {
       const wait=slot-Date.now();
       if(wait>0)await sleep(wait);
       this.checkCooldown(host);
-      this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:300));
+      this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:host==="eth.drpc.org"?2000:300));
       const response=await send();
       if(response.status===403){
         // A refusal applies to this endpoint. Only an explicit Retry-After
@@ -125,7 +125,8 @@ export class Transport {
         throw new Problem("HTTP 403",Math.max(3600000,retry));
       }
       if(response.status===429||response.status===503){
-        const delay=retryAfter(response.headers.get("retry-after"))||5000;
+        const delay=Math.max(retryAfter(response.headers.get("retry-after"))||5000,
+          host==="eth.drpc.org" && response.status===429 ? 360_000 : 0);
         const until=Math.min(8.64e15,Date.now()+delay);
         this.pausedUntil.set(host,Math.max(until,this.pausedUntil.get(host)??0));
         void response.body?.cancel().catch(()=>{});

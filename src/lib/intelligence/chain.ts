@@ -108,7 +108,8 @@ export function chainStreams(): Stream[] {
   }];
 }
 
-function supplyRecovery(): Poller {
+type RecoveryHead = { block?: { height:number; observedAt:number } };
+function supplyRecovery(shared:RecoveryHead): Poller {
   // Independent of the live WebSocket and Blockscout's transfer API. A single
   // bounded topic filter covers all four supply events. Do not retry in this
   // adapter. Propagate transport failures, including provider Retry-After.
@@ -125,7 +126,8 @@ function supplyRecovery(): Poller {
       }
       check(await rpc("eth_chainId") === "0x1");
       const head = await rpc("eth_blockNumber");
-      check(hex.test(head) && Number(head)>96);
+      check(typeof head==="string" && hex.test(head) && Number.isSafeInteger(Number(head)) && Number(head)>96);
+      const observedAt=Date.now();
       const first = Number(head)-95;
       const logs = await rpc("eth_getLogs",[{
         address:Object.values(contracts), topics:[supply.map(row => row[2])],
@@ -138,30 +140,31 @@ function supplyRecovery(): Poller {
         check(!log.removed && hash.test(log.blockHash) && log.topics[0] !== transfer);
         signals.push(...decode(log,name));
       }
-      return {signals};
+      // Expose the verified mainnet height only after the supply read has
+      // succeeded and its batch is durable under the active worker lease.
+      return {signals,onSaved(){shared.block={height:Number(head),observedAt};}};
     },
   };
 }
 
-// A bounded, independent sample of public Ethereum logs. Two blocks of
+// One additional read per verified supply poll at most. Two blocks of
 // confirmation reduce reorg noise. This is not a continuous transfer ledger.
-function transferSample(): Poller {
+function transferSample(shared:RecoveryHead): Poller {
   const name = "dRPC • Ethereum transfer sample";
   return {
     name, intervalSec:360,
     async poll(read) {
-      let id = 0;
-      async function rpc(method:"eth_chainId"|"eth_blockNumber"|"eth_getLogs",params:unknown[] = []) {
-        const body = JSON.stringify({jsonrpc:"2.0",id:++id,method,params});
-        const data = JSON.parse(await read("https://eth.drpc.org",{"Content-Type":"application/json"},body));
-        check(data.jsonrpc === "2.0" && data.id === id && !data.error);
-        return data.result;
-      }
-      check(await rpc("eth_chainId") === "0x1");
-      const head = await rpc("eth_blockNumber");
-      check(hex.test(head) && Number.isSafeInteger(Number(head)) && Number(head)>2);
-      const block = "0x"+(Number(head)-2).toString(16);
-      const logs = await rpc("eth_getLogs",[{address:Object.values(contracts),topics:[transfer],fromBlock:block,toBlock:block}]);
+      const head=shared.block;
+      shared.block=undefined;
+      const age=head ? Date.now()-head.observedAt : -1;
+      if(!head || age<0 || age>90_000)throw new Problem("Waiting for verified block",15_000);
+      const block = "0x"+(head.height-2).toString(16);
+      const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"eth_getLogs",params:[
+        {address:Object.values(contracts),topics:[transfer],fromBlock:block,toBlock:block}
+      ]});
+      const data=JSON.parse(await read("https://eth.drpc.org",{"Content-Type":"application/json"},body));
+      check(data.jsonrpc==="2.0" && data.id===1 && !data.error);
+      const logs=data.result;
       check(Array.isArray(logs) && logs.length<=2000);
       const signals:Signal[]=[];
       const indexes=new Set<number>();
@@ -303,7 +306,8 @@ function filingPoller(agent:string, cik:string, ticker:string, asset:string):Pol
 }
 
 export function chainPollers():Poller[] {
-  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery(),transferSample()];
+  const shared:RecoveryHead={};
+  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery(shared),transferSample(shared)];
   const agent = process.env.INTELLIGENCE_SEC_USER_AGENT?.trim();
   if (agent && /^[\x20-\x7e]{8,180}$/.test(agent) && /\S+@\S+\.\S+/.test(agent)) {
     pollers.push(filingPoller(agent,"0001050446","MSTR","BTC"),

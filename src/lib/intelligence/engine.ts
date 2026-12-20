@@ -161,11 +161,12 @@ export class Engine {
       this.success(h,delay,fixed?detected:saved);
     }catch(e){
       if(this.live(id)){
-        // A shared host can defer a due feed before it sends anything.
+        // A shared host or missing verified block can defer a due feed before it sends anything.
         // Its own previous minimum has already elapsed. Retain the last
         // real result while the transport continues enforcing the host gate.
         if(h.requests===priorRequests&&e instanceof Problem&&
-           (e.label==="Provider cooldown"||e.label==="Provider queue busy")&&Number.isFinite(e.delay)&&e.delay>0){
+           (e.label==="Provider cooldown"||e.label==="Provider queue busy"||e.label==="Waiting for verified block")&&
+           Number.isFinite(e.delay)&&e.delay>0){
           h.nextAttempt=new Date(Date.now()+Math.max(1000,Math.min(e.delay,31_536_000_000))).toISOString();
           return;
         }
