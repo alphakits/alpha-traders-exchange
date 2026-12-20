@@ -193,14 +193,38 @@ function whiteHouse(html: string): Signal[] {
   });
 }
 
-function listing(body: string, cftc: boolean): Signal[] {
-  const pattern = cftc ? /<a href="(\/PressRoom\/PressReleases\/\d+-\d+)"[^>]*>([^<]+)<\/a>/gi
-    : /<a href="(\/recent-actions\/\d{8}(?:_\d+)?)"[^>]*>([^<]+)<\/a>/gi;
-  const origin = cftc ? "https://www.cftc.gov" : "https://ofac.treasury.gov";
+function cftcReleases(body: string): Signal[] {
+  const pattern = /<a href="(\/PressRoom\/PressReleases\/\d+-\d+)"[^>]*>([^<]+)<\/a>/gi;
   return Array.from(body.matchAll(pattern)).slice(0, 50).map(([, path, title]) => ({
-    source: cftc ? "CFTC" : "US Treasury OFAC", kind: "official", category: "regulation",
-    url: origin + path, headline: plain(title), publishedAt: null,
+    source: "CFTC", kind: "official", category: "regulation",
+    url: "https://www.cftc.gov" + path, headline: plain(title), publishedAt: null,
   }));
+}
+
+// OFAC's Recent Actions page now loads its public index through
+// /js/recent-actions-list.js. Keep its ten-row window and the old canonical
+// URLs. A calendar day can order notices but cannot timestamp an alert.
+function ofacActions(body: string): Signal[] {
+  const rows: unknown = JSON.parse(body);
+  if (!Array.isArray(rows) || rows.length > 10_000) return [];
+  const now = Date.now();
+  const today = new Date(now).toISOString().slice(0,10);
+  const oldest = new Date(now - 30 * 86_400_000).toISOString().slice(0,10);
+  const actions = new Map<string,{date:string;signal:Signal}>();
+  for (const row of rows) {
+    if (typeof row?.url !== "string" || typeof row.date !== "string") continue;
+    const path = row.url.match(/^\/recent-actions\/(\d{8})(?:_\d{1,6})?\/?$/);
+    if (!path || !/^\d{4}-\d{2}-\d{2}$/.test(row.date) || row.date > today || row.date <= oldest ||
+        row.date.replaceAll("-","") !== path[1]) continue;
+    const day = Date.parse(row.date);
+    if (!Number.isFinite(day) || new Date(day).toISOString().slice(0,10) !== row.date) continue;
+    const url = "https://ofac.treasury.gov" + row.url.replace(/\/$/, "");
+    const headline = plain(row.title);
+    if (!headline || actions.has(url)) continue;
+    actions.set(url,{date:row.date,signal:{source:"US Treasury OFAC",kind:"official",category:"regulation",
+      url,headline,publishedAt:null,detail:"Action date " + row.date}});
+  }
+  return [...actions.values()].sort((a,b) => b.date.localeCompare(a.date)).slice(0,10).map(item => item.signal);
 }
 
 function checked(name: string, url: string, intervalSec: number,
@@ -309,8 +333,8 @@ export function newsPollers(): Poller[] {
     {...checked("US Treasury", "https://home.treasury.gov/news/press-releases", 180, treasury, true), timelyNews: true},
     checked("US Trade Representative", "https://ustr.gov/about-us/policy-offices/press-office/press-releases", 600, tradeRepresentative),
     checked("UK OFSI", ofsi, 300, financialSanctions, true),
-    checked("US Treasury OFAC", "https://ofac.treasury.gov/recent-actions", 600, html => listing(html, false)),
-    checked("CFTC", "https://www.cftc.gov/PressRoom/PressReleases", 600, html => listing(html, true)),
+    checked("US Treasury OFAC", "https://ofac.treasury.gov/recent-actions/index.json", 1800, ofacActions, true),
+    checked("CFTC", "https://www.cftc.gov/PressRoom/PressReleases", 600, cftcReleases),
     bluesky("apnews.com", "did:plc:a67zdrt4nl2tv2qojpngogbq"),
     bluesky("bloomberg.com", "did:plc:uewxgchsjy4kmtu7dcxa77us"),
     ...(token && process.env.INTELLIGENCE_X_APPROVED === "true" ? [trumpX(token)] : []),

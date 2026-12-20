@@ -150,7 +150,9 @@ export class Transport {
       if(++calls>10||!validLink(url)) throw new Problem("Request rejected");
       const host=new URL(url).hostname;
       const key=hash(url+JSON.stringify(headers));
-      const cached=rpcBody===undefined?this.cache.get(key):undefined;
+      // FRED and Blockscout authenticate by query. Never retain echoed keys in bodies or ETags.
+      const cacheable=rpcBody===undefined&&host!=="api.stlouisfed.org"&&host!=="api.blockscout.com";
+      const cached=cacheable?this.cache.get(key):undefined;
       const response=await this.dispatch(host,()=>{
         // The worker may have retired while queued for a shared provider.
         if(!active())throw new Problem("Worker lease unavailable");
@@ -207,7 +209,7 @@ export class Transport {
       this.cache.delete(key);
       // The White House news listing can exceed 200 kB. It is a single fixed URL.
       const limit=url==="https://www.whitehouse.gov/news/"?400000:200000;
-      if(!noStore&&rpcBody===undefined&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body,lifetime});
+      if(!noStore&&cacheable&&etag&&size<=limit&&this.cache.size<80)this.cache.set(key,{etag,body,lifetime});
       return body;
     };
   }

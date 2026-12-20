@@ -1,4 +1,5 @@
-import type { Poller, Signal, Stream } from "./types";
+import { Problem } from "./transport";
+import type { Poller, Signal, Stream, Read } from "./types";
 
 const explorer = "https://eth.blockscout.com";
 const contracts = {
@@ -142,12 +143,68 @@ function supplyRecovery(): Poller {
   };
 }
 
+// A bounded, independent sample of public Ethereum logs. Two blocks of
+// confirmation reduce reorg noise. This is not a continuous transfer ledger.
+function transferSample(): Poller {
+  const name = "dRPC • Ethereum transfer sample";
+  return {
+    name, intervalSec:360,
+    async poll(read) {
+      let id = 0;
+      async function rpc(method:"eth_chainId"|"eth_blockNumber"|"eth_getLogs",params:unknown[] = []) {
+        const body = JSON.stringify({jsonrpc:"2.0",id:++id,method,params});
+        const data = JSON.parse(await read("https://eth.drpc.org",{"Content-Type":"application/json"},body));
+        check(data.jsonrpc === "2.0" && data.id === id && !data.error);
+        return data.result;
+      }
+      check(await rpc("eth_chainId") === "0x1");
+      const head = await rpc("eth_blockNumber");
+      check(hex.test(head) && Number.isSafeInteger(Number(head)) && Number(head)>2);
+      const block = "0x"+(Number(head)-2).toString(16);
+      const logs = await rpc("eth_getLogs",[{address:Object.values(contracts),topics:[transfer],fromBlock:block,toBlock:block}]);
+      check(Array.isArray(logs) && logs.length<=2000);
+      const signals:Signal[]=[];
+      const indexes=new Set<number>();
+      for (const log of logs) {
+        check(log.removed===false && log.blockNumber===block && hash.test(log.blockHash) &&
+          log.blockHash===logs[0].blockHash && log.blockTimestamp===logs[0].blockTimestamp &&
+          hex.test(log.blockTimestamp) && log.timeStamp===undefined && hash.test(log.transactionHash) &&
+          hex.test(log.logIndex) && Number.isSafeInteger(Number(log.logIndex)) &&
+          !indexes.has(Number(log.logIndex)) && hash.test(log.data) && address.test(log.address) &&
+          Object.values(contracts).includes(log.address.toLowerCase()) && Array.isArray(log.topics) &&
+          log.topics.length===3 && log.topics[0]===transfer && log.topics.slice(1).every((v:unknown)=>
+            typeof v==="string" && /^0x0{24}[\da-f]{40}$/i.test(v)));
+        indexes.add(Number(log.logIndex));
+        // A zero address is an issuer event covered by supplyRecovery.
+        const decoded=decode(log,name);
+        if (!log.topics.slice(1).some((v:string)=>/^0x0{64}$/.test(v))) signals.push(...decoded);
+      }
+      return {signals};
+    },
+  };
+}
+
+async function explorerTransfers(asset:Token,read:Read) {
+  const path = "/api/v2/tokens/" + contracts[asset] + "/transfers";
+  const key = process.env.INTELLIGENCE_BLOCKSCOUT_API_KEY?.trim();
+  if (!key) return JSON.parse(await read(explorer + path));
+  // The universal REST API uses the Ethereum chain ID and query authentication.
+  // Never reuse its request URL for a public event, diagnostics or cache entry.
+  if (!/^[\w.-]{16,160}$/.test(key)) throw new Error("Invalid Blockscout configuration");
+  try {
+    return JSON.parse(await read("https://api.blockscout.com/1"+path+"?apikey="+encodeURIComponent(key)));
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    throw new Error("Blockscout data unavailable");
+  }
+}
+
 function transfers(asset:Token): Poller {
   const name = "Blockscout • " + asset + " transfers";
   return {
     name, intervalSec:240,
     async poll(read) {
-      const {items} = JSON.parse(await read(explorer + "/api/v2/tokens/" + contracts[asset] + "/transfers"));
+      const {items} = await explorerTransfers(asset,read);
       check(Array.isArray(items) && items.length);
       const signals:Signal[] = [];
       for (const item of items) {
@@ -246,7 +303,7 @@ function filingPoller(agent:string, cik:string, ticker:string, asset:string):Pol
 }
 
 export function chainPollers():Poller[] {
-  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery()];
+  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery(),transferSample()];
   const agent = process.env.INTELLIGENCE_SEC_USER_AGENT?.trim();
   if (agent && /^[\x20-\x7e]{8,180}$/.test(agent) && /\S+@\S+\.\S+/.test(agent)) {
     pollers.push(filingPoller(agent,"0001050446","MSTR","BTC"),

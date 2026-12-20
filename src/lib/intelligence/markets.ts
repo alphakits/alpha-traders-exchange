@@ -1,5 +1,6 @@
 import { MARKET_ASSETS, parseMarketRestQuotes } from "../crypto-market-data";
-import type { Batch, Poller, Quote, Signal, Stream } from "./types";
+import { Problem } from "./transport";
+import type { Batch, Poller, Quote, Read, Signal, Stream } from "./types";
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -59,17 +60,18 @@ function measurement(
 }
 
 type Point = { time: number; price: number };
+type PriceBatch = Batch & { advance?: (undo?: Array<() => void>) => void };
 function trackPrices() {
   const history = new Map<string, Point[]>();
   const comparisons = new Map<string, Point>();
-  return (quote: Quote, url: string, windowMs = minute, threshold = 0.35): Batch => {
+  return (quote: Quote, url: string, windowMs = minute, threshold = 0.35): PriceBatch => {
     const { symbol, price } = quote;
     const time = Date.parse(quote.at);
     const previous = history.get(symbol) ?? [];
     if (previous.length && previous[previous.length - 1].time >= time) return {};
     const samples = previous.filter((p) => p.time >= time - windowMs).slice(-90);
-    samples.push({ price, time });
-    history.set(symbol, samples);
+    const sample = { price, time };
+    samples.push(sample);
     if (samples.length >= 3) {
       const mean = samples.reduce((sum, p) => sum + p.price, 0) / samples.length;
       const variance = samples.reduce((sum, p) => sum + (p.price - mean) ** 2, 0) / samples.length;
@@ -89,9 +91,24 @@ function trackPrices() {
           `price:${symbol}:${time}`,
         ),
       );
-      comparisons.set(symbol, { time, price });
     }
-    return { quotes: [quote], signals };
+    return {
+      quotes: [quote], signals,
+      advance(undo) {
+        history.set(symbol, samples);
+        if (signals.length) comparisons.set(symbol, sample);
+        // REST and WebSocket observations share one history. A newer stream
+        // sample or threshold may already exist when a REST write rolls back.
+        undo?.push(() => {
+          const current = history.get(symbol)!;
+          history.set(symbol, current === samples ? previous : current.filter(p => p !== sample));
+          if (comparisons.get(symbol) === sample) {
+            if (last) comparisons.set(symbol, last);
+            else comparisons.delete(symbol);
+          }
+        });
+      },
+    };
   };
 }
 
@@ -100,18 +117,23 @@ function spotState() {
   // Reuse only fresh, provider-reported 24h changes when the WS frame lacks one.
   const changes = new Map<string, { time: number; changePct: number }>();
   const volumes = new Map<string, { end: number; value: number }[]>();
-  return (pair: string, price: number, time: number, changePct?: number, candle?: { end: number; value: number }) => {
+  return (pair: string, price: number, time: number, changePct?: number, candle?: { end: number; value: number }): PriceBatch & { onSaved?: () => void } => {
     const symbol = pair.slice(0, -4);
     const url = `https://www.binance.com/en/trade/${symbol}_USDT`;
     const quote: Quote = { symbol, price, at: fresh(time), currency: "USDT", source: "Binance spot" };
     if (changePct !== undefined) {
       quote.changePct = changePct;
-      if ((changes.get(symbol)?.time ?? 0) < time) changes.set(symbol, { time, changePct });
-    } else {
-      const last = changes.get(symbol);
-      if (last && time >= last.time && time - last.time < 2 * minute) quote.changePct = last.changePct;
+      return {
+        ...track(quote, url),
+        onSaved() {
+          if ((changes.get(symbol)?.time ?? 0) < time) changes.set(symbol, { time, changePct });
+        },
+      };
     }
-    const batch = track(quote, url);
+    const last = changes.get(symbol);
+    if (last && time >= last.time && time - last.time < 2 * minute) quote.changePct = last.changePct;
+    const { advance, ...batch } = track(quote, url);
+    advance?.();
     if (candle) {
       const prior = volumes.get(symbol) ?? [];
       if (prior.length && prior[prior.length - 1].end >= candle.end) return batch;
@@ -150,7 +172,15 @@ function binance(): Poller {
       const data = parseMarketRestQuotes(JSON.parse(raw));
       check(data.length === pairs.length);
       const batches = data.map((q) => spot(q.symbol, q.price, q.updatedAt, q.changePercent));
-      return { quotes: batches.flatMap((b) => b.quotes ?? []), signals: batches.flatMap((b) => b.signals ?? []) };
+      return {
+        quotes: batches.flatMap((b) => b.quotes ?? []), signals: batches.flatMap((b) => b.signals ?? []),
+        onSaving() {
+          const undo: Array<() => void> = [];
+          for (const batch of batches) batch.advance?.(undo);
+          return () => { for (const restore of undo) restore(); };
+        },
+        onSaved() { for (const batch of batches) batch.onSaved?.(); },
+      };
     },
   };
 }
@@ -257,24 +287,25 @@ function perpetual(asset: string): Poller {
       };
       const signals: Signal[] = [];
       if (points.length && data.time <= points[points.length - 1].time) return {};
-      points = points.filter((p) => p.time >= data.time - 5 * minute).slice(-10);
-      if (points.length) {
-        const pct = change(points[0].oi, oi);
+      let nextPoints = points.filter((p) => p.time >= data.time - 5 * minute).slice(-10);
+      let nextFunding = funding;
+      if (nextPoints.length) {
+        const pct = change(nextPoints[0].oi, oi);
         if (Math.abs(pct) >= 1) {
           signals.push(
             measurement(
               q,
               url,
-              `${asset} perpetual open interest ${pct > 0 ? "up" : "down"} ${Math.abs(pct).toFixed(2)}% in ${Math.round((data.time - points[0].time) / 1000)}s`,
-              `Open interest on the linear perpetual changed from ${points[0].oi} to ${oi} ${asset}.`,
+              `${asset} perpetual open interest ${pct > 0 ? "up" : "down"} ${Math.abs(pct).toFixed(2)}% in ${Math.round((data.time - nextPoints[0].time) / 1000)}s`,
+              `Open interest on the linear perpetual changed from ${nextPoints[0].oi} to ${oi} ${asset}.`,
               `oi:${pair}:${data.time}`,
               "derivatives",
             ),
           );
-          points = [];
+          nextPoints = [];
         }
       }
-      points.push({ time: data.time, oi });
+      nextPoints.push({ time: data.time, oi });
       if (Math.abs(rate) >= 0.03 && Math.abs(rate - funding) >= 0.01) {
         signals.push(
           measurement(
@@ -286,9 +317,9 @@ function perpetual(asset: string): Poller {
             "derivatives",
           ),
         );
-        funding = rate;
-      } else if (Math.abs(rate) < 0.02) funding = 0;
-      return { quotes: [q], signals };
+        nextFunding = rate;
+      } else if (Math.abs(rate) < 0.02) nextFunding = 0;
+      return { quotes: [q], signals, onSaved() { points = nextPoints; funding = nextFunding; } };
     },
   };
 }
@@ -385,7 +416,8 @@ function gold(): Poller {
         source: "Gold API",
         at: fresh(Date.parse(data.updatedAt), 4 * day),
       };
-      return track(quote, url, 5 * minute, 0.2);
+      const { advance, ...batch } = track(quote, url, 5 * minute, 0.2);
+      return { ...batch, onSaved: advance };
     },
   };
 }
@@ -423,7 +455,6 @@ function dailyMonitor() {
     for (const q of quotes) {
       const prev = seen.get(q.symbol);
       if (prev && prev >= q.at) continue;
-      seen.set(q.symbol, q.at);
       const pct = q.changePct;
       if (prev && pct !== undefined && Math.abs(pct) >= 0.4) {
         signals.push(
@@ -437,23 +468,69 @@ function dailyMonitor() {
         );
       }
     }
-    return { quotes, signals };
+    return {
+      quotes, signals,
+      onSaved() {
+        for (const q of quotes) if ((seen.get(q.symbol) ?? "") < q.at) seen.set(q.symbol, q.at);
+      },
+    };
   };
 }
 
-function fred(series: string, symbol: string, currency: string): Poller {
+type FredSeries = "SP500" | "NASDAQCOM" | "DCOILWTICO";
+
+async function fredObservations(series: FredSeries, read: Read) {
+  const key = process.env.INTELLIGENCE_FRED_API_KEY?.trim();
+  if (!key) {
+    const csv = await read(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${series}&cosd=${start()}`);
+    const [header, ...lines] = csv.trim().split(/\r?\n/);
+    check(header === "observation_date," + series);
+    return lines.map(line => line.split(",")).filter(([, n]) => n !== "" && n !== ".").slice(-2);
+  }
+
+  // This provider requires its key in the query. Use only a fixed destination,
+  // never publish the request URL, and never retry a denied request via CSV.
+  if (!/^[a-z0-9]{32}$/.test(key)) throw new Error("Invalid FRED API key");
+  const query = new URLSearchParams({
+    series_id: series, api_key: key, file_type: "json", observation_start: start(),
+    limit: "10", sort_order: "desc", units: "lin", output_type: "1",
+  });
+  try {
+    const body = await read("https://api.stlouisfed.org/fred/series/observations?" + query);
+    check(body.length <= 32768);
+    const data = JSON.parse(body);
+    check(data?.units === "lin" && data.output_type === 1 && data.file_type === "json" &&
+      data.order_by === "observation_date" && data.sort_order === "desc" && data.offset === 0 &&
+      data.limit === 10 && Array.isArray(data.observations) && data.observations.length <= 10);
+    const rows: string[][] = [];
+    let prior = "";
+    for (const row of data.observations) {
+      check(typeof row?.date === "string" && typeof row.value === "string");
+      const at = observationDate(row.date, 21);
+      check(!prior || at < prior);
+      prior = at;
+      if (row.value === ".") continue; // Missing observation, e.g. a holiday.
+      decimal(row.value);
+      rows.push([at, row.value]);
+    }
+    return rows.slice(0, 2).reverse();
+  } catch (error) {
+    // Network and JSON errors can include the URL or an echoed credential.
+    // Preserve only fixed scheduler labels and the original retry deadline.
+    if (error instanceof Problem && /^(?:HTTP \d{3}|Provider cooldown|Provider queue busy|Daily limit|Worker lease unavailable|Response too large|Request rejected)$/.test(error.label)) {
+      throw new Problem(error.label, error.delay);
+    }
+    throw new Error("FRED observations unavailable");
+  }
+}
+
+function fred(series: FredSeries, symbol: string, currency: string): Poller {
   const monitor = dailyMonitor();
   return {
     name: "FRED " + symbol,
     intervalSec: 3600,
     async poll(read) {
-      const csv = await read(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${series}&cosd=${start()}`);
-      const [header, ...lines] = csv.trim().split(/\r?\n/);
-      check(header === "observation_date," + series);
-      const observations = lines
-        .map((line) => line.split(","))
-        .filter(([, n]) => n !== "" && n !== ".")
-        .slice(-2);
+      const observations = await fredObservations(series, read);
       check(observations.length === 2 && observations[0][0] < observations[1][0]);
       const price = decimal(observations[1][1]);
       return monitor(

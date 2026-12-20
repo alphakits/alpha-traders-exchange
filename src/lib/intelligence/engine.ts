@@ -107,9 +107,10 @@ export class Engine {
     };
     remember(h.refreshFloorSec);
     this.active++;
+    let discard: (()=>void)|undefined;
     try{
       const read=this.http.reader(h,()=>this.live(id));
-      const {refreshFloorSec,latestPublication,onSaved,...data}=await p.poll(async(...args)=>{
+      const {refreshFloorSec,latestPublication,onSaved,onSaving,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         const [url,headers,bodyText,cacheFloor]=args;
         const body=await read(url,headers,bodyText,cacheFloor ? seconds=>{
@@ -130,10 +131,14 @@ export class Engine {
         const previous=p.rss&&h.lastReadAt?Date.parse(h.lastReadAt):NaN;
         const timing=Number.isFinite(previous)&&previous<detected?
           {previousReadAt:new Date(previous).toISOString(),floorSec:h.refreshFloorSec??null}:undefined;
+        // A shared stream must see pending crossings to avoid duplicate alerts.
+        // Discard just those samples if the transaction or lease fails.
+        discard=onSaving?.();
         await saveBatch(this.pool,data,detected,p.name,!h.lastSuccess,id,timing);
       }
       if(!this.live(id))return;
       // Advance the adapter only for a durable batch under the active lease.
+      discard=undefined;
       onSaved?.();
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
@@ -168,7 +173,7 @@ export class Engine {
         await this.fail(h,e,retryFloor*1000);
       }
     }
-    finally{this.active--;this.busy.delete(p.name);}
+    finally{this.active--;this.busy.delete(p.name);discard?.();}
   }
   private quiet=new Map<string,number>();
   private busy=new Set<string>();
