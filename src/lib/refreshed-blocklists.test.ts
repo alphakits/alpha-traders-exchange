@@ -6,14 +6,14 @@ import { VPN4, VPN6, TOR4, TOR6 } from "./temporary-network-snapshot";
 const HOUR = 3600000;
 const deadline = Date.parse("2026-12-13T10:00:00Z");
 const sha = "a".repeat(40);
-const source = { vpn: VPN4, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 };
+const source = { vpn: VPN4, vpn6: VPN6, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 };
 const feed = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => {
   if (url.includes("/commits?")) return Response.json([{ sha, commit: { committer: { date: new Date(source.date).toISOString() } } }]);
   if (!url.startsWith("https://raw.githubusercontent.com/") || !url.includes("/" + sha + "/")) throw Error("Unexpected source");
   if (url.endsWith("/meta.json")) return Response.json({ generated: source.date / 1000, status: source.status,
     counts: { ipv4: TOR4.trim().split("\n").length, ipv6: TOR6.trim().split("\n").length } });
   if (url.endsWith("ipv4.txt")) return new Response(source.vpn);
-  if (url.endsWith("ipv6.txt")) return new Response(VPN6);
+  if (url.endsWith("ipv6.txt")) return new Response(source.vpn6);
   if (url.endsWith("exits.ipv4")) return new Response(TOR4);
   if (url.endsWith("exits.ipv6")) return new Response(source.tor);
   throw Error("Unknown source");
@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.stubEnv("RAILWAY_PROJECT_ID", "test"); vi.stubEnv("RAILWAY_ENVIRONMENT_ID", "test");
   vi.stubEnv("ALPHA_TRUSTED_INGRESS", "railway-public");
   for (const method of ["error", "warn", "info", "log"] as const) vi.spyOn(console, method).mockImplementation(() => {});
-  Object.assign(source, { vpn: VPN4, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 });
+  Object.assign(source, { vpn: VPN4, vpn6: VPN6, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const request = (ip = "8.8.8.8") => new NextRequest("https://www.alphatraders.co.il/ar/usdt-exchange", {
@@ -46,6 +46,24 @@ it("checks ordinary, VPN and exit addresses after the old cutoff with a single b
   }
   expect((await enforceNetworkAccess(request("127.0.0.1")))?.status).toBe(503);
 });
+const reviewed = ["2601:2100::/25", "2601:2180::/27"];
+it("screens the complete reviewed December 21 IPv6 aggregates on a cold start", async () => {
+  source.vpn6 = VPN6.trimEnd() + "\n" + reviewed.join("\n") + "\n";
+  const { refreshedScreeningReady, screenRefreshedNetwork } = await import("./refreshed-blocklists");
+  expect(await refreshedScreeningReady()).toBe(true);
+  for (const ip of ["2601:2100::1", "2601:217f:ffff:ffff:ffff:ffff:ffff:ffff",
+    "2601:2180::1", "2601:219f:ffff:ffff:ffff:ffff:ffff:ffff"]) {
+    expect(await screenRefreshedNetwork(ip)).toMatchObject({ vpn: true });
+  }
+  expect(await screenRefreshedNetwork("2001:4860:4860::8888")).toMatchObject({ vpn: false });
+  expect(feed).toHaveBeenCalledTimes(7);
+});
+it.each(["2601:2100::1/25", "2601:2100::/24", "2601:21a0::/27", "2601:2180::/26", "2601:2000::/25", "2601:2100::/25"])(
+  "rejects a changed, unreviewed or duplicate aggregate %s", async extra => {
+    source.vpn6 = VPN6.trimEnd() + "\n" + [...reviewed, extra].join("\n") + "\n";
+    const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+    expect(await refreshedScreeningReady()).toBe(false);
+  });
 it("warms in the background without delaying the bundled decision", async () => {
   const { enforceNetworkAccess } = await import("./network-access");
   const tasks: Promise<void>[] = [];
