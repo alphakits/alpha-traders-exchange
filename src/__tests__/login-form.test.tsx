@@ -44,6 +44,19 @@ describe("LoginForm", () => {
     }
   });
 
+  it.each(["?error_code=otp_expired", "#error=access_denied&error_code=otp_expired"])(
+    "offers a fresh confirmation link for a provider expiry at %s", suffix => {
+      const original = window.location.href;
+      try {
+        window.history.replaceState(null, "", "/en/login" + suffix);
+        render(<LoginForm locale="en" redirectTo="/en/academy" />);
+        expect(screen.getByRole("link", { name: "Request a new confirmation link" }).getAttribute("href")).toBe("/verify-email?intent=learn");
+      } finally {
+        window.history.replaceState(null, "", original);
+      }
+    },
+  );
+
   it("keeps the existing website login without the app-only artwork", () => {
     const page = render(<LoginForm locale="en" />);
     expect(page.container.querySelector('[data-login-surface="web"]')).not.toBeNull();

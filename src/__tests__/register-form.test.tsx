@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RegisterForm } from "@/components/auth/register-form";
 
@@ -134,6 +134,52 @@ describe("RegisterForm localization", () => {
     expect(screen.queryByText(/Registration failed|تعذر إنشاء الحساب/)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["ar", "mentorship"], ["en", "learn"], ["en", undefined],
+  ] as const)("replaces the form with user-initiated resend in %s (%s)", async (locale, intent) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) })
+        .mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({ error: "internal" }) })
+        .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: "internal" }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Accepted" }) });
+      vi.stubGlobal("fetch", fetchMock);
+      render(<RegisterForm locale={locale} mentorshipIntent={intent === "mentorship"} learningIntent={intent === "learn"} />);
+      completeRequiredFields();
+      const form = screen.getByLabelText(/رقم واتساب|WhatsApp Number/).closest("form")!;
+      await act(async () => { fireEvent.submit(form); fireEvent.submit(form); });
+      expect(screen.queryByLabelText(/Password|كلمة المرور/)).toBeNull();
+      expect(screen.getByText("test@example.com")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toMatch(/spam folder|غير المرغوب فيها/);
+      expect(screen.getAllByRole("link").some(link => link.getAttribute("href")?.includes("example.com"))).toBe(false);
+      const button = screen.getByRole("button") as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(button.disabled).toBe(false);
+      await act(async () => { fireEvent.click(button); fireEvent.click(button); });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [url, options] = fetchMock.mock.calls[1];
+      expect(url).toBe("/api/auth/verify-email/resend");
+      expect(options.headers["X-Locale"]).toBe(locale);
+      expect(JSON.parse(options.body)).toStrictEqual({ email: "test@example.com", ...(intent ? { intent } : {}) });
+      expect(button.disabled).toBe(true);
+      expect(screen.getByRole("alert").textContent).toMatch(/wait|انتظر/);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByRole("alert").textContent).toMatch(/couldn’t confirm|تعذر تأكيد/);
+      expect(button.disabled).toBe(false);
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(button.disabled).toBe(true);
+      expect(screen.getAllByRole("status")).toHaveLength(2);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses non-enumerating success copy in Arabic", async () => {

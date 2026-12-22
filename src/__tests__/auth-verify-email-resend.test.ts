@@ -128,8 +128,21 @@ describe("verify email resend route", () => {
     }));
   });
 
+  it.each([{ message: "email rate limit exceeded" }, { code: "over_email_send_rate_limit" }, { status: 429 }])(
+    "explains provider throttling without claiming a successful resend (%j)", async error => {
+      mocks.resend.mockResolvedValue({ error });
+      const response = await POST(new NextRequest("http://localhost/api/auth/verify-email/resend", {
+        method: "POST", body: JSON.stringify({ email: "  Buyer@Example.test " }),
+      }));
+      expect(mocks.resend).toHaveBeenCalledWith(expect.objectContaining({ email: "buyer@example.test" }));
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Retry-After")).toBe("60");
+      expect(await response.json()).toStrictEqual({ error: "Too many requests. Please try again shortly." });
+    },
+  );
+
   it("returns 503 when provider resend fails", async () => {
-    mocks.resend.mockResolvedValue({ error: { message: "email rate limit exceeded" } });
+    mocks.resend.mockResolvedValue({ error: { status: 500, message: "upstream unavailable" } });
     const request = new NextRequest("http://localhost/api/auth/verify-email/resend", {
       method: "POST",
       body: JSON.stringify({ email: "buyer@example.com" }),

@@ -12,7 +12,7 @@ import { allowsRuntimeDiagnostics } from "@/lib/runtime-safety";
 import { logEvent } from "@/lib/structured-logging";
 import { getSiteUrl } from "@/lib/site-url";
 import { buildAuthEmail, sendAuthEmailViaResend } from "@/lib/auth-email-delivery";
-import { authProviderLogMetadata, isAuthProviderRateLimitError, isAuthProviderUnavailableError } from "@/lib/auth-provider-errors";
+import { authProviderLogMetadata, isAuthProviderRateLimitError, isAuthProviderUnavailableError, isUnconfirmedEmailError } from "@/lib/auth-provider-errors";
 import { readLimitedRequestText, RequestBodyTooLargeError } from "@/lib/request-body";
 
 const AUTH_RESPONSE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
@@ -337,7 +337,7 @@ export async function POST(request: NextRequest) {
           headers: { ...AUTH_RESPONSE_HEADERS, ...(rateLimited ? { "Retry-After": "60" } : {}) },
         });
       }
-      if (error.message.toLowerCase().includes("email not confirmed")) {
+      if (isUnconfirmedEmailError(error)) {
         return NextResponse.json(
           {
             error: "Please verify your email before signing in. Check your inbox or request a new verification email.",

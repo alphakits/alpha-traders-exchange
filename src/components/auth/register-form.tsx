@@ -5,10 +5,11 @@ import { fetchClientJson } from "@/lib/client-request-deadline";
 import { brandText } from "@/components/ui/currency-text";
 
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { normalizeRegistrationWhatsApp } from "@alpha-traders/contracts";
 import { Link } from "@/i18n/navigation";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { MailCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { AUTH_WEAK_PASSWORD_COPY } from "@/lib/auth-provider-errors";
 
@@ -40,7 +41,11 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
     ageConfirmed: false,
   });
   const [errorMessage, setErrorMessage, errorMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
-  const [statusMessage, setStatusMessage, statusMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
+  const [pendingEmail, setPendingEmail] = useState("");
+  const intent = mentorshipIntent ? "mentorship" : learningIntent ? "learn" : undefined;
+  const destination = mentorshipIntent ? "learn-with-mark" : learningIntent ? "academy" : null;
+  const loginHref = destination ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/${destination}` })}` : "/login";
+  const registrationPending = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   function localizeRegistrationError(error?: string, code?: RegistrationErrorCode) {
@@ -123,9 +128,8 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setStatusMessage(null);
     setErrorMessage(null);
-    if (isSubmitting) return;
+    if (registrationPending.current) return;
     const whatsappNumber = normalizeRegistrationWhatsApp(form.whatsappNumber);
     if (!whatsappNumber) {
       setErrorMessage(localizeRegistrationError(undefined, form.whatsappNumber.trim() ? "INVALID_WHATSAPP" : "WHATSAPP_REQUIRED"));
@@ -135,23 +139,22 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
       setErrorMessage(localizeRegistrationError(undefined, "AGE_CONFIRMATION_REQUIRED"));
       return;
     }
+    registrationPending.current = true;
     setIsSubmitting(true);
     try {
-      const { response, payload } = await fetchClientJson<{ error?: string; code?: RegistrationErrorCode; message?: string }>("/api/auth/register", {
+      const { response, payload } = await fetchClientJson<{ ok?: boolean; error?: string; code?: RegistrationErrorCode }>("/api/auth/register", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Locale": locale,
         },
-        body: JSON.stringify({ ...form, whatsappNumber, ...(mentorshipIntent ? { intent: "mentorship" } : learningIntent ? { intent: "learn" } : {}) }),
+        body: JSON.stringify({ ...form, whatsappNumber, intent }),
       }, 30_000);
-      if (!response.ok) {
-        setErrorMessage(localizeRegistrationError(payload.error, payload.code));
+      if (!response.ok || payload?.ok !== true) {
+        setErrorMessage(localizeRegistrationError(payload?.error, payload?.code));
         return;
       }
-      setStatusMessage(isAr
-        ? "إذا كان البريد صالحًا للتسجيل، فستصلك رسالة تأكيد. إذا كان لديك حساب بالفعل، فسجّل الدخول أو أعد تعيين كلمة المرور."
-        : "If this email can be registered, you will receive a confirmation message. If you already have an account, sign in or reset your password.");
+      setPendingEmail(form.email.trim().toLowerCase());
       setForm({
         fullName: "",
         email: "",
@@ -164,8 +167,13 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
     } catch {
       setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
     } finally {
+      registrationPending.current = false;
       setIsSubmitting(false);
     }
+  }
+
+  if (pendingEmail) {
+    return <ConfirmationStep email={pendingEmail} locale={locale} intent={intent} loginHref={loginHref} />;
   }
 
   return (
@@ -207,13 +215,100 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
         </form>
 
         {errorMessage ? <ActionFeedback revealKey={errorMessageFeedbackKey} as="p" role="alert" className="mt-3 text-sm text-rose-300">{errorMessage}</ActionFeedback> : null}
-        {statusMessage ? <ActionFeedback revealKey={statusMessageFeedbackKey} as="p" className="mt-3 text-sm text-emerald-300" role="status" aria-live="polite">{statusMessage}</ActionFeedback> : null}
 
         <p className="mt-5 text-sm text-[#9CA3AF]">
           {isAr ? "لديك حساب بالفعل؟" : "Already have an account?"}{" "}
-          <Link href={mentorshipIntent ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/learn-with-mark` })}` : learningIntent ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/academy` })}` : "/login"} className="text-[#C9A227] hover:underline">
+          <Link href={loginHref} className="text-[#C9A227] hover:underline">
             {isAr ? "تسجيل الدخول" : "Login"}
           </Link>
+        </p>
+      </div>
+    </section>
+  );
+}
+
+// The same step covers new and existing addresses. Only the submitted address
+// stays in memory. Never put credentials or the address in a URL or storage.
+function ConfirmationStep({ email, locale, intent, loginHref }: {
+  email: string;
+  locale: "ar" | "en";
+  intent?: "learn" | "mentorship";
+  loginHref: string;
+}) {
+  const isAr = locale === "ar";
+  const resendPending = useRef(false);
+  const [sending, setSending] = useState(false);
+  const [feedback, setFeedback, revision] = useActionFeedbackState<"accepted" | "limited" | "failed" | null>(null);
+  const [waitSeconds, setWaitSeconds] = useState(60);
+  const waiting = waitSeconds > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    // Use elapsed time so a backgrounded phone tab catches up on return.
+    const until = Date.now() + 60_000;
+    const timer = window.setInterval(() => setWaitSeconds(Math.max(0, Math.ceil((until - Date.now()) / 1000))), 1000);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+
+  async function resend() {
+    if (resendPending.current || waiting) return;
+    resendPending.current = true;
+    setSending(true);
+    setFeedback(null);
+    try {
+      const { response, payload } = await fetchClientJson<{ message?: unknown }>("/api/auth/verify-email/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Locale": locale },
+        body: JSON.stringify({ email, intent }),
+      }, 30_000);
+      if (response.status === 429) {
+        setWaitSeconds(60);
+        setFeedback("limited");
+      } else if (response.ok && typeof payload?.message === "string" && payload.message.trim()) {
+        setWaitSeconds(60);
+        setFeedback("accepted");
+      } else {
+        setFeedback("failed");
+      }
+    } catch {
+      setFeedback("failed");
+    } finally {
+      resendPending.current = false;
+      setSending(false);
+    }
+  }
+
+  return (
+    <section className="section-container page-shell" dir={isAr ? "rtl" : "ltr"}>
+      <div className="surface-panel mx-auto w-full max-w-xl p-6 text-center md:p-8">
+        <MailCheck aria-hidden="true" size={36} className="mx-auto mb-4 text-[#D4AF37]" />
+        <h1 className="page-title">{isAr ? "تحقّق من بريدك الإلكتروني" : "Check your email"}</h1>
+        <bdi dir="ltr" className="mt-3 block break-all font-medium text-white">{email}</bdi>
+        <ActionFeedback as="p" role="status" className="mt-4 text-sm leading-6 text-[#D1D5DB]">
+          {isAr
+            ? "إذا كان البريد صالحًا للتسجيل، فستصلك رسالة تأكيد. افتح أحدث رابط لتفعيل حسابك قبل تسجيل الدخول. تحقّق أيضًا من مجلد الرسائل غير المرغوب فيها."
+            : "If this email can be registered, look for a confirmation email in your inbox or spam folder. Open the newest link before signing in."}
+        </ActionFeedback>
+        <div className="mt-5 grid gap-3">
+          <Button type="button" disabled={waiting} loading={sending} loadingLabel={isAr ? "جارٍ الإرسال..." : "Sending..."} onClick={resend}>
+            {waiting
+              ? (isAr ? `إعادة الإرسال بعد ${waitSeconds} ثانية` : `Resend in ${waitSeconds}s`)
+              : (isAr ? "إعادة إرسال بريد التحقق" : "Resend verification email")}
+          </Button>
+          {feedback ? (
+            <ActionFeedback as="p" role={feedback === "accepted" ? "status" : "alert"} revealKey={revision}
+              className={feedback === "accepted" ? "text-sm text-emerald-300" : "text-sm text-rose-300"}>
+              {feedback === "accepted"
+                ? (isAr ? "إذا كان الحساب بانتظار التفعيل، تحقّق من بريدك وافتح أحدث رابط." : "If verification is pending, check your email and open the newest link.")
+                : feedback === "limited"
+                  ? (isAr ? "انتظر قليلًا قبل طلب رابط جديد." : "Please wait before requesting another link.")
+                  : (isAr ? "تعذر تأكيد الإرسال. تحقّق من بريدك ثم حاول مجددًا." : "We couldn’t confirm the request. Check your inbox, then try again.")}
+            </ActionFeedback>
+          ) : null}
+          <Link href={loginHref} className={buttonVariants({ variant: "secondary" })}>{isAr ? "تسجيل الدخول" : "Login"}</Link>
+        </div>
+        <p className="mt-4 text-sm text-[#B7B7B7]">
+          {isAr ? "البريد غير صحيح أو لم تصلك الرسالة؟" : "Wrong address or still no email?"}{" "}
+          <Link className="inline-flex min-h-11 items-center text-[#D4AF37] underline" href="/contact">{isAr ? "تواصل معنا" : "Contact support"}</Link>
         </p>
       </div>
     </section>

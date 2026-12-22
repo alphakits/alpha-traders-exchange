@@ -10,6 +10,10 @@ export const AUTH_WEAK_PASSWORD_COPY = {
   ar: "كلمة المرور ضعيفة أو ظهرت في تسريب بيانات. اختر كلمة مرور أقوى وفريدة.",
 };
 
+export function isUnconfirmedEmailError(error: AuthProviderError) {
+  return error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message ?? "");
+}
+
 export function isWeakPasswordError(error: AuthProviderError) {
   const message = (error.message ?? "").toLowerCase();
   return error.code === "weak_password" || error.name === "AuthWeakPasswordError"

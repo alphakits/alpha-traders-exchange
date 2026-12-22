@@ -125,6 +125,21 @@ afterEach(() => {
 });
 
 describe("POST /api/auth/login", () => {
+  it.each([{ code: "email_not_confirmed", message: "Check email" }, { message: "Email not confirmed" }])(
+    "offers verification without creating a session for %j", async error => {
+      supabaseAuthMocks.signInWithPassword.mockResolvedValueOnce({ data: { user: null }, error });
+      const response = await POST(new Request("https://example.com/api/auth/login", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "buyer@example.test", password: "test-password" }),
+      }) as NextRequest);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ requiresEmailVerification: true });
+      expect(mockCreateUserSession).not.toHaveBeenCalled();
+      expect(mockUpsertUserProfileForAuth).not.toHaveBeenCalled();
+      expect(mockSendAuthEmailViaResend).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["deadline", "caller"] as const)("returns a safe 503 for %s cancellation without sessions or cookies", async (cancellation) => {
     vi.useFakeTimers();
     const caller = new AbortController();

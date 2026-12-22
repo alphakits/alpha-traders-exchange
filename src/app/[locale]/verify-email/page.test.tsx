@@ -79,7 +79,7 @@ describe("VerifyEmailPage localization", () => {
     mocks.search = "token=verification-token";
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ message: "English provider response" }),
+      json: async () => ({ ok: true, message: "English provider response" }),
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -93,6 +93,24 @@ describe("VerifyEmailPage localization", () => {
       }),
     ));
     expect(await screen.findByText("تم التحقق من البريد الإلكتروني بنجاح.")).toBeTruthy();
+  });
+
+  it.each(["ar", "en"])("recovers an expired link in %s without replaying the token", async locale => {
+    mocks.locale = locale;
+    mocks.search = "token_hash=expired-test-token&intent=mentorship";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ error: { internal: true } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Accepted" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<VerifyEmailPage />);
+    const email = await screen.findByRole("textbox");
+    fireEvent.change(email, { target: { value: "New@Example.test" } });
+    fireEvent.submit(email.closest("form")!);
+    await screen.findByText(/newest link|أحدث رابط/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/auth/verify-email/resend");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toStrictEqual({ email: "new@example.test", intent: "mentorship" });
+    expect(screen.getByRole("link").getAttribute("href")).toBe(`/login?redirectTo=%2F${locale}%2Flearn-with-mark`);
   });
 
   it("does not repeatedly submit an invalid verification link", async () => {

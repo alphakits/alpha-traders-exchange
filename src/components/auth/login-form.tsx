@@ -97,12 +97,14 @@ export function LoginForm({
   );
   const [errorMessage, setErrorMessage, errorMessageFeedbackKey] = useActionFeedbackState<string | null>(null);
   const [isLoginSubmitting, setIsLoginSubmitting] = useState(false);
+  const resendPending = useRef(false);
   const [isResendVerificationSubmitting, setIsResendVerificationSubmitting] = useState(false);
   const [requiresEmailVerification, setRequiresEmailVerification] = useState(false);
   // Server HTML must not accept credentials before React can capture edits
   // and prevent native submission. Native disabled controls also let browser
   // automation wait for the same readiness that users need.
   const [hydrated, setHydrated] = useState(false);
+  const [expiredLink, setExpiredLink] = useState(false);
   useEffect(() => {
     // Appearance only: a phone browser keeps the website layout. The installed
     // app provides this bridge before the document loads through its WebView.
@@ -115,6 +117,9 @@ export function LoginForm({
         setForm((previous) => ({ ...previous, rememberMe: saved === "true" }));
       }
     } catch { /* Private/restricted storage must not prevent sign-in. */ }
+    setExpiredLink([window.location.search, window.location.hash?.slice(1)].some(
+      value => new URLSearchParams(value).get("error_code") === "otp_expired",
+    ));
     setHydrated(true);
     const hidePassword = () => { if (document.hidden) setShowPassword(false); };
     document.addEventListener("visibilitychange", hidePassword);
@@ -158,6 +163,7 @@ export function LoginForm({
     event.preventDefault();
     setStatusMessage(null);
     setErrorMessage(null);
+    setExpiredLink(false);
     setRequiresEmailVerification(false);
     if (!hydrated || isLoginSubmitting) return;
     setShowPassword(false);
@@ -199,9 +205,11 @@ export function LoginForm({
       if (!response.ok) {
         const needsVerification = payload?.requiresEmailVerification === true;
         setRequiresEmailVerification(needsVerification);
-        setErrorMessage(isAr
-          ? (needsVerification ? "يجب تأكيد بريدك الإلكتروني قبل تسجيل الدخول." : "تعذر تسجيل الدخول. تحقق من البريد الإلكتروني وكلمة المرور.")
-          : clientResponseMessage(payload?.error, "Login failed."));
+        setErrorMessage(needsVerification
+          ? (isAr
+            ? "افتح أحدث رابط تأكيد قبل تسجيل الدخول. تحقّق من البريد الوارد والرسائل غير المرغوب فيها، أو اطلب رابطًا جديدًا أدناه."
+            : "Open the newest confirmation link before signing in. Check your inbox and spam folder, or request a new link below.")
+          : (isAr ? "تعذر تسجيل الدخول. تحقق من البريد الإلكتروني وكلمة المرور." : clientResponseMessage(payload?.error, "Login failed.")));
         return;
       }
 
@@ -244,7 +252,8 @@ export function LoginForm({
   async function handleResendVerification() {
     setStatusMessage(null);
     setErrorMessage(null);
-    if (isResendVerificationSubmitting) return;
+    if (resendPending.current) return;
+    resendPending.current = true;
     setIsResendVerificationSubmitting(true);
     try {
       const { response, payload } = await fetchClientJson<{ error?: unknown; message?: unknown } | null>("/api/auth/verify-email/resend", {
@@ -253,7 +262,9 @@ export function LoginForm({
         body: JSON.stringify({ email: form.email, intent: learningIntent }),
       }, 30_000);
       if (!response.ok) {
-        setErrorMessage(isAr ? "فشل إرسال بريد التحقق." : clientResponseMessage(payload?.error, "Failed to resend verification email."));
+        setErrorMessage(response.status === 429
+          ? (isAr ? "انتظر قليلًا قبل طلب رابط جديد." : "Please wait before requesting another link.")
+          : (isAr ? "فشل إرسال بريد التحقق." : clientResponseMessage(payload?.error, "Failed to resend verification email.")));
         return;
       }
       setStatusMessage(
@@ -264,6 +275,7 @@ export function LoginForm({
     } catch {
       setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
     } finally {
+      resendPending.current = false;
       setIsResendVerificationSubmitting(false);
     }
   }
@@ -352,6 +364,14 @@ export function LoginForm({
               })}
             </div>
 
+            {expiredLink ? (
+              <div role="alert" className="mt-4 rounded-2xl border border-[#C9A227]/30 p-4 text-sm">
+                {isAr ? "انتهت صلاحية الرابط أو تم استخدامه. جرّب تسجيل الدخول." : "This link expired or was already used. Try signing in."}{" "}
+                <Link href={learningIntent ? `/verify-email?intent=${learningIntent}` : "/verify-email"} className="text-[#D4AF37] underline">
+                  {isAr ? "طلب رابط تأكيد جديد" : "Request a new confirmation link"}
+                </Link>
+              </div>
+            ) : null}
             <form className={`${isNativeApp ? appStyles.form : styles.form} mt-6 grid gap-4`} method="post" onSubmit={handleLoginSubmit} data-hydrated={hydrated ? "true" : "false"} aria-busy={!hydrated || undefined}>
               <div className={`${isNativeApp ? appStyles.field : styles.field} grid gap-2`}>
                 <label htmlFor="login-email" className="text-sm text-[#B7B7B7]">{isAr ? "البريد الإلكتروني" : "Email"}</label>
@@ -405,7 +425,7 @@ export function LoginForm({
               <Button
                 type="button"
                 variant="secondary"
-                className="mt-4"
+                className="mt-4 w-full"
                 loading={isResendVerificationSubmitting}
                 loadingLabel={isAr ? "جارٍ الإرسال..." : "Sending..."}
                 onClick={handleResendVerification}

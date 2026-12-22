@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchClientJson } from "@/lib/client-request-deadline";
 import { brandText } from "@/components/ui/currency-text";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -16,15 +17,17 @@ export default function VerifyEmailPage() {
   const sessionUser = useOptionalCanonicalSession()?.user;
   const searchParams = useSearchParams();
   const intents = searchParams.getAll("intent");
-  const learning = intents.length === 1 && intents[0] === "learn";
-  const signIn = learning ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/academy` })}` : "/login";
+  const intent = intents.length === 1 && (intents[0] === "learn" || intents[0] === "mentorship") ? intents[0] : undefined;
+  const destination = intent === "mentorship" ? "learn-with-mark" : "academy";
+  const signIn = intent ? `/login?${new URLSearchParams({ redirectTo: `/${locale}/${destination}` })}` : "/login";
   const token = searchParams.get("token") ?? "";
   const tokenHash = searchParams.get("token_hash") ?? "";
   const tokenType = searchParams.get("type") ?? "signup";
   const [email, setEmail] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isVerifying, setIsVerifying] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(Boolean(token || tokenHash));
+  const resendPending = useRef(false);
   const [isResending, setIsResending] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const attemptedVerificationRef = useRef<string | null>(null);
@@ -35,26 +38,28 @@ export default function VerifyEmailPage() {
       const attemptKey = `${token}\u0000${tokenHash}\u0000${tokenType}\u0000${locale}`;
       if (attemptedVerificationRef.current === attemptKey) return;
       attemptedVerificationRef.current = attemptKey;
+      setIsVerified(false);
       setIsVerifying(true);
       setErrorMessage(null);
       setStatusMessage(null);
       try {
-        const response = await fetch("/api/auth/verify-email", {
+        const { response, payload } = await fetchClientJson<{ ok?: boolean; message?: string }>("/api/auth/verify-email", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Locale": locale },
           body: JSON.stringify({ token, tokenHash, type: tokenType }),
-        });
-        const payload = (await response.json()) as { error?: string; message?: string };
-        if (!response.ok) {
-          setErrorMessage(isAr ? "فشل التحقق من البريد." : (payload.error ?? "Email verification failed."));
+        }, 30_000);
+        if (attemptedVerificationRef.current !== attemptKey) return;
+        if (!response.ok || payload?.ok !== true) {
+          setErrorMessage(isAr ? "فشل التحقق من البريد." : "We couldn’t verify this link.");
           return;
         }
         setIsVerified(true);
-        setStatusMessage(isAr ? "تم التحقق من البريد الإلكتروني بنجاح." : (payload.message ?? "Email verified successfully."));
+        setStatusMessage(isAr ? "تم التحقق من البريد الإلكتروني بنجاح." : "Email verified successfully.");
       } catch {
+        if (attemptedVerificationRef.current !== attemptKey) return;
         setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
       } finally {
-        setIsVerifying(false);
+        if (attemptedVerificationRef.current === attemptKey) setIsVerifying(false);
       }
     }
     verify();
@@ -70,25 +75,32 @@ export default function VerifyEmailPage() {
 
   async function handleResend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isResending) return;
+    if (resendPending.current) return;
+    resendPending.current = true;
     setIsResending(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const response = await fetch("/api/auth/verify-email/resend", {
+      const { response, payload } = await fetchClientJson<{ message?: string }>("/api/auth/verify-email/resend", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Locale": locale },
-        body: JSON.stringify(learning ? { email, intent: "learn" } : { email }),
-      });
-      const payload = (await response.json()) as { error?: string; message?: string };
-      if (!response.ok) {
-        setErrorMessage(isAr ? "فشل إرسال بريد التحقق." : (payload.error ?? "Failed to resend verification email."));
+        body: JSON.stringify({ email: email.trim().toLowerCase(), intent }),
+      }, 30_000);
+      if (response.status === 429) {
+        setErrorMessage(isAr ? "انتظر قليلًا قبل طلب رابط جديد." : "Please wait before requesting another link.");
         return;
       }
-      setStatusMessage(isAr ? "إذا كان الحساب موجودًا وغير موثق، تم إرسال رسالة جديدة." : (payload.message ?? "If the account exists and is unverified, a new verification email has been sent."));
+      if (!response.ok || typeof payload?.message !== "string" || !payload.message.trim()) {
+        setErrorMessage(isAr ? "فشل إرسال بريد التحقق." : "Failed to resend verification email.");
+        return;
+      }
+      setStatusMessage(isAr
+        ? "إذا كان الحساب موجودًا وغير موثق، تحقّق من بريدك والرسائل غير المرغوب فيها وافتح أحدث رابط."
+        : "If verification is pending, check your inbox and spam folder and open the newest link.");
     } catch {
       setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
     } finally {
+      resendPending.current = false;
       setIsResending(false);
     }
   }
@@ -103,12 +115,17 @@ export default function VerifyEmailPage() {
             : "Verify your email to activate your Alpha Traders account.")}
         </p>
 
-        {!token && !tokenHash ? (
+        {!isVerified && !isVerifying ? (
           <form className="mt-6 grid gap-3" onSubmit={handleResend}>
+            <p className="text-sm text-[#D1D5DB]">{isAr
+              ? "أدخل البريد الذي استخدمته عند التسجيل لطلب رابط جديد. إذا سبق أن فعّلت الحساب، سجّل الدخول."
+              : "Enter your signup email to request a new link. If you already verified your email, sign in."}</p>
             <Input
               aria-label={isAr ? "البريد الإلكتروني" : "Email"}
               placeholder={isAr ? "البريد الإلكتروني" : "Email"}
               type="email"
+              dir="ltr"
+              maxLength={254}
               autoComplete="email"
               required
               value={email}

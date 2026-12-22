@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { learningVerificationRedirect } from "@/lib/academy-entry";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
 import { createSupabaseAuthClient, getSupabaseEmailRedirectUrl, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
+import { authProviderLogMetadata, isAuthProviderRateLimitError } from "@/lib/auth-provider-errors";
 import { logEvent } from "@/lib/structured-logging";
 import { previewEmailRecipientFailure } from "@/lib/email-preview-safety";
 
@@ -46,8 +47,8 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const email = String(body?.email ?? "").trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const email = String(body?.email ?? "").trim().toLowerCase();
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json({ error: validEmailRequiredMessage(locale) }, { status: 400, headers: AUTH_RESPONSE_HEADERS });
     }
     if (previewEmailRecipientFailure([email])) {
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest) {
       );
     }
     const supabase = createSupabaseAuthClient({ requestHeaders: request.headers });
-    let resendError: { message?: string } | null = null;
+    let resendError: { message?: string; status?: number; code?: string } | null = null;
     try {
       const { error } = await supabase.auth.resend({
         type: "signup",
@@ -72,13 +73,20 @@ export async function POST(request: NextRequest) {
     }
 
     if (resendError) {
+      const limited = isAuthProviderRateLimitError(resendError);
       if (process.env.NODE_ENV !== "test") {
         logEvent("warn", {
           event: "auth_verify_email_resend",
           outcome: "failed",
-          reason: "provider_resend_failed",
-          metadata: { provider: "supabase" },
+          reason: limited ? "provider_rate_limit" : "provider_resend_failed",
+          metadata: authProviderLogMetadata(resendError),
         });
+      }
+      if (limited) {
+        return NextResponse.json(
+          { error: verificationRateLimitedMessage(locale) },
+          { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": "60" } },
+        );
       }
       return NextResponse.json(
         { error: verificationDeliveryFailedMessage(locale) },
