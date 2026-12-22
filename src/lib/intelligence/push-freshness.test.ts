@@ -158,6 +158,21 @@ it("respects schedule changes while allowing device tests and current reminders"
     .toEqual([{id:"check"},{id:"new"}]);
 });
 
+it("keeps untimed supply recovery in history and only pages for timely supply logs",async()=>{
+  for(const provider of ["dRPC","PublicNode"]){
+    const source=provider+" • stablecoin supply";
+    const prefix="eth:0x"+(provider==="dRPC"?"a":"b").repeat(64)+":";
+    const supply=(index:number,age:number|null)=>item("Supply "+index,age,{
+      kind:"measurement",category:"stablecoin",source,externalId:prefix+index
+    });
+    expect(await persistEvents(client,[supply(0,null),supply(1,10000),supply(2,960000)])).toBe(3);
+  }
+  expect(await pending()).toEqual([{kind:"signal"},{kind:"signal"}]);
+  expect((await db.query("select count(*)::int as n from alpha_intelligence.events")).rows).toEqual([{n:6}]);
+  const send=vi.fn();
+  await deliver(pool,send);
+  expect(send).toHaveBeenCalledTimes(2);
+});
 it("accepts live chain removals and rejects malformed IDs or undated daily comparisons",async () => {
   await persistEvents(client,[
     item("Removed",null,{kind:"report",category:"flows",externalId:"eth:0x"+"a".repeat(64)+":1:removed"}),

@@ -108,81 +108,125 @@ export function chainStreams(): Stream[] {
   }];
 }
 
-type RecoveryHead = { block?: { height:number; observedAt:number } };
-function supplyRecovery(shared:RecoveryHead): Poller {
-  // Independent of the live WebSocket and Blockscout's transfer API. A single
-  // bounded topic filter covers all four supply events. Do not retry in this
-  // adapter. Propagate transport failures, including provider Retry-After.
-  const name = "dRPC • stablecoin supply";
+type Provider = "dRPC"|"PublicNode";
+const endpoints = {dRPC:"https://eth.drpc.org",PublicNode:"https://ethereum-rpc.publicnode.com"};
+const quantity = /^0x(?:0|[1-9a-f][0-9a-f]{0,12})$/;
+const encoded = (n:number) => "0x"+n.toString(16);
+function integer(raw:unknown) {
+  check(typeof raw==="string" && quantity.test(raw) && Number.isSafeInteger(Number(raw)));
+  return Number(raw);
+}
+function rpcReader(read:Read,provider:Provider){
+  let id=0;
+  return async(method:"eth_chainId"|"eth_blockNumber"|"eth_getBlockByNumber"|"eth_getLogs",params:unknown[]=[])=>{
+    const body=JSON.stringify({jsonrpc:"2.0",id:++id,method,params});
+    const result=JSON.parse(await read(endpoints[provider],{"Content-Type":"application/json"},body));
+    check(result?.jsonrpc==="2.0" && result.id===id && !result.error && result.result!=null);
+    return result.result;
+  };
+}
+
+async function header(rpc:ReturnType<typeof rpcReader>,height:number|"latest"){
+  const row=await rpc("eth_getBlockByNumber",[height==="latest"?height:encoded(height),false]);
+  const number=integer(row.number);
+  check(number>96 && (height==="latest"||height===number) && hash.test(row.hash) && hash.test(row.parentHash));
+  const seconds=integer(row.timestamp);
+  const at=timestamp(new Date(seconds*1000).toISOString(),180_000);
+  check(Array.isArray(row.transactions) && row.transactions.every((tx:unknown)=>typeof tx==="string"&&hash.test(tx)));
+  return {number,seconds,at,hash:row.hash as string,parent:row.parentHash as string,transactions:row.transactions as string[]};
+}
+
+type Header = Awaited<ReturnType<typeof header>>;
+function verifiedTransfers(logs:unknown,blocks:Map<number,Header>,source:string,asset?:Token) {
+  check(Array.isArray(logs) && logs.length<=2000);
+  const signals:Signal[]=[];
+  const indexes=new Set<string>();
+  for (const log of logs) {
+    const height=integer(log.blockNumber);
+    const block=blocks.get(height);
+    const key=height+":"+integer(log.logIndex);
+    check(block && log.removed===false && log.blockHash===block.hash && !indexes.has(key));
+    check(hash.test(log.transactionHash) && block.transactions[integer(log.transactionIndex)]===log.transactionHash);
+    for(const stamp of [log.timeStamp,log.blockTimestamp]){
+      if(stamp!==undefined)check(integer(stamp)===block.seconds);
+    }
+    check(hash.test(log.data) && address.test(log.address) &&
+      (asset ? contracts[asset]===log.address.toLowerCase() : Object.values(contracts).includes(log.address.toLowerCase())) &&
+      Array.isArray(log.topics) && log.topics.length===3 && log.topics[0]===transfer &&
+      log.topics.slice(1).every((v:unknown)=>typeof v==="string" && /^0x0{24}[\da-f]{40}$/i.test(v)));
+    indexes.add(key);
+    // Mints and burns belong to the separate supply feed. A matching
+    // canonical header supplies the time when the RPC omits it on the log.
+    if (!log.topics.slice(1).some((v:string)=>/^0x0{64}$/.test(v)))
+      signals.push(...decode({...log,blockTimestamp:encoded(block.seconds)},source));
+  }
+  return signals;
+}
+
+// Keep the token-specific windows separate from the independent two-token
+// sample. These are recent observations, not a continuous Ethereum ledger.
+function recentTransfers(asset?:Token):Poller {
+  const name="PublicNode • "+(asset ? asset+" transfers" : "Ethereum transfer sample");
   return {
-    name, intervalSec:360,
-    async poll(read) {
-      let id = 0;
-      async function rpc(method:"eth_chainId"|"eth_blockNumber"|"eth_getLogs",params:unknown[] = []) {
-        const body = JSON.stringify({jsonrpc:"2.0",id:++id,method,params});
-        const response = JSON.parse(await read("https://eth.drpc.org",{"Content-Type":"application/json"},body));
-        check(response.jsonrpc === "2.0" && response.id === id && !response.error);
-        return response.result;
+    name, storageKey:asset ? "Blockscout • "+asset+" transfers" : "dRPC • Ethereum transfer sample",
+    intervalSec:asset?240:360,conserveSec:asset?360:480,
+    async poll(read){
+      const rpc=rpcReader(read,"PublicNode");
+      check(await rpc("eth_chainId")==="0x1");
+      const head=integer(await rpc("eth_blockNumber"));
+      check(head>101);
+      const toBlock=head-(asset?3:2), fromBlock=asset?toBlock-1:toBlock;
+      const blocks=new Map<number,Header>();
+      for(let height=fromBlock;height<=toBlock;height++){
+        const current=await header(rpc,height);
+        const previous=blocks.get(height-1);
+        if(previous)check(current.parent===previous.hash && current.seconds>previous.seconds);
+        blocks.set(height,current);
       }
-      check(await rpc("eth_chainId") === "0x1");
-      const head = await rpc("eth_blockNumber");
-      check(typeof head==="string" && hex.test(head) && Number.isSafeInteger(Number(head)) && Number(head)>96);
-      const observedAt=Date.now();
-      const first = Number(head)-95;
-      const logs = await rpc("eth_getLogs",[{
-        address:Object.values(contracts), topics:[supply.map(row => row[2])],
-        fromBlock:"0x"+first.toString(16),toBlock:head,
+      const latest=blocks.get(toBlock)!;
+      const logs=await rpc("eth_getLogs",[{
+        address:asset?contracts[asset]:Object.values(contracts),topics:[transfer],
+        fromBlock:encoded(fromBlock),toBlock:encoded(toBlock)
       }]);
-      check(Array.isArray(logs) && logs.length <= 2000);
-      const signals:Signal[] = [];
-      for (const log of logs) {
-        check(hex.test(log.blockNumber) && Number(log.blockNumber) >= first && Number(log.blockNumber) <= Number(head));
-        check(!log.removed && hash.test(log.blockHash) && log.topics[0] !== transfer);
-        signals.push(...decode(log,name));
-      }
-      // Expose the verified mainnet height only after the supply read has
-      // succeeded and its batch is durable under the active worker lease.
-      return {signals,onSaved(){shared.block={height:Number(head),observedAt};}};
+      const signals=verifiedTransfers(logs,blocks,name,asset);
+      timestamp(latest.at,120_000);
+      return {signals,chainRead:{provider:"PublicNode",records:logs.length,fromBlock,toBlock,at:latest.at}};
     },
   };
 }
 
-// One additional read per verified supply poll at most. Two blocks of
-// confirmation reduce reorg noise. This is not a continuous transfer ledger.
-function transferSample(shared:RecoveryHead): Poller {
-  const name = "dRPC • Ethereum transfer sample";
+async function readSupply(read:Read,provider:Provider){
+  const rpc=rpcReader(read,provider);
+  check(await rpc("eth_chainId")==="0x1");
+  const latest=await header(rpc,"latest");
+  const toBlock=latest.number,fromBlock=toBlock-95;
+  const logs=await rpc("eth_getLogs",[{
+    address:Object.values(contracts),topics:[supply.map(row=>row[2])],
+    fromBlock:encoded(fromBlock),toBlock:encoded(toBlock)
+  }]);
+  check(Array.isArray(logs) && logs.length<=2000);
+  const signals:Signal[]=[];
+  for(const log of logs){
+    const number=integer(log.blockNumber);
+    check(number>=fromBlock && number<=toBlock && !log.removed && hash.test(log.blockHash) && log.topics[0]!==transfer);
+    if(number===toBlock)check(log.blockHash===latest.hash);
+    signals.push(...decode(log,provider+" • stablecoin supply"));
+  }
+  timestamp(latest.at,120_000);
+  return {signals,chainRead:{provider,records:logs.length,fromBlock,toBlock,at:latest.at}};
+}
+function supplyRecovery():Poller {
   return {
-    name, intervalSec:360,
-    async poll(read) {
-      const head=shared.block;
-      shared.block=undefined;
-      const age=head ? Date.now()-head.observedAt : -1;
-      if(!head || age<0 || age>90_000)throw new Problem("Waiting for verified block",15_000);
-      const block = "0x"+(head.height-2).toString(16);
-      const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"eth_getLogs",params:[
-        {address:Object.values(contracts),topics:[transfer],fromBlock:block,toBlock:block}
-      ]});
-      const data=JSON.parse(await read("https://eth.drpc.org",{"Content-Type":"application/json"},body));
-      check(data.jsonrpc==="2.0" && data.id===1 && !data.error);
-      const logs=data.result;
-      check(Array.isArray(logs) && logs.length<=2000);
-      const signals:Signal[]=[];
-      const indexes=new Set<number>();
-      for (const log of logs) {
-        check(log.removed===false && log.blockNumber===block && hash.test(log.blockHash) &&
-          log.blockHash===logs[0].blockHash && log.blockTimestamp===logs[0].blockTimestamp &&
-          hex.test(log.blockTimestamp) && log.timeStamp===undefined && hash.test(log.transactionHash) &&
-          hex.test(log.logIndex) && Number.isSafeInteger(Number(log.logIndex)) &&
-          !indexes.has(Number(log.logIndex)) && hash.test(log.data) && address.test(log.address) &&
-          Object.values(contracts).includes(log.address.toLowerCase()) && Array.isArray(log.topics) &&
-          log.topics.length===3 && log.topics[0]===transfer && log.topics.slice(1).every((v:unknown)=>
-            typeof v==="string" && /^0x0{24}[\da-f]{40}$/i.test(v)));
-        indexes.add(Number(log.logIndex));
-        // A zero address is an issuer event covered by supplyRecovery.
-        const decoded=decode(log,name);
-        if (!log.topics.slice(1).some((v:string)=>/^0x0{64}$/.test(v))) signals.push(...decoded);
+    name:"Ethereum • stablecoin supply",storageKey:"dRPC • stablecoin supply",samePrimary:true,intervalSec:360,
+    async poll(read){
+      try{return await readSupply(read,"dRPC");}
+      catch(e){
+        // Keep the dRPC host cooldown. Never retry a rejected payload,
+        // budget exhaustion or a retired worker on another endpoint.
+        if(!(e instanceof Problem) || !["HTTP 429","HTTP 503","Provider cooldown"].includes(e.label))throw e;
+        const backup=await readSupply(read,"PublicNode");
+        return {...backup,chainRead:{...backup.chainRead,fallback:"dRPC "+e.label}};
       }
-      return {signals};
     },
   };
 }
@@ -190,7 +234,7 @@ function transferSample(shared:RecoveryHead): Poller {
 async function explorerTransfers(asset:Token,read:Read) {
   const path = "/api/v2/tokens/" + contracts[asset] + "/transfers";
   const key = process.env.INTELLIGENCE_BLOCKSCOUT_API_KEY?.trim();
-  if (!key) return JSON.parse(await read(explorer + path));
+  if (!key) throw new Error("Blockscout key required");
   // The universal REST API uses the Ethereum chain ID and query authentication.
   // Never reuse its request URL for a public event, diagnostics or cache entry.
   if (!/^[\w.-]{16,160}$/.test(key)) throw new Error("Invalid Blockscout configuration");
@@ -203,6 +247,7 @@ async function explorerTransfers(asset:Token,read:Read) {
 }
 
 function transfers(asset:Token): Poller {
+  if(!process.env.INTELLIGENCE_BLOCKSCOUT_API_KEY?.trim())return recentTransfers(asset);
   const name = "Blockscout • " + asset + " transfers";
   return {
     name, intervalSec:240,
@@ -218,7 +263,7 @@ function transfers(asset:Token): Poller {
         signals.push(...tokenEvent(name,asset,item.transaction_hash,item.log_index,BigInt(item.total.value),
           timestamp(item.timestamp,600_000),"transfer",item.from.hash.toLowerCase(),item.to.hash.toLowerCase()));
       }
-      return {signals};
+      return {signals,chainRead:{provider:"Blockscout",records:items.length}};
     },
   };
 }
@@ -306,8 +351,7 @@ function filingPoller(agent:string, cik:string, ticker:string, asset:string):Pol
 }
 
 export function chainPollers():Poller[] {
-  const shared:RecoveryHead={};
-  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery(shared),transferSample(shared)];
+  const pollers = [bitcoin(),transfers("USDC"),transfers("USDT"),supplyRecovery(),recentTransfers()];
   const agent = process.env.INTELLIGENCE_SEC_USER_AGENT?.trim();
   if (agent && /^[\x20-\x7e]{8,180}$/.test(agent) && /\S+@\S+\.\S+/.test(agent)) {
     pollers.push(filingPoller(agent,"0001050446","MSTR","BTC"),

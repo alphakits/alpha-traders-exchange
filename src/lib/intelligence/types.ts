@@ -16,10 +16,16 @@ export type Quote = { symbol:string; price:number; currency:string; at:string; s
 export type Scheduled = {id:string; title:string; at:string; source:string; url:string; country:string; major:boolean; actual?:string; forecast?:string; previous?:string};
 export type Batch = {latestPublication?:string; signals?:Signal[]; refreshFloorSec?:number; quotes?:Quote[]; calendar?:Scheduled[]};
 export type Read = (url:string,headers?:Record<string,string>,body?:string, onCacheLifetime?:(seconds:number)=>void)=>Promise<string>;
-export type Poller = { name:string; intervalSec:number; inReleaseWindow?:boolean; timelyNews?:boolean; conserveSec?:number; rss?:boolean; poll:(read:Read, onRefreshFloor?:(seconds:number)=>void)=>Promise<Batch & {onSaved?:()=>void; onSaving?:()=>()=>void}> };
+export type ChainRead = {
+  provider:"PublicNode"|"dRPC"|"Blockscout"; records:number; fromBlock?:number; toBlock?:number;
+  at?:string; fallback?:string;
+};
+export type Poller = { name:string; storageKey?:string; samePrimary?:boolean; intervalSec:number; inReleaseWindow?:boolean; timelyNews?:boolean; conserveSec?:number; rss?:boolean; poll:(read:Read, onRefreshFloor?:(seconds:number)=>void)=>Promise<Batch & {chainRead?:ChainRead; onSaved?:()=>void; onSaving?:()=>()=>void}> };
 // ack is the 1-based position of a successfully confirmed subscribe request.
 // Pongs and data frames are never subscription acknowledgments.
 export type Stream = { name:string; url:string; subscribe?:string[]; parse:(data:string)=>Batch & {ack?:number}; ping?:string };
-export type Health = {name:string; lastSuccess:string|null; lastReadAt?:string; latestPublication?:string|null; pollGapSec?:number|null; refreshFloorSec?:number; failures:number; error:string|null; nextAttempt:string|null; updatedAt:string; requests:number; bytes:number};
+export type Health = {name:string; storageKey?:string; chainRead?:ChainRead;
+  previousProvider?:{name:string; lastSuccess:string|null; error:string|null; failures:number; nextAttempt:string|null};
+  lastSuccess:string|null; lastReadAt?:string; latestPublication?:string|null; pollGapSec?:number|null; refreshFloorSec?:number; failures:number; error:string|null; nextAttempt:string|null; updatedAt:string; requests:number; bytes:number};
 export type PushTest = {queuedAt:string; status:"pending"|"accepted"|"failed"|"expired"};
 export type Snapshot = {events:IntelEvent[]; quotes:Quote[]; calendar:Scheduled[]; health:Health[]; sensitivity:Sensitivity; push:boolean; pushTest?:PushTest; vapidKey:string|null; next:string|null; stats:{p50:number|null;p95:number|null;samples:number;events:number;workerAt:string|null;bytes:number;requests:number;dbBytes:number;monthlyUsd:number|null;alerts:number;failed?:number}};

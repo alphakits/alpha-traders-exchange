@@ -110,7 +110,7 @@ export class Engine {
     let discard: (()=>void)|undefined;
     try{
       const read=this.http.reader(h,()=>this.live(id));
-      const {refreshFloorSec,latestPublication,onSaved,onSaving,...data}=await p.poll(async(...args)=>{
+      const {refreshFloorSec,latestPublication,chainRead,onSaved,onSaving,...data}=await p.poll(async(...args)=>{
         if(!this.live(id))throw new Problem("Worker lease unavailable");
         const [url,headers,bodyText,cacheFloor]=args;
         const body=await read(url,headers,bodyText,cacheFloor ? seconds=>{
@@ -140,6 +140,8 @@ export class Engine {
       // Advance the adapter only for a durable batch under the active lease.
       discard=undefined;
       onSaved?.();
+      // Only a verified read and durable save can advance source diagnostics.
+      if(chainRead)h.chainRead=chainRead;
       this.seen.set(p.name,fingerprint);
       const empty=changed?0:(this.quiet.get(p.name)||0)+1;
       this.quiet.set(p.name,empty);
@@ -161,11 +163,11 @@ export class Engine {
       this.success(h,delay,fixed?detected:saved);
     }catch(e){
       if(this.live(id)){
-        // A shared host or missing verified block can defer a due feed before it sends anything.
+        // A shared host can defer a due feed before it sends anything.
         // Its own previous minimum has already elapsed. Retain the last
         // real result while the transport continues enforcing the host gate.
         if(h.requests===priorRequests&&e instanceof Problem&&
-           (e.label==="Provider cooldown"||e.label==="Provider queue busy"||e.label==="Waiting for verified block")&&
+           (e.label==="Provider cooldown"||e.label==="Provider queue busy")&&
            Number.isFinite(e.delay)&&e.delay>0){
           h.nextAttempt=new Date(Date.now()+Math.max(1000,Math.min(e.delay,31_536_000_000))).toISOString();
           return;
@@ -262,13 +264,30 @@ export class Engine {
       await housekeeping(this.pool);
       await this.lease();
       const prior=(await this.pool.query("select payload from alpha_intelligence.health")).rows.map(r=>r.payload as Health);
+      const keys=new Set<string>();
       for(const s of [...this.streams,...this.pollers]){
-        const old=prior.find(h=>h.name===s.name);
-        if(this.health.has(s.name))throw new Problem("Duplicate source name");
+        // Provider changes must not create stale extra health rows. Keep
+        // the original database identity separate from the displayed name.
+        const key=("poll" in s && s.storageKey) || s.name;
+        if(keys.has(key)||this.health.has(s.name))throw new Problem("Duplicate source name");
+        keys.add(key);
+        const old=prior.find(h=>(h.storageKey??h.name)===key);
         // A healthy socket from the previous process proves nothing about
         // this connection. Preserve usage and any persisted retry deadline.
         if(old&&"parse" in s&&!old.failures)old.lastSuccess=null;
-        this.health.set(s.name,old??sourceHealth(s.name));
+        let state=old??sourceHealth(s.name);
+        if(old && old.name!==s.name){
+          const {name,lastSuccess,error,failures,nextAttempt}=old;
+          // A replacement provider inherits usage and history, never a
+          // successful check or a retry deadline from a different host.
+          state={...sourceHealth(s.name),requests:old.requests,bytes:old.bytes,
+            previousProvider:{name,lastSuccess,error,failures,nextAttempt}};
+          if(old.previousProvider?.name===s.name)state.nextAttempt=old.previousProvider.nextAttempt;
+          // The supply check keeps its dRPC primary and its retry schedule.
+          if("poll" in s && s.samePrimary)state={...old,name:s.name};
+        }
+        if(key!==s.name)state.storageKey=key;
+        this.health.set(s.name,state);
       }
       this.running=true;
     }catch(error){

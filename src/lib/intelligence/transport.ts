@@ -114,7 +114,7 @@ export class Transport {
       const wait=slot-Date.now();
       if(wait>0)await sleep(wait);
       this.checkCooldown(host);
-      this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:host==="eth.drpc.org"?2000:300));
+      this.slots.set(host,Date.now()+(host==="www.ecb.europa.eu"?5100:host==="eth.blockscout.com"?3000:host==="eth.drpc.org"?2000:host==="ethereum-rpc.publicnode.com"?800:300));
       const response=await send();
       if(response.status===403){
         // A refusal applies to this endpoint. Only an explicit Retry-After
@@ -142,10 +142,18 @@ export class Transport {
     let calls=0;
     return async (url,headers={},rpcBody,onCacheLifetime)=>{
       if(rpcBody!==undefined){
-        if(url!=="https://eth.drpc.org" || Buffer.byteLength(rpcBody)>8192)throw new Problem("Invalid RPC destination");
+        if(!["https://eth.drpc.org","https://ethereum-rpc.publicnode.com"].includes(url) || Buffer.byteLength(rpcBody)>8192)throw new Problem("Invalid RPC destination");
         const parsed=JSON.parse(rpcBody);
         const methods=Array.isArray(parsed)?parsed:[parsed];
-        if(!methods.length||methods.length>5||methods.some(m=>m?.jsonrpc!=="2.0"||!["eth_getLogs","eth_chainId","eth_blockNumber"].includes(m.method)))
+        if(!methods.length||methods.length>5||methods.some(m=>{
+          if(m?.jsonrpc!=="2.0")return true;
+          if(m.method==="eth_getBlockByNumber"){
+            const p=m.params;
+            return !Array.isArray(p)||p.length!==2||p[1]!==false||typeof p[0]!=="string"||
+              !(p[0]==="latest" || /^0x[1-9a-f][0-9a-f]{0,12}$/.test(p[0]));
+          }
+          return !["eth_getLogs","eth_chainId","eth_blockNumber"].includes(m.method);
+        }))
           throw new Problem("Invalid RPC method");
       }
       if(++calls>10||!validLink(url)) throw new Problem("Request rejected");

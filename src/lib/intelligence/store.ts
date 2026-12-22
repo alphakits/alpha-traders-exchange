@@ -48,6 +48,9 @@ export const freshSignal = `(not (payload ? 'backfill') and detected>=d.enrolled
   and (
   (latency between 0 and 900000 and detected-latency*interval '1 millisecond'>=d.enrolled)
   or (latency is null and payload->>'publishedAt' is null
+    -- Supply recovery spans 96 blocks, which can exceed the alert window.
+    -- Untimed recovery stays in history. Live socket events remain eligible.
+    and coalesce(payload->>'source','') not in ('dRPC • stablecoin supply','PublicNode • stablecoin supply')
     and payload->>'category' in ('whale','stablecoin','flows')
     and payload->>'externalId' ~* '^(btc:[a-f0-9]{64}|eth:0x[a-f0-9]{64}:[0-9]+(:removed)?)$')
 ))`;
@@ -243,7 +246,7 @@ export async function saveHealth(pool:Pool, rows:Health[], checkpoint:{
     where lease_id=$7 and lease_until>clock_timestamp() returning singleton
   ), checked as (
     insert into alpha_intelligence.health as h(name,payload)
-    select value->>'name',value from jsonb_array_elements($1::jsonb)
+    select coalesce(value->>'storageKey',value->>'name'),value from jsonb_array_elements($1::jsonb)
     where exists(select from owned)
     on conflict(name) do update set payload=excluded.payload where h.payload<>excluded.payload
   ) select singleton from owned`,[JSON.stringify(rows),checkpoint.day,checkpoint.bytes,checkpoint.requests,
