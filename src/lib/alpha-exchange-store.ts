@@ -3879,6 +3879,10 @@ type ClaimedTradeActionReminders = {
   emailDeliveries: TradeActionReminderEmailDelivery[];
 };
 
+function disputedRequestIds(db: AlphaExchangeDb) {
+  return new Set(db.disputes.filter(d => d.status === "open").map(d => d.purchaseRequestId));
+}
+
 function claimDueTradeActionReminders(
   db: AlphaExchangeDb,
   now: Date,
@@ -3889,8 +3893,11 @@ function claimDueTradeActionReminders(
   const publications: DeferredNotificationPublication[] = [];
   const emailDeliveries: TradeActionReminderEmailDelivery[] = [];
   let activeTradesChecked = 0;
+  // A dispute pauses settlement without changing the underlying request status.
+  const pausedRequests = disputedRequestIds(db);
 
   for (const request of db.purchaseRequests) {
+    if (pausedRequests.has(request.id)) continue;
     const plan = tradeActionReminderPlan(request);
     if (!plan) continue;
     activeTradesChecked += 1;
@@ -4025,7 +4032,15 @@ function archiveSatisfiedTradeActionReminders(
 ) {
   const plan = tradeActionReminderPlan(request);
   if (!plan) return [] as AlphaExchangeNotification[];
-  const recipientIds = new Set(plan.recipients.map((recipient) => recipient.userId));
+  return archiveTradeActionReminders(db, request, archivedAt, new Set(plan.recipients.map((recipient) => recipient.userId)));
+}
+
+function archiveTradeActionReminders(
+  db: AlphaExchangeDb,
+  request: PurchaseRequest,
+  archivedAt: string,
+  recipientIds: ReadonlySet<string>,
+) {
   const archived: AlphaExchangeNotification[] = [];
   for (let index = 0; index < db.notifications.length; index += 1) {
     const notification = db.notifications[index];
@@ -4854,7 +4869,7 @@ function pushAdminTradeActivityNotifications(
   input: {
     title: string;
     message: string;
-    request: Pick<PurchaseRequest, "id" | "tradeId" | "listingId">;
+    request: Pick<PurchaseRequest, "id" | "tradeId" | "listingId" | "buyerId" | "sellerId">;
     actionLabel?: string;
     actorUserId?: string;
     pendingPublications?: DeferredNotificationPublication[];
@@ -4862,7 +4877,7 @@ function pushAdminTradeActivityNotifications(
 ) {
   const destination = adminPurchaseRequestsDestination(input.request.id);
   for (const adminUser of getAdminNotificationRecipients(db)) {
-    if (adminUser.id === input.actorUserId) continue;
+    if (adminUser.id === input.actorUserId || adminUser.id === input.request.buyerId || adminUser.id === input.request.sellerId) continue;
     const publication = pushNotification(db, {
       userId: adminUser.id,
       category: "trade",
@@ -5998,6 +6013,7 @@ async function claimOverdueReleases(db: AlphaExchangeDb, candidateIds: ReadonlyS
     });
     if (sellerPublication) notifications.push(sellerPublication);
     for (const adminUser of getAdminNotificationRecipients(db)) {
+      if (adminUser.id === request.buyerId || adminUser.id === request.sellerId) continue;
       const publication = pushNotification(db, {
         userId: adminUser.id,
         category: "trade",
@@ -19259,6 +19275,7 @@ export async function getNotificationsForUser(input: {
   strongConsistency?: boolean;
 }) {
   const db = await readDbForNotificationUser(input.userId, input.includeActivity !== false);
+  const pausedRequests = disputedRequestIds(db);
   const recipientNotifications = db.notifications.filter((notification) => notification.userId === input.userId);
   const ownerRepresentatives = ownerNotificationRepresentatives(recipientNotifications);
   const projectNotice = commissionNoticeProjector(db.commissionRecords, input.userId);
@@ -19283,6 +19300,9 @@ export async function getNotificationsForUser(input: {
   const notifications = db.notifications
     .filter((notification) => {
       if (notification.userId !== input.userId || notification.whatsappChannelOnly === true || notification.deletedAt) return false;
+      // Older disputes may predate automatic archival. Keep these reads side-effect free.
+      if (notification.reason === TRADE_ACTION_REMINDER_REASON && notification.relatedRequestId
+        && pausedRequests.has(notification.relatedRequestId)) return false;
       const episode = ownerNotificationEpisode(notification);
       return !episode || ownerRepresentatives.get(episode)?.id === notification.id;
     })
@@ -19707,10 +19727,12 @@ export async function openTradeDispute(input: {
   let committed: { dispute: TradeDisputeCase; request: PurchaseRequest; created: boolean } | null = null;
   let notificationPublications: DeferredNotificationPublication[] = [];
 
+  let archivedActionReminders: AlphaExchangeNotification[] = [];
   const applyDisputeToCanonicalSnapshot = async (snapshot: AlphaExchangeDb) => {
     // A stale attempt can be rebased or rejected. Publish only notifications
     // produced by the final committed attempt, including owner alerts.
     notificationPublications = [];
+    archivedActionReminders = [];
     const request = snapshot.purchaseRequests.find((item) => item.id === input.purchaseRequestId);
     if (!request) throw new Error("Trade not found.");
     if (request.buyerId !== input.openedByUserId) {
@@ -19749,6 +19771,9 @@ export async function openTradeDispute(input: {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
+    archivedActionReminders = archiveTradeActionReminders(
+      snapshot, request, dispute.createdAt, new Set([request.buyerId, request.sellerId]),
+    );
     snapshot.disputes.unshift(dispute);
     appendTradeTimelineEntry(request, {
       type: "dispute_opened",
@@ -19834,6 +19859,7 @@ export async function openTradeDispute(input: {
     result = committed as { dispute: TradeDisputeCase; request: PurchaseRequest; created: boolean } | null;
     if (!result) throw new Error("Failed to save trade dispute.");
   }
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
   for (const publication of notificationPublications) publishNotificationPublication(publication);
   if (result.created) {
     publishCommittedMutationEvent({

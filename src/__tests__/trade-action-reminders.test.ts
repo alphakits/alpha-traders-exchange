@@ -3,7 +3,7 @@ import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import type { AlphaExchangeDb, AlphaExchangeUser, PurchaseRequest } from "@/types/alpha-exchange";
 
 const mocks = vi.hoisted(() => ({
-  publishRealtimeEvent: vi.fn(),
+  publishRealtimeEvent: vi.fn(() => true),
   scheduleMobilePushDelivery: vi.fn(),
   sendMarketplaceEmail: vi.fn(async () => ({ ok: true as const })),
 }));
@@ -14,6 +14,7 @@ vi.mock("@/lib/postgres-runtime", () => ({
 
 vi.mock("@/lib/realtime", () => ({
   publishRealtimeEvent: mocks.publishRealtimeEvent,
+  publishIsolatedRealtimeEvent: mocks.publishRealtimeEvent,
 }));
 
 vi.mock("@/lib/mobile-push", () => ({
@@ -26,6 +27,8 @@ vi.mock("@/lib/marketplace-email-delivery", () => ({
 
 import {
   invalidateAlphaExchangeStoreCache,
+  getNotificationsForUser,
+  openTradeDispute,
   runTradeActionReminders,
   sanitizePurchaseRequestForActor,
   TRADE_ACTION_REMINDER_INTERVAL_MS,
@@ -173,6 +176,87 @@ describe("automatic hourly Trade Room action reminders", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("archives the outstanding instruction on dispute and pauses hourly alerts until resolution", async () => {
+    const trade = requestForStatus("funds_received", { paymentMethod: "Face-to-Face (Meet in Person)" });
+    currentSnapshot().purchaseRequests.push(trade);
+    await runTradeActionReminders({ now: NOW });
+    const first = currentSnapshot().notifications[0]!;
+    expect(first).toMatchObject({ userId: SELLER_ID, state: "unread", messageEn: expect.stringContaining("Send USDT") });
+
+    vi.clearAllMocks();
+    await openTradeDispute({ purchaseRequestId: trade.id, openedByUserId: BUYER_ID, reason: "Amount needs review" });
+    expect(currentSnapshot().notifications.filter(n => n.category === "dispute").map(n => n.userId).sort())
+      .toEqual([BUYER_ID, SELLER_ID]);
+    expect(currentSnapshot().notifications.find(n => n.id === first.id)).toMatchObject({ state: "archived", isRead: true });
+    expect(mocks.publishRealtimeEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: "notification.updated", payload: { notification: expect.objectContaining({ id: first.id, state: "archived" }) },
+    }));
+    expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(2);
+    vi.clearAllMocks();
+    const now = new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect(await runTradeActionReminders({ now })).toMatchObject({ notificationsCreated: 0, emailsSent: 0 });
+    expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+    expect(mocks.scheduleMobilePushDelivery).not.toHaveBeenCalled();
+
+    currentSnapshot().disputes[0]!.status = "resolved";
+    expect(await runTradeActionReminders({ now })).toMatchObject({ notificationsCreated: 1, emailsSent: 1 });
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledWith(expect.objectContaining({
+      recipientId: SELLER_ID, idempotencyKey: expect.stringMatching(/:seller:2$/),
+    }));
+  });
+
+  it("discards a stale reminder claim when a dispute commits before the write", async () => {
+    const trade = requestForStatus("funds_received", { paymentMethod: "Face-to-Face (Meet in Person)" });
+    currentSnapshot().purchaseRequests.push(trade);
+    const repository = await getAlphaExchangeRepository();
+    const stale = await repository.loadSnapshot();
+    await openTradeDispute({ purchaseRequestId: trade.id, openedByUserId: BUYER_ID, reason: "Review delivery" });
+    vi.clearAllMocks();
+    const read = vi.spyOn(repository, "loadSnapshot").mockResolvedValueOnce(stale);
+    try {
+      expect(await runTradeActionReminders({ now: NOW })).toMatchObject({ notificationsCreated: 0, emailsSent: 0 });
+      expect(read).toHaveBeenCalled();
+      expect(currentSnapshot().disputes[0]?.status).toBe("open");
+      expect(currentSnapshot().notifications.map(n => n.category)).toEqual(["dispute", "dispute"]);
+      expect(mocks.publishRealtimeEvent).not.toHaveBeenCalled();
+      expect(mocks.scheduleMobilePushDelivery).not.toHaveBeenCalled();
+      expect(mocks.sendMarketplaceEmail).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); }
+  });
+
+  it("hides legacy unread instructions in a paused room without changing the saved inbox", async () => {
+    const trade = requestForStatus("funds_received", { paymentMethod: "Face-to-Face (Meet in Person)" });
+    currentSnapshot().purchaseRequests.push(trade);
+    await runTradeActionReminders({ now: NOW });
+    const first = currentSnapshot().notifications[0]!;
+    await openTradeDispute({ purchaseRequestId: trade.id, openedByUserId: BUYER_ID, reason: "Review delivery" });
+    const saved = currentSnapshot().notifications.find(n => n.id === first.id)!;
+    Object.assign(saved, { state: "unread", isRead: false, archivedAt: undefined });
+    invalidateAlphaExchangeStoreCache();
+    const inbox = await getNotificationsForUser({ userId: SELLER_ID, includeActivity: false });
+    expect(inbox.notifications.map(n => n.category)).toEqual(["dispute"]);
+    expect(inbox.unreadCount).toBe(1);
+    expect(currentSnapshot().notifications.find(n => n.id === first.id)?.state).toBe("unread");
+  });
+
+  it("pauses a disputed partial delivery without blocking an unrelated room for the same users", async () => {
+    const trade = requestForStatus("funds_received", {
+      paymentMethod: "Face-to-Face (Meet in Person)", termsProposal: partialReport(),
+    });
+    const other = requestForStatus("payment_sent");
+    currentSnapshot().purchaseRequests.push(trade, other);
+    await openTradeDispute({ purchaseRequestId: trade.id, openedByUserId: BUYER_ID, reason: "Review delivery" });
+    vi.clearAllMocks();
+    const now = new Date(NOW.getTime() + TRADE_ACTION_REMINDER_INTERVAL_MS);
+    expect(await runTradeActionReminders({ now })).toMatchObject({ notificationsCreated: 1, emailsSent: 1 });
+    expect(currentSnapshot().notifications.filter(n => n.reason === "automatic_trade_action_reminder")
+      .map(n => n.relatedRequestId)).toEqual([other.id]);
+    expect(mocks.scheduleMobilePushDelivery).toHaveBeenCalledTimes(1);
+    expect(mocks.sendMarketplaceEmail).toHaveBeenCalledWith(expect.objectContaining({
+      recipientId: SELLER_ID, actionPath: `/trade-room/${other.id}`,
+    }));
   });
 
   it("counts idle requests without loading the full store or publishing", async () => {

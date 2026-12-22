@@ -3,7 +3,7 @@ import { browserPushConfiguration, parseBrowserPushSubscription, pushHash } from
 import { after } from "next/server";
 import webpush from "web-push";
 import { getRuntimePostgresPool } from "./postgres-runtime";
-import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
+import { unpausedTradeReminderPushSql, unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import { ensureNotificationEngagementSchema } from "./notification-engagement-schema";
 import { getSafeInternalNotificationDestination } from "./notification-action-destination";
 import { getTradeRoomConversationDestination, isTradeRoomConversationNotification } from "./trade-room-notification-destination";
@@ -121,6 +121,7 @@ const BROWSER_PUSH_NOTICE_SQL = `n.payload->'id' = to_jsonb(n.id)
   and not n.is_read and n.payload->>'isRead' is distinct from 'true'
   and coalesce(n.payload->>'state', 'unread') = 'unread'
   and n.payload->>'manualUnreadAt' is distinct from ${BROWSER_PUSH_REVISION_SQL}
+  and ${unpausedTradeReminderPushSql("n")}
   and ${unreadTradeChatPushSql("n")}`;
 export const browserDeliveryKey = (notice: AlphaExchangeNotification) => `${notice.id}:${notice.updatedAt?.trim() || notice.createdAt}`;
 let running: Promise<{ sent: number }> | null = null;

@@ -47,12 +47,13 @@ beforeAll(async () => {
   await db.exec(`create schema alpha_exchange;
     create table alpha_exchange.users (id text primary key, email text not null, payload jsonb not null);
     create table alpha_exchange.purchase_requests (id text primary key, status text not null, buyer_id text, seller_id text, payload jsonb not null default '{}');
+    create table alpha_exchange.disputes (purchase_request_id text not null, status text not null);
     create role email_client; grant usage on schema alpha_exchange to email_client;`);
 }, 20_000);
 beforeEach(async () => {
   vi.clearAllMocks(); mocks.pool = pool;
   await db.exec(MARKETPLACE_EMAIL_OUTBOX_SCHEMA);
-  await db.exec(`truncate alpha_exchange.marketplace_email_outbox, alpha_exchange.users, alpha_exchange.purchase_requests;
+  await db.exec(`truncate alpha_exchange.marketplace_email_outbox, alpha_exchange.users, alpha_exchange.purchase_requests, alpha_exchange.disputes;
     insert into alpha_exchange.users values ('buyer','buyer@example.com','{}');
     update alpha_exchange.marketplace_email_gate set available_at = now() - interval '1 second';`);
 });
@@ -365,9 +366,10 @@ describe("durable marketplace email delivery", () => {
     expect(send).toHaveBeenCalledTimes(scenario === "prepared" ? 1 : 0);
   });
 
-  it.each(["reported", "confirmed", "ordinary", "wrong-method"])("rechecks a partial cash proposal (%s)", async scenario => {
+  it.each(["reported", "confirmed", "ordinary", "wrong-method", "disputed"])("rechecks a partial cash proposal (%s)", async scenario => {
     await db.exec(`update alpha_exchange.users set payload = '{"emailVerified":true}';
       insert into alpha_exchange.users values ('seller','seller@example.com','{"emailVerified":true}');`);
+    if (scenario === "disputed") await db.exec("insert into alpha_exchange.disputes values ('room','open')");
     const status = scenario === "confirmed" ? "accepted" : "pending";
     const recipientId = status === "accepted" ? "seller" : "buyer";
     const termsProposal = { id: "proposal", status, kind: "amount_correction",
@@ -414,6 +416,28 @@ describe("durable marketplace email delivery", () => {
     await openGate();
     await runMarketplaceEmailSweep(send);
     expect(send).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect((await rows()).rows[0]).toMatchObject({ status: expected ? "sent" : "suppressed", request_body: null });
+  });
+
+  it.each([
+    ["seller_funds_received", "funds_received", "room", "open", false],
+    ["seller_funds_received", "funds_received", "room", "resolved", true],
+    ["seller_funds_received", "funds_received", "other", "open", true],
+    ["trade_completed", "completed", "room", "open", true],
+  ] as const)("rechecks %s at %s on retry with a dispute on %s (%s)", async (event, stage, requestId, status, expected) => {
+    await db.exec("insert into alpha_exchange.users values ('seller','seller@example.com','{}')");
+    await db.query("insert into alpha_exchange.purchase_requests values ('room',$1,'buyer','seller',$2)",
+      [stage, JSON.stringify({ paymentMethod: "Face-to-Face", timeline: [{ type: "buyer_confirmed_funds" }] })]);
+    const send = sender().mockResolvedValueOnce({ ok: false, reason: "temporary", retryable: true });
+    await enqueueMarketplaceEmail({ ...email, event, recipientId: "seller", recipientEmail: "seller@example.com",
+      body: JSON.stringify({ to: ["seller@example.com"] }), requestId: "room", requiredTradeStatuses: [stage],
+      idempotencyKey: `trade-lifecycle:room:${event}:seller` }, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    await db.query("insert into alpha_exchange.disputes values ($1,$2)", [requestId, status]);
+    await db.exec("update alpha_exchange.marketplace_email_outbox set available_at=now()");
+    await openGate();
+    await runMarketplaceEmailSweep(send);
+    expect(send).toHaveBeenCalledTimes(expected ? 2 : 1);
     expect((await rows()).rows[0]).toMatchObject({ status: expected ? "sent" : "suppressed", request_body: null });
   });
 
@@ -484,16 +508,18 @@ describe("durable marketplace email delivery", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each(["read", "unread", "other-message-read", "newer-unread", "newer-own", "newer-system-only", "newer-other-room", "later-burst", "not-participant", "missing-message", "retry-read"] as const)(
+  it.each(["read", "unread", "disputed", "other-message-read", "newer-unread", "newer-own", "newer-system-only", "newer-other-room", "later-burst", "not-participant", "missing-message", "retry-read"] as const)(
     "rechecks the exact chat message and recipient after the quiet period (%s)", async scenario => {
-      const job = { ...email, event: "trade_room_message", requestId: "room", requiredTradeStatuses: ["accepted"],
+      const stage = scenario === "disputed" ? "payment_sent" : "accepted";
+      const job = { ...email, event: "trade_room_message", requestId: "room", requiredTradeStatuses: [stage],
         recipientId: "buyer", idempotencyKey: "trade-room-message:message-1:buyer" };
       const messages = [
         { id: "message-1", senderUserId: "seller", readByUserIds: ["seller"], createdAt: new Date().toISOString() },
         { id: "message-2", senderUserId: "seller", readByUserIds: ["seller", "buyer"], createdAt: new Date().toISOString() },
       ];
-      await db.query("insert into alpha_exchange.purchase_requests values ('room','accepted',$1,'seller',$2)",
-        [scenario === "not-participant" ? "other" : "buyer", JSON.stringify({ messages })]);
+      await db.query("insert into alpha_exchange.purchase_requests values ('room',$1,$2,'seller',$3)",
+        [stage, scenario === "not-participant" ? "other" : "buyer", JSON.stringify({ messages })]);
+      if (scenario === "disputed") await db.exec("insert into alpha_exchange.disputes values ('room','open')");
       const send = sender();
       if (scenario === "retry-read") send.mockResolvedValueOnce({ ok: false, reason: "temporary", retryable: true });
       await enqueueMarketplaceEmail(job, send);
@@ -519,7 +545,7 @@ describe("durable marketplace email delivery", () => {
       await db.query("update alpha_exchange.purchase_requests set payload = $1", [JSON.stringify({ messages })]);
       await makeDue();
       await runMarketplaceEmailSweep(send);
-      const shouldSend = scenario === "unread" || scenario === "other-message-read" || scenario === "newer-unread";
+      const shouldSend = ["unread", "disputed", "other-message-read", "newer-unread"].includes(scenario);
       expect(send).toHaveBeenCalledTimes(shouldSend || scenario === "retry-read" ? 1 : 0);
       expect((await rows()).rows[0]).toMatchObject({ status: shouldSend ? "sent" : "suppressed", request_body: null });
     },
@@ -554,11 +580,13 @@ describe("durable marketplace email delivery", () => {
     ["old stage", "payment_sent", "buyer", false],
     ["old repeated noncritical claim", "accepted", "buyer", false],
     ["unchanged post-payment claim", "payment_sent", "seller", true],
+    ["disputed post-payment claim", "payment_sent", "seller", false],
   ] as const)("revalidates an automatic action reminder at delivery: %s", async (scenario, status, side, expected) => {
     const start = "2026-09-10T09:00:00.000Z";
     const after = "2026-09-10T10:00:00.000Z";
     const count = scenario.includes("noncritical") || scenario.includes("post-payment") ? 2 : 1;
     const claimStage = scenario === "old stage" ? "accepted" : status;
+    if (scenario === "disputed post-payment claim") await db.exec("insert into alpha_exchange.disputes values ('room','open')");
     const payload = {
       createdAt: start, tradeCreatedAt: start, paymentSentAt: start, paymentMethod: "Bank Transfer",
       termsProposal: status === "pending" || scenario === "resolved proposal" ? {

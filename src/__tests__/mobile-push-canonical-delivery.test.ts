@@ -23,6 +23,7 @@ describe("canonical push delivery under publication bursts", () => {
       create table alpha_exchange.notifications (id text primary key, user_id text, is_read boolean, payload jsonb,
         category text default 'trade', created_at timestamptz default now());
       create table alpha_exchange.users (id text primary key, payload jsonb);
+      create table alpha_exchange.disputes (purchase_request_id text, status text);
       create table alpha_exchange.purchase_requests (id text primary key, buyer_id text, seller_id text, payload jsonb);
       create table alpha_exchange.sessions (token_hash text primary key, user_id text, expires_at timestamptz, created_at timestamptz default now());`);
     const query = async (sql: string, args?: unknown[]) => {
@@ -53,7 +54,7 @@ describe("canonical push delivery under publication bursts", () => {
     receiptGate = undefined;
     receiptFailure = undefined;
     afterClaim = undefined;
-    await db.exec(`delete from alpha_exchange.purchase_requests; delete from alpha_exchange.mobile_push_deliveries; delete from alpha_exchange.mobile_push_subscriptions;
+    await db.exec(`delete from alpha_exchange.disputes; delete from alpha_exchange.purchase_requests; delete from alpha_exchange.mobile_push_deliveries; delete from alpha_exchange.mobile_push_subscriptions;
       delete from alpha_exchange.sessions; delete from alpha_exchange.notifications; delete from alpha_exchange.users;
       insert into alpha_exchange.users values ('buyer','{}'), ('other','{}');`);
     notification.createdAt = new Date(Date.now() - 60_000).toISOString();
@@ -91,6 +92,30 @@ describe("canonical push delivery under publication bursts", () => {
     expect(fetch).not.toHaveBeenCalled();
     expect((await runMobilePushDeliverySweep()).processed).toBe(0);
     expect((await db.query("select is_read from alpha_exchange.notifications where id=$1", [chat.id])).rows).toEqual([{ is_read: false }]);
+  });
+
+  it("skips an unarchived action reminder in recovery while its trade is disputed", async () => {
+    await subscribe("device");
+    const reminder = { ...notification, title: "Action Required on Your Trade", reason: "automatic_trade_action_reminder" };
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(reminder)]);
+    await db.exec(`insert into alpha_exchange.purchase_requests values ('trade','buyer','seller','{}');
+      insert into alpha_exchange.disputes values ('trade','open'),('other','open')`);
+    expect((await runMobilePushDeliverySweep()).processed).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    await db.exec("update alpha_exchange.disputes set status='resolved' where purchase_request_id='trade'");
+    expect((await runMobilePushDeliverySweep()).processed).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks the dispute after claiming an action reminder and before Expo transport", async () => {
+    await subscribe("device");
+    const reminder = { ...notification, title: "Action Required on Your Trade", reason: "automatic_trade_action_reminder" };
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(reminder)]);
+    await db.exec("insert into alpha_exchange.purchase_requests values ('trade','buyer','seller','{}')");
+    afterClaim = async () => { await db.exec("insert into alpha_exchange.disputes values ('trade','open')"); };
+    await deliverMobilePushNotification(reminder, { reconcileReceipts: false });
+    expect(afterClaim).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("starts delivery on an existing schema without taking DDL locks", async () => {

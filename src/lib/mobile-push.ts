@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { after } from "next/server";
-import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
+import { unpausedTradeReminderPushSql, unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import type { Pool } from "pg";
 import type { MobileLocale, MobilePlatform } from "@alpha-traders/contracts";
 import { participantPushAlert } from "@/lib/trade-participant-alerts";
@@ -695,6 +695,7 @@ const NATIVE_PUSH_RECIPIENT_FILTER = `recipient.payload->>'disabled' is distinct
   and coalesce(notification.payload->>'state', 'unread') = 'unread'
   and notification.payload->>'manualUnreadAt' is distinct from ${NATIVE_PUSH_REVISION_SQL}
   and notification.payload->>'whatsappChannelOnly' is distinct from 'true'
+  and ${unpausedTradeReminderPushSql("notification")}
   and ${unreadTradeChatPushSql("notification")}`;
 
 // Session time also covers active subscriptions rebound before this fix was

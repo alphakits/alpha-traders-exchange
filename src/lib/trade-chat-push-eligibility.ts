@@ -22,3 +22,16 @@ export function unreadTradeChatPushSql(notice: "n" | "notification") {
     )
   )`;
 }
+
+/** Disputes pause actions without changing the trade stage. Check the room at
+ * selection and again before transport, including reminders from older releases. */
+export function unpausedTradeReminderPushSql(notice: "n" | "notification") {
+  return `(
+    ${notice}.payload->>'reason' is distinct from 'automatic_trade_action_reminder'
+    or not exists (
+      select 1 from alpha_exchange.disputes dispute
+      where dispute.purchase_request_id = ${notice}.payload->>'relatedRequestId'
+        and dispute.status = 'open'
+    )
+  )`;
+}

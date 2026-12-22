@@ -13,7 +13,7 @@ import {
   forceCancelTradeByAdmin, forceCloseTradeByOwner, forceCompleteTradeByAdmin,
   getTradeRoomData, invalidateAlphaExchangeStoreCache, openTradeDispute,
   postTradeRoomMessage, postTradeRoomPoke, reconcilePendingTradeTrust,
-  resolveTradeDisputeByAdmin, updatePurchaseRequestStatus, updateTradeTerms, updateUserSellerSettings,
+  resolveTradeDisputeByAdmin, runAlphaExchangeMaintenance, updatePurchaseRequestStatus, updateTradeTerms, updateUserSellerSettings,
 } from "@/lib/alpha-exchange-store";
 
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
@@ -437,6 +437,37 @@ describe("committed trade publication boundaries", () => {
         { userId: OWNER_ID, committed: true },
       ]));
     } finally { unsubscribe(); }
+  });
+
+  it("keeps a staff seller's request and a staff buyer's acceptance on their participant routes only", async () => {
+    const { listingId } = seedTrade({ status: "pending" });
+    currentSnapshot().purchaseRequests = [];
+    currentSnapshot().marketplaceListings[0].network = "BEP20";
+    for (const user of currentSnapshot().users.filter(u => u.id === SELLER_ID || u.id === BUYER_ID)) {
+      user.roles = [user.role, "admin"];
+    }
+    await createPurchaseRequest({
+      buyerId: BUYER_ID, actorUserId: BUYER_ID, listingId, buyerName: "Synthetic buyer", usdtAmount: "250",
+      buyerReceivingWalletAddress: "0x1111111111111111111111111111111111111111", receivingNetwork: "BEP20",
+      paymentMethod: FACE_TO_FACE, safetyAcknowledged: true,
+    });
+    const requestId = currentSnapshot().purchaseRequests[0].id;
+    const notices = (userId: string) => currentSnapshot().notifications.filter(n => n.userId === userId && n.category === "trade");
+    expect(notices(SELLER_ID).map(n => n.relatedHref)).toEqual([`/trade-room/${requestId}`]);
+    expect(notices(OWNER_ID)).toHaveLength(1);
+    await updatePurchaseRequestStatus({ requestId, actorUserId: SELLER_ID, actorRole: "approved_seller", nextStatus: "accepted", safetyAcknowledged: true });
+    expect(notices(BUYER_ID).map(n => n.relatedHref)).toEqual([`/trade-room/${requestId}`]);
+    expect(notices(OWNER_ID).map(n => n.title).sort()).toEqual(["New Trade Request Submitted", "Trade Request Accepted"]);
+  });
+
+  it("keeps the overdue alert unique for staff participants while preserving independent monitoring", async () => {
+    seedTrade({ status: "usdt_release_pending", paymentMethod: "Bank Transfer" });
+    currentSnapshot().purchaseRequests[0].usdtReleaseDeadlineAt = new Date(Date.now() - 60_000).toISOString();
+    currentSnapshot().users.find(u => u.id === BUYER_ID)!.roles = ["buyer", "admin"];
+    await runAlphaExchangeMaintenance();
+    const alerts = currentSnapshot().notifications.filter(n => /overdue/i.test(n.title));
+    expect(alerts.filter(n => n.userId === BUYER_ID).map(n => n.title)).toEqual(["Trade overdue"]);
+    expect(alerts.filter(n => n.userId === OWNER_ID).map(n => n.title)).toEqual(["Trade overdue alert"]);
   });
 
   it("returns saved seller presence and retains its recipient scope", async () => {

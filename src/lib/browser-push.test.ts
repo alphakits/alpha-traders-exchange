@@ -14,6 +14,7 @@ beforeEach(async () => {
   db = new PGlite();
   await db.exec(`create schema alpha_exchange;
     create table alpha_exchange.users(id text primary key,payload jsonb);
+    create table alpha_exchange.disputes(purchase_request_id text,status text);
     create table alpha_exchange.purchase_requests(id text primary key,buyer_id text,seller_id text,payload jsonb);
     create table alpha_exchange.sessions(token_hash text primary key,user_id text,expires_at timestamptz,created_at timestamptz not null default now());
     create table alpha_exchange.notifications(id text primary key,user_id text,is_read boolean,created_at timestamptz,payload jsonb);
@@ -67,6 +68,23 @@ describe("browser push delivery", () => {
       { id: "two", senderUserId: "other", readByUserIds: [] }] })]);
     expect(await drainBrowserPush()).toEqual({ sent: 1 });
   });
+  it("blocks unarchived action reminders only for the disputed room, leaving its chat eligible", async () => {
+    await db.exec(`insert into alpha_exchange.disputes values ('paused','open'),('resolved','resolved');
+      insert into alpha_exchange.purchase_requests values
+        ('paused','other','user','{"messages":[{"id":"one","senderUserId":"other","readByUserIds":[]}]}'),
+        ('resolved','other','user','{}'),('unrelated','other','user','{}')`);
+    for (const id of ["paused", "resolved", "unrelated", "chat"]) {
+      const payload = { ...await notice(id), category: "trade", relatedRequestId: id === "chat" ? "paused" : id,
+        title: id === "chat" ? "New Trade Room message" : "Action Required on Your Trade",
+        reason: id === "chat" ? "trade_room_message" : "automatic_trade_action_reminder",
+        eventKey: id === "chat" ? "trade-message:one" : `trade-action:${id}:funds_received:stage:user:claim` };
+      await db.query("update alpha_exchange.notifications set payload=$1 where id=$2", [JSON.stringify(payload), id]);
+    }
+    expect(await drainBrowserPush()).toEqual({ sent: 3 });
+    expect(send.mock.calls.map((call: unknown[]) => JSON.parse(String(call[1])).notificationId).sort()).toEqual(["chat", "resolved", "unrelated"]);
+    expect(await deliverBrowserPushNotification({ userId: "user", notificationId: "paused" })).toEqual({ sent: 0 });
+    expect((await db.query("select count(*)::int as claims from alpha_exchange.browser_push_deliveries")).rows).toEqual([{ claims: 3 }]);
+  });
   it("does not replay a manual unread revision but pushes the next coalesced message once", async () => {
     const saved = await notice("chat");
     const chat = { ...saved, category: "trade", reason: "trade_room_message", eventKey: "trade-message:one", relatedRequestId: "room" };
@@ -117,13 +135,18 @@ describe("browser push delivery", () => {
     expect(await targeted).toEqual({ sent: 1 });
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it.each(["logout", "preference", "revision", "recipient"])("rechecks scoped delivery after a %s change while claiming", async reason => {
+  it.each(["logout", "preference", "revision", "recipient", "dispute"])("rechecks scoped delivery after a %s change while claiming", async reason => {
     await notice("selected");
+    if (reason === "dispute") {
+      await db.exec(`insert into alpha_exchange.purchase_requests values ('room','other','user','{}');
+        update alpha_exchange.notifications set payload=payload||'{"category":"trade","reason":"automatic_trade_action_reminder","relatedRequestId":"room"}'::jsonb`);
+    }
     const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
     const original = pool.query;
     pool.query = async (sql, args) => {
       const result = await original(sql, args);
       if (sql.includes("insert into alpha_exchange.browser_push_deliveries")) {
+        if (reason === "dispute") await db.exec("insert into alpha_exchange.disputes values ('room','open')");
         if (reason === "logout") await db.exec("delete from alpha_exchange.sessions");
         if (reason === "preference") await db.exec(`update alpha_exchange.users set payload='{"notificationPreferences":{"browserPush":false}}'`);
         if (reason === "revision") await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ updatedAt: new Date(Date.now() + 1000).toISOString() })]);

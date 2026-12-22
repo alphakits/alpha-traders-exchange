@@ -174,6 +174,12 @@ const tradeMessagesSql = `jsonb_array_elements(
   case when jsonb_typeof(trade.payload->'messages') = 'array'
        then trade.payload->'messages' else '[]'::jsonb end) as msg`;
 
+// Disputes pause settlement without changing the purchase request's stage.
+const noOpenTradeDisputeSql = `not exists (
+  select 1 from alpha_exchange.disputes dispute
+  where dispute.purchase_request_id = trade.id and dispute.status = 'open'
+)`;
+
 async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
   // Resolve current account state on every attempt. Never send a stored message
   // to an address that is no longer attached to the original account.
@@ -229,6 +235,9 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
         when 'pending' then trade.buyer_id when 'withdrawn' then trade.buyer_id
         when 'accepted' then trade.seller_id when 'declined' then trade.seller_id end`;
   }
+  if (boundEvent && !["trade_rejected", "trade_completed", "trade_cancelled"].includes(boundEvent)) {
+    recipientCondition += ` and ${noOpenTradeDisputeSql}`;
+  }
   // Recoveries use the canonical columns. Fetch only the facts needed for
   // routing, never payment credentials, messages or the full trade payload.
   const needsTrade = Boolean(boundEvent || recipientCondition || job.required_trade_statuses);
@@ -265,7 +274,8 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
          'usdtReleaseStartedAt', payload->'usdtReleaseStartedAt', 'usdtSentAt', payload->'usdtSentAt',
          'timedOutAt', payload->'timedOutAt', 'closedAt', payload->'closedAt', 'completedAt', payload->'completedAt',
          'timeline', payload->'timeline', 'paymentMethod', payload->'paymentMethod') as request
-       from alpha_exchange.purchase_requests trade where trade.id = $1`, [job.request_id],
+       from alpha_exchange.purchase_requests trade where trade.id = $1
+         and ${noOpenTradeDisputeSql}`, [job.request_id],
     );
     if (!current.rows[0] || !isCurrentTradeActionReminderEmail(current.rows[0].request, job.recipient_id, job.idempotency_key)) {
       await finish(pool, job, "suppressed", "trade_action_no_longer_current");
