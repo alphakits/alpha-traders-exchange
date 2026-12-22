@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
 import { breaking, readBoard, selection, weeklyItem } from "./member-board";
+import { signalNames } from "./member-signals";
 
 const now = Date.parse("2026-12-20T14:00:00Z");
 const iso = (delta: number) => new Date(now + delta).toISOString();
@@ -111,13 +112,18 @@ it("uses the same bounded calendar health check for the shared market context an
   }
 });
 
-it.each(["USDC","USDT"])("accepts only validated dRPC %s transfers and provisional flows",symbol=>{
+it.each(["USDC","USDT"].flatMap(symbol=>[
+  "Blockscout • "+symbol+" transfers","PublicNode • "+symbol+" transfers",
+  "dRPC • Ethereum transfer sample","PublicNode • Ethereum transfer sample",
+].map(source=>({symbol,source}))))("accepts only validated $symbol transfers and flows from $source",({symbol,source})=>{
   const url="https://eth.blockscout.com/tx/0x"+"ab".repeat(32);
-  const whale={...move,symbol,source:"dRPC • Ethereum transfer sample",url:url+"?tab=logs",category:"whale",
+  const whale={...move,symbol,source,url:url+"?tab=logs",category:"whale",
     title:"Ethereum • "+symbol+" transfer of 1,000,000.000001 "+symbol,detail:"internal note",from:"raw address"};
   const flow={...whale,category:"flows",kind:"report",title:"Ethereum • 100,000 "+symbol+" outflow from Kraken-labeled address and inflow to Coinbase Prime-labeled address"};
-  expect(weeklyItem(whale,now)).toMatchObject({symbol,url,topic:"whale",status:"confirmed"});
-  expect(weeklyItem(flow,now)).toMatchObject({symbol,url,topic:"flows",status:"developing",confidence:"medium"});
+  const wrong=symbol==="USDC"?"USDT":"USDC";
+  expect(signalNames).toContain(source);
+  expect(weeklyItem(whale,now)).toMatchObject({source,symbol,url,topic:"whale",status:"confirmed"});
+  expect(weeklyItem(flow,now)).toMatchObject({source,symbol,url,topic:"flows",status:"developing",confidence:"medium"});
   expect(JSON.stringify(weeklyItem(whale,now))).not.toMatch(/raw address|tab=|internal note/);
   for(const variant of [
     {...whale,category:"stablecoin",title:whale.title.replace("transfer","mint")},
@@ -125,12 +131,29 @@ it.each(["USDC","USDT"])("accepts only validated dRPC %s transfers and provision
     {...whale,title:whale.title.replace("1,000,000.000001","999,999.999999")},
     {...whale,title:whale.title+" 0x"+"10".repeat(20)},
     {...whale,title:whale.title.replace("000001","0000001")},
-    {...whale,symbol:"ETH"},{...whale,symbol:symbol==="USDC"?"USDT":"USDC"},
+    {...whale,symbol:"ETH"},{...whale,symbol:wrong},
     {...whale,url:url.replace(".com",".com.example.org")},{...whale,url:url.slice(0,-1)},
     {...whale,source:"dRPC • stablecoin supply"},{...whale,kind:"report"},
+    {...whale,source:"PublicNode • stablecoin supply"},{...flow,source:"PublicNode • stablecoin supply"},
+    {...whale,source:"PublicNode • "+wrong+" transfers"},{...flow,source:"PublicNode • "+wrong+" transfers"},
+    {...whale,source:"Blockscout • "+wrong+" transfers"},{...whale,source:source+" copy"},
     {...flow,title:flow.title.replace("100,000","99,999")},{...flow,title:flow.title.replace("Kraken","Unknown")},
     {...flow,kind:"measurement"},{...flow,category:"whale"},
   ])expect(weeklyItem(variant,now)).toBeNull();
+});
+
+it.each(["dRPC • stablecoin supply","PublicNode • stablecoin supply"])("keeps %s limited to verified supply measurements",source=>{
+  const url="https://eth.blockscout.com/tx/0x"+"ab".repeat(32);
+  expect(signalNames).toContain(source);
+  for(const symbol of ["USDC","USDT"])for(const action of ["mint","burn"]){
+    const row={...move,source,symbol,url:url+"?tab=logs",category:"stablecoin",score:42,severity:"moderate",
+      title:"Ethereum • "+symbol+" "+action+" of 50,000 "+symbol};
+    expect(weeklyItem(row,now)).toMatchObject({source,symbol,url,topic:"supply",status:"confirmed"});
+    for(const change of [{source:source+" copy"},{kind:"report"},{category:"whale"},{symbol:"ETH"},
+      {url:url.replace("eth.blockscout.com","ethereum-rpc.publicnode.com")},{title:row.title.replace("50,000","49,999.999999")},
+      {title:row.title.replace(symbol,symbol==="USDT"?"USDC":"USDT")}])
+      expect(weeklyItem({...row,...change},now)).toBeNull();
+  }
 });
 
 it("checks FRED source health separately for each projected daily quote",async()=>{

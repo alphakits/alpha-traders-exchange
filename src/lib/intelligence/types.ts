@@ -19,6 +19,10 @@ export type Poller = { name:string; intervalSec:number; timelyNews?:boolean; pol
 // ack is the 1-based position of a successfully confirmed subscribe request.
 // Pongs and data frames are never subscription acknowledgments.
 export type Stream = { name:string; url:string; subscribe?:string[]; parse:(data:string)=>Batch & {ack?:number}; ping?:string };
-export type Health = {name:string; lastSuccess:string|null; latestPublication?:string|null; pollGapSec?:number|null; refreshFloorSec?:number; failures:number; error:string|null; nextAttempt:string|null; updatedAt:string; requests:number; bytes:number};
+export type Health = {
+  name:string; lastSuccess:string|null; latestPublication?:string|null; pollGapSec?:number|null; refreshFloorSec?:number;
+  failures:number; error:string|null; nextAttempt:string|null; updatedAt:string; requests:number; bytes:number;
+  chainRead?:{provider:"PublicNode"|"dRPC"|"Blockscout"; records:number; fromBlock?:number; toBlock?:number; at?:string; fallback?:string};
+};
 export type PushTest = {queuedAt:string; status:"pending"|"accepted"|"failed"|"expired"};
 export type Snapshot = {events:IntelEvent[]; quotes:Quote[]; calendar:Scheduled[]; health:Health[]; sensitivity:Sensitivity; push:boolean; pushTest?:PushTest; vapidKey:string|null; next:string|null; stats:{newsP50?:number|null;newsP95?:number|null;newsSamples?:number;officialTimed?:number;officialTimely?:number;reportsTimed?:number;reportsTimely?:number;limits?:{maxCalls:number;maxBytes:number;maxStorage:number};p50:number|null;p95:number|null;samples:number;events:number;workerAt:string|null;bytes:number;requests:number;dbBytes:number;monthlyUsd:number|null;alerts:number;failed?:number}};
