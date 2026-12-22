@@ -1,7 +1,8 @@
 "use client";
 
-import { coverage, usageWarnings } from "@/lib/intelligence/operations";
+import { coverage, usageWarnings, sampleAge } from "@/lib/intelligence/operations";
 import { staleQuote } from "@/lib/intelligence/news-policy";
+import { newsClockOffset } from "@/lib/intelligence/news-clock";
 
 import { memo, useEffect, useRef, useState } from "react";
 import {
@@ -51,7 +52,8 @@ async function requestJson(path:string, scope:AbortSignal, options:RequestInit={
     // Never follow a sign-in redirect with an enrollment POST or mistake a login
     // page for a temporary outage while continuing to show a private snapshot.
     const response = await fetch(path,{...options,cache:"no-store",redirect:"manual",signal:controller.signal});
-    return {response, body:response.ok && !deniedResponse(response) ? await response.json() : null};
+    const headersAt = Date.now();
+    return {response, headersAt, body:response.ok && !deniedResponse(response) ? await response.json() : null};
   } finally {
     clearTimeout(timer);
     scope.removeEventListener("abort",cancel);
@@ -294,16 +296,16 @@ function SourceStatus({source:h,now}:{source:Health;now:number}) {
 function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:number;open?:()=>void;preview?:boolean}) {
   const warnings = usageWarnings(stats);
   return <section className={s.panel}>
-    <h2><Gauge/> Detection delay {open && <button className={s.link} onClick={open}>Sources <ChevronRight size={14}/></button>}</h2>
-    <dl className={s.pairs}><div><dt>Median</dt><dd>{duration(stats.p50)}</dd></div>
-      <div><dt>95th percentile</dt><dd>{duration(stats.p95)}</dd></div></dl>
-    <p>{stats.samples.toLocaleString()} timed samples in 24h, measured from publication to detection. Initial polls are excluded. Delay varies with feed age and update frequency.</p>
+    <h2><Gauge/> News detection delay {open && <button className={s.link} onClick={open}>Sources <ChevronRight size={14}/></button>}</h2>
+    <dl className={s.pairs}><div><dt>Median</dt><dd>{duration(stats.newsP50??null)}</dd></div>
+      <div><dt>95th percentile</dt><dd>{duration(stats.newsP95??null)}</dd></div></dl>
+    <p>{stats.newsSamples?.toLocaleString()??'No'} timed news observations in 24h, from the publisher’s timestamp to detection. Some feeds publish updates late. Each stored revision may count separately.</p>
     <h3>News detected within five minutes · 24h</h3>
     <dl className={s.pairs}>
       <div><dt>Official releases</dt><dd>{coverage(stats.officialTimely, stats.officialTimed)}</dd></div>
       <div><dt>News reports</dt><dd>{coverage(stats.reportsTimely, stats.reportsTimed)}</dd></div>
     </dl>
-    <p>Excludes untimed items, initial imports, market measurements and chain activity. Detection precedes any member notification.</p>
+    <p>Excludes imports, market ticks, chain activity and timestamps without reliable precision. Detection happens before notification delivery.</p>
     {warnings.length > 0 && <div role="status" className={s.warning}>
       <CircleAlert size={18}/><span>{warnings.join(" · ")}</span>
     </div>}
@@ -330,7 +332,7 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
       </> : <p>Worker limits unavailable.</p>}
       <p>Worker heartbeat · {stamp(stats.workerAt)} UTC</p>
       <h2>Source health</h2>
-      <p>For RSS feeds, the check gap measures the time between successful reads. The latest publication is the newest dated item in that feed. A quiet source can have an older headline even when checks succeed.</p>
+      <p>The check gap is the interval between successful reads. Publication age refers to the newest dated item in the latest feed or index sample. A quiet source may have older headlines.</p>
       {!health.length && <p>No source checks available.</p>}
       {[...health].sort((a,b)=>b.failures-a.failures || Number(overdue(b,now))-Number(overdue(a,now))).map(h=><article key={h.name}>
         <div className={s.line}><h3 dir="auto">{h.name}</h3>
@@ -339,11 +341,14 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
         {h.error && <p dir="auto">{h.error}</p>}
         <dl className={s.pairs}>
           <div><dt>Last success · UTC</dt><dd>{stamp(h.lastSuccess)}</dd></div>
+          <div><dt>Time since last success</dt><dd>{duration(sampleAge(h.lastSuccess,now))}</dd></div>
           <div><dt>Next attempt · UTC</dt><dd>{stamp(h.nextAttempt)}</dd></div>
           {h.refreshFloorSec != null && Number.isFinite(h.refreshFloorSec) && h.refreshFloorSec>0 && <>
             <div><dt>Feed minimum</dt><dd>{h.refreshFloorSec} s</dd></div>
             <div><dt>Last check gap</dt><dd>{h.pollGapSec!=null && Number.isFinite(h.pollGapSec) && h.pollGapSec>=0 ? h.pollGapSec+" s" : "Unavailable"}</dd></div>
             <div><dt>Latest publication · UTC</dt><dd>{stamp(h.latestPublication??null)}</dd></div>
+            <div><dt>Publication age</dt><dd>{duration(sampleAge(h.latestPublication,now))}</dd></div>
+            {h.refreshFloorSec>300&&<div><dt>Polling interval</dt><dd>Over five minutes</dd></div>}
           </>}
           <div><dt>Requests</dt><dd>{h.requests}</dd></div>
           <div><dt>Ingest</dt><dd>{(h.bytes/1e6).toFixed(2)} MB</dd></div>
@@ -437,16 +442,20 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
   const [category,setCategory] = useState("");
   const [severity,setSeverity] = useState("");
   const [cursor,setCursor] = useState("");
-  const [result,setResult] = useState<{key:string;value:Snapshot;received:number}>();
+  const [result,setResult] = useState<{key:string;value:Snapshot;received:number;offset:number}>();
   const [offline,setOffline] = useState(false);
   const [locked,setLocked] = useState(false);
   const [revision,setRevision] = useState(0);
-  const [now,setNow] = useState(0);
+  const [deviceNow,setDeviceNow] = useState(0);
   const refresh = () => setRevision(n=>n+1);
   const key = new URLSearchParams(Object.entries({q,category,severity,cursor}).filter(([,v])=>v)).toString();
   // Limit how long an outage may keep private data visible between successful
   // session checks. The retry loop can repopulate it after reauthorization.
-  const data = result && Math.abs(now-result.received)<90_000 ? result.value : undefined;
+  const currentResult = result && Math.abs(deviceNow-result.received)<90_000 ? result : undefined;
+  const data = currentResult?.value;
+  // Only displayed instants and freshness use server time. Session expiry and
+  // retry deadlines stay on the device clock even when the offset changes.
+  const now = deviceNow + (currentResult?.offset ?? 0);
   const fresh = result?.key === key;
   const heartbeatAge = now-Date.parse(data?.stats.workerAt ?? "");
   const active = heartbeatAge >= -10_000 && heartbeatAge < 90_000;
@@ -457,8 +466,8 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
     return ()=>clearTimeout(timer);
   },[search,q]);
   useEffect(()=>{
-    setNow(Date.now());
-    const clock=setInterval(()=>{if (!document.hidden) setNow(Date.now());},1000);
+    setDeviceNow(Date.now());
+    const clock=setInterval(()=>{if (!document.hidden) setDeviceNow(Date.now());},1000);
     const lock=()=>{setLocked(true);setResult(undefined);};
     window.addEventListener("alpha-auth-signed-out",lock);
     return ()=>{clearInterval(clock);window.removeEventListener("alpha-auth-signed-out",lock);};
@@ -480,7 +489,7 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
       if (document.hidden) { suspend();return; }
       if (!suspended) return;
       suspended=false;
-      setNow(Date.now());
+      setDeviceNow(Date.now());
       void read();
     }
     function restore(event:PageTransitionEvent) {
@@ -494,7 +503,7 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
       current = controller;
       let delay = 8000;
       try {
-        const {response,body} = await requestJson(endpoint+(key ? "?"+key : ""),controller.signal);
+        const {response,headersAt,body} = await requestJson(endpoint+(key ? "?"+key : ""),controller.signal);
         if (deniedResponse(response)) {
           if (!controller.signal.aborted) {setLocked(true);setResult(undefined);}
           return;
@@ -507,7 +516,8 @@ export default function Dashboard({preview=false,local=false}:{preview?:boolean;
         if (!value.stats || ![value.events,value.quotes,value.calendar,value.health].every(Array.isArray)) throw new Error();
         if (!controller.signal.aborted) {
           const received=Date.now();
-          setResult({key,value,received});setOffline(false);setNow(received);
+          const offset=newsClockOffset(response.headers.get("X-Alpha-News-Time"),headersAt);
+          setResult({key,value,received,offset});setOffline(false);setDeviceNow(received);
         }
       } catch {
         if (!controller.signal.aborted) setOffline(true);

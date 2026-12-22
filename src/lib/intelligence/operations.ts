@@ -1,5 +1,13 @@
 import type { Snapshot } from "./types";
 
+// Check age and publication age are independent of notification delivery time.
+export function sampleAge(stamp:string|null|undefined,now:number) {
+  if(!stamp||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(stamp))return null;
+  const ms=Date.parse(stamp);
+  if(!Number.isFinite(now)||!Number.isFinite(ms)||ms>now||new Date(ms).toISOString().slice(0,19)!==stamp.slice(0,19))return null;
+  return now-ms;
+}
+
 export function workerLimits(sample: unknown) {
   if (!sample || typeof sample !== "object") return undefined;
   const { maxCalls, maxBytes, maxStorage } = sample as Record<string, unknown>;

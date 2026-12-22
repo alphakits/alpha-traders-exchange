@@ -3,6 +3,14 @@ import type { Quote } from "@/lib/intelligence/types";
 import { staleQuote } from "@/lib/intelligence/news-policy";
 import s from "./member-markets.module.css";
 
+// Official headlines have no trusted symbol field in the member projection.
+// Prefer an explicit instrument mention to a generic macro announcement.
+const assetTerms=new Map<string,RegExp>([
+  ["BTC",/\b(?:bitcoin|btc)\b/i],["ETH",/\b(?:ethereum|ether|eth)\b/i],
+  ["SOL",/\bsolana\b/i],["XRP",/\bxrp\b/i],["USDC",/\busdc\b/i],["USDT",/\busdt\b/i],
+  ["XAU",/\b(?:gold|xau)\b/i],["WTI",/\b(?:crude oil|wti)\b/i],
+  ["S&P 500",/\bs&p\s*500\b/i],["Nasdaq",/\bnasdaq composite\b/i],["DXY proxy",/\b(?:us dollar|dollar index)\b/i],
+]);
 const currencies: Record<string,string> = { US:"USD", GB:"GBP", JP:"JPY", AU:"AUD", "Euro area":"EUR" };
 
 export function MarketOutlook({q, now, ar, he, context, delayed}: {
@@ -18,9 +26,10 @@ export function MarketOutlook({q, now, ar, he, context, delayed}: {
   const base=q.symbol.split("-")[0];
   const crypto=q.currency==="USDT" || base==="USDC" || base==="USDT";
   const evidence=context&&!context.delayed?context:undefined;
-  const release=evidence?.releases.find(i=>i.status==="confirmed"&&Date.parse(i.publishedAt)<=now&&
-    Date.parse(i.publishedAt)>now-86_400_000&&
-    (i.symbol===base || i.topic==="rates" || i.topic==="economy" || (crypto&&i.topic==="crypto")));
+  const releases=evidence?.releases.filter(i=>i.status==="confirmed"&&i.confidence==="high"&&
+    Date.parse(i.publishedAt)<=now&&Date.parse(i.publishedAt)>now-86_400_000);
+  const release=releases?.find(i=>i.symbol===base || assetTerms.get(base)?.test(i.title)) ??
+    releases?.find(i=>i.topic==="rates" || i.topic==="economy" || (crypto&&i.topic==="crypto"));
   const next=evidence?.agenda.find(e=>e.major&&Date.parse(e.at)>now&&
     (e.country==="US" || (fx&&currencies[e.country]===q.currency)));
   const trend=!comparison?t("No comparison available","المقارنة غير متاحة","אין נתון להשוואה"):
@@ -31,6 +40,7 @@ export function MarketOutlook({q, now, ar, he, context, delayed}: {
     {comparison && <p>{t("Approximate comparison price","سعر المقارنة التقريبي","מחיר משוער להשוואה")} <bdi dir="ltr">{comparison} {q.currency}</bdi>
       {" · "}{q.at.length===10?t("previous observation","القراءة السابقة","תצפית קודמת"):t("24 hours ago","قبل 24 ساعة","לפני 24 שעות")}</p>}
     {release && <p>{t("Recent release","إعلان حديث","הודעה אחרונה")} · <bdi>{release.source}</bdi>{" "}
+      <time dateTime={release.publishedAt}>{new Date(release.publishedAt).toLocaleString(he?"he":ar?"ar":"en-GB",{dateStyle:"short",timeStyle:"short"})}</time>{" "}
       <a dir="auto" href={release.url} target="_blank" rel="noopener noreferrer">{release.title}</a></p>}
     {next && <p>{t("Next major event","الحدث المهم التالي","האירוע המרכזי הבא")} · <time dateTime={next.at}>{new Date(next.at).toLocaleString(he?"he":ar?"ar":"en-GB",{dateStyle:"short",timeStyle:"short"})}</time>{" "}
       <a dir="auto" href={next.url} target="_blank" rel="noopener noreferrer">{next.title}</a></p>}

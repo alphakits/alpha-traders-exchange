@@ -35,6 +35,13 @@ html {
   scroll-padding-top: calc(5rem + var(--safe-area-top) + var(--market-ticker-offset, 0rem));
 }
 
+/* Keep focused or bottom-aligned actions above the fixed mobile trade bar. */
+@media (width < 64rem) {
+  html:has(.alpha-trade-room:not([data-complete]) > nav) {
+    scroll-padding-bottom: calc(5rem + var(--safe-area-bottom));
+  }
+}
+
 /* Reserve anchor clearance for the compact market row without changing room shells. */
 html:has(.alpha-site-header [data-market-ticker]) {
   --market-ticker-offset: 2rem;

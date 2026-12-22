@@ -7,8 +7,9 @@ import {
   LockKeyhole, Newspaper, RefreshCw, ShieldCheck, Waves, Zap,
 } from "lucide-react";
 import type { BriefItem, BriefTopic } from "@/lib/intelligence/brief";
-import { hebrew, hebrewHeadline, marketLabel, type Language } from "./story-language";
-import { BREAKING_WINDOW, isCurrentAlert, localDay } from "@/lib/intelligence/news-policy";
+import { newsClockOffset } from "@/lib/intelligence/news-clock";
+import { hebrew, hebrewHeadline, marketLabel, pegHeadline, type Language } from "./story-language";
+import { BREAKING_WINDOW, isCurrentAlert, localDay, hasPlaceholderTime } from "@/lib/intelligence/news-policy";
 import type { Board } from "@/lib/intelligence/member-board";
 import { EventResult } from "../intelligence/event-result";
 import { HighImpactTicker } from "./high-impact-ticker";
@@ -37,12 +38,14 @@ const labels:Record<BriefTopic,[string,string,string,string]>={
   regulation:["Regulation","التنظيم","A rule or enforcement decision can change which services investors can use.","قد يغيّر القرار التنظيمي الخدمات المتاحة للمستثمرين."],
   security:["Security","الأمان","An interruption can limit access to funds or make trading harder.","قد يصعّب التوقف الوصول إلى الأموال أو التداول."],
 };
+const publisherTopics=new Set<BriefTopic>(["rates","economy","politics","regulation","security","world","crypto"]);
 const cryptoTopics=new Set<BriefTopic>(["price","volume","derivatives","liquidation","peg","crypto","supply","whale","flows"]);
-const impact={critical:["Critical","عاجل"],high:["High","مرتفع"],moderate:["Moderate","متوسط"],"early-signal":["Early signal","إشارة مبكرة"]};
+const impact={critical:["Critical","حرج"],high:["High","مرتفع"],moderate:["Moderate","متوسط"],"early-signal":["Early signal","إشارة مبكرة"]};
 const outlook={bullish:["Potentially bullish","صعود محتمل"],bearish:["Potentially bearish","هبوط محتمل"],
   mixed:["Mixed outlook","توقعات متباينة"],neutral:["Neutral outlook","توقعات محايدة"]};
 const trust={high:["High","عالية"],medium:["Medium","متوسطة"],low:["Low","منخفضة"]};
 function plainHeadline(item:BriefItem,ar:boolean){
+  if(item.topic==="peg")return pegHeadline(item,ar?"ar":"en");
   const symbol=item.symbol;
   if(item.topic==="volume")return ar?`بلغ حجم تداول ${symbol} في دقيقة ${item.value} ضعف المتوسط`:
     `${symbol} trading volume reached ${item.value}× its recent average`;
@@ -61,21 +64,27 @@ function plainHeadline(item:BriefItem,ar:boolean){
 
 function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:boolean;lead:boolean;expanded?:boolean}){
   const lang = he ? "he" : ar ? "ar" : "en";
-  const why=he?hebrew[item.topic][1]:labels[item.topic][ar?3:2];
+  const dayOnly=hasPlaceholderTime(item.source,item.publishedAt);
+  const dayLabel=he?"תאריך בלבד":ar?"التاريخ فقط":"Date only";
+  const why=item.source==="Gold API"&&item.symbol==="XAU"?
+    (he?"זהו שינוי במחיר הזהב בדולרים לאונקיה. המחיר בפועל עשוי להשתנות בין ספקים.":
+      ar?"هذه حركة سعر أونصة الذهب بالدولار. قد تختلف الأسعار بين مزوّدي البيانات.":
+      "This move measures gold in US dollars per ounce. Other providers may quote different prices."):
+    he?hebrew[item.topic][1]:labels[item.topic][ar?3:2];
   const words=labels[item.topic];
   const title=he?hebrewHeadline(item):plainHeadline(item,ar);
   const n=ar?1:0;
   const movement=item.topic==="price"?item.value:undefined;
   const tone=movement?movement>0?"bullish":"bearish":undefined;
   const Icon=tone==="bullish"?TrendingUp:tone==="bearish"?TrendingDown:item.topic==="social"?MessageCircle:item.topic==="liquidation"?Zap:item.topic==="volume"?BarChart3:
-    cryptoTopics.has(item.topic)?Waves:(item.topic==="politics"||item.topic==="world")?Globe2:item.topic==="security"?ShieldCheck:Landmark;
+    cryptoTopics.has(item.topic)&&item.source!=="Gold API"?Waves:(item.topic==="politics"||item.topic==="world")?Globe2:item.topic==="security"?ShieldCheck:Landmark;
   return <article className={s.story} data-lead={lead} data-impact={item.severity}>
     <details open={expanded}>
       <summary>
         <span className={s.meta}>
           <span className={s.topic} data-tone={tone}><Icon size={16} aria-hidden/>{he?hebrew[item.topic][0]:words[n]}</span>
           <span className={s.urgent}>{["critical","high"].includes(item.severity)&&<Flame size={13} aria-hidden/>}{he?{critical:"קריטי",high:"גבוה",moderate:"בינוני","early-signal":"איתות מוקדם"}[item.severity]:impact[item.severity][n]}</span>
-          <time dateTime={item.publishedAt}>{new Date(item.publishedAt).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</time>
+          <time dateTime={dayOnly?item.publishedAt.slice(0,10):item.publishedAt}>{dayOnly?dayLabel:new Date(item.publishedAt).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</time>
         </span>
         <span className={s.headline} data-tone={tone} dir="auto">{title}</span>
         <span className={s.evidence}>
@@ -89,7 +98,7 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
         {lead&&<span className={s.context}>{item.topic==="volume"?
           (he?"ההשוואה היא לממוצע חמש הדקות הקודמות ב־Binance.":ar?"المقارنة بين دقيقة واحدة ومتوسط الدقائق الخمس السابقة على منصة باينانس.":"One minute on Binance compared with the average of the previous five minutes."):
           why}</span>}
-        {!he&&item.status!=="unconfirmed"&&(item.reaction||item.topic==="price")&&<EventResult item={item} ar={ar}/>}
+        {item.status!=="unconfirmed"&&(item.reaction||item.topic==="price")&&<EventResult item={item} ar={ar} he={he}/>}
         <span className={s.credit}><bdi>{item.source}</bdi>
           <span><span className={s.open}>{he?"פרטים":ar?"التفاصيل":"Details"}</span><span className={s.close}>{he?"סגירה":ar?"إغلاق":"Close"}</span><ChevronDown size={16} aria-hidden/></span>
         </span>
@@ -105,14 +114,14 @@ function Story({item,ar,he=false,lead,expanded}:{item:BriefItem;ar:boolean;he?:b
           </strong> {he?`ב־Binance בתוך ${item.reaction.seconds} שניות מהזיהוי. התזמון לבדו אינו מוכיח קשר סיבתי.`:ar?`على باينانس خلال ${item.reaction.seconds} ثانية بعد الرصد. التوقيت وحده لا يثبت السبب.`:
             `on Binance over ${item.reaction.seconds}s after detection. Timing alone does not establish cause.`}</p>}
         {title!==item.title&&<p dir="auto">{item.title}</p>}
-        <p><Clock3 size={14} aria-hidden/> {new Date(item.publishedAt).toLocaleString(lang,{dateStyle:"medium",timeStyle:"long"})}</p>
+        <p><Clock3 size={14} aria-hidden/> {dayOnly?item.publishedAt.slice(0,10)+" · "+dayLabel:new Date(item.publishedAt).toLocaleString(lang,{dateStyle:"medium",timeStyle:"long"})}</p>
         <a href={item.url} target="_blank" rel="noopener noreferrer">{he?"למקור":ar?"فتح المصدر":"Open source"} <ArrowUpRight size={16} aria-hidden/></a>
       </div>
     </details>
   </article>;
 }
 
-function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
+function useBoard(url:string,revision:number,deny:(locked:boolean)=>void,sync?:(offset:number)=>void) {
   const [snapshot,setSnapshot]=useState<{url:string;data:Board;at:number;changes:Map<string,number>}>();
   const [status,setStatus]=useState<"loading"|"ok"|"offline"|"locked">("loading");
   const [busy,setBusy]=useState(false);
@@ -134,7 +143,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
     for(const [k,until] of deadlines)if(until<=Date.now())deadlines.delete(k);
     let retryAt=deadlines.get(key)??0;
     if(retryAt)setStatus("offline");
-    let lastStarted=-Infinity;
+    let lastStarted=-Infinity, consecutiveTimeouts=0;
     const stories=url.includes("view=week")||url.includes("view=breaking");
     const cancel=()=>{clearTimeout(timer);active?.abort();active=undefined;};
     const lock=()=>{locked=true;deny(true);cancel();setSnapshot(undefined);setStatus("locked");setBusy(false);};
@@ -152,6 +161,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
         if(active!==request)return;
         if(res.status===401||res.status===403||res.status===404){lock();return;}
         if(!res.ok){
+          consecutiveTimeouts=0;
           const header=res.headers.get("retry-after")?.trim()??"";
           const at=Date.now();
           const delay=/^[0-9]+$/.test(header)?Number(header)*1000:
@@ -164,23 +174,37 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           setStatus("offline");
           return;
         }
+        // Keep retry and snapshot deadlines on the device clock. Convert
+        // publisher instants using this response's own delivery time.
+        const delivered=res.headers?.get("X-Alpha-News-Time")??"";
+        const offset=newsClockOffset(delivered,Date.now());
         const data:Board=await res.json();
         if(active!==request)return;
         if(typeof data?.delayed!=="boolean"||!(url.includes("view=context")?"releases" in data&&Array.isArray(data.releases)&&Array.isArray(data.agenda):
           url.includes("view=ticker")?"highlights" in data&&Array.isArray(data.highlights):
           url.includes("view=markets")?"quotes" in data&&Array.isArray(data.quotes):
           url.includes("view=calendar")?"calendar" in data&&Array.isArray(data.calendar):"stories" in data&&Array.isArray(data.stories)))throw Error();
+        // Headers alone do not mean the body arrived before the deadline.
+        consecutiveTimeouts=0;
         const at=Date.now();
+        if(delivered){sync?.(offset);}
         deadlines.delete(key);
         // Keep visible stories on a 20s cadence without overlapping slow reads.
         if(stories)wait=Math.max(8_000,20_000-Math.max(0,at-lastStarted));
         setSnapshot(prev=>{
           const changes=new Map<string,number>();
-          if(prev?.url===url&&"stories" in prev.data&&"stories" in data){
+          if(prev?.url===url&&"stories" in prev.data&&"stories" in data&&!data.delayed&&!prev.data.delayed&&
+              !params.has("cursor")&&at-prev.at<60_000){
             const known=new Map(prev.data.stories.map(item=>[item.id,item]));
             for(const item of data.stories){
+              if(hasPlaceholderTime(item.source,item.publishedAt))continue;
               const old=known.get(item.id);
-              if(!old||item.status!==old.status||item.score!==old.score||item.title!==old.title||
+              const published=Date.parse(item.publishedAt)-offset;
+              if(!old){
+                // First appearance may be an old article, an import or a page shift.
+                if(!item.lateArrival&&published>=prev.at-10_000&&published<=at&&at-published<60_000)
+                  changes.set(item.id,published);
+              }else if(item.status!==old.status||item.score!==old.score||item.title!==old.title||
                 item.reaction?.percent!==old.reaction?.percent)changes.set(item.id,at);
               else if(at-(prev.changes.get(item.id)??0)<60_000&&prev.changes.has(item.id))
                 changes.set(item.id,prev.changes.get(item.id)!);
@@ -188,7 +212,14 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
           }
           return {data,url,at,changes};
         });setStatus("ok");
-      }catch{if(active===request){setStatus("offline");wait=Math.max(wait,30_000);}}
+      }catch{
+        if(active===request){
+          setStatus("offline");
+          // Keep the first timed-out feed on cadence, then back off.
+          wait=stories&&request.signal.aborted&&++consecutiveTimeouts===1?
+            Math.max(8000,20000-Math.max(0,Date.now()-lastStarted)):Math.max(wait,30_000);
+        }
+      }
       finally{
         clearTimeout(timeout);
         if(active===request){
@@ -227,7 +258,7 @@ function useBoard(url:string,revision:number,deny:(locked:boolean)=>void) {
       window.removeEventListener("focus",focus);
       document.removeEventListener("visibilitychange",resume);
     };
-  },[url,revision,lockedOut,deny]);
+  },[url,revision,lockedOut,deny,sync]);
   return {status,busy,snapshot:snapshot?.url===url?snapshot:undefined};
 }
 
@@ -256,7 +287,11 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [query,setQuery]=useState("");
   const [paging,setPaging]=useState({key:"",cursor:"",maximum:8});
   const [revision,setRevision]=useState(0);
-  const [now,setNow]=useState<number>();
+  const [deviceNow,setNow]=useState<number>();
+  // Keep the last correction when a day or view change replaces the snapshot.
+  // Local calendar arithmetic still uses the reader's time zone.
+  const [offset,setOffset]=useState(0);
+  const now=deviceNow===undefined?undefined:deviceNow+offset;
   useEffect(()=>{
     const update=()=>{if(!document.hidden)setNow(Date.now());};
     update();
@@ -272,6 +307,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   const [start,end]=archive?[selected??days[0],days[selected===undefined?7:days.indexOf(selected)+1]]:localDay(now??0);
   const params=new URLSearchParams({view:breaking?"breaking":view});
   if(view==="week"&&!breaking){
+    if(!archive)params.set("today","1");
     params.set("start",String(start));params.set("end",String(end));
     if(high)params.set("high","1");
     if(section!=="all")params.set("topic",section);
@@ -285,22 +321,22 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
   if(cursor)params.set("cursor",cursor);
   const url=view==="usd"||!now?"":"/api/news/market?"+params;
   const [revoked,setRevoked]=useState(false);
-  const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked);
+  const {status,busy,snapshot}=useBoard(revoked?"":url,revision,setRevoked,setOffset);
   // Archive highlights are secondary. Avoid an extra database read on the main feed.
-  const ticker=useBoard(showTicker&&archive&&!he&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
+  const ticker=useBoard(showTicker&&archive&&!revoked&&!!snapshot?"/api/news/market?view=ticker":"",0,setRevoked);
   const tickerData=ticker.snapshot?.data;
   const context=useBoard(view==="markets"&&!!snapshot&&!revoked?"/api/news/market?view=context":"",0,setRevoked);
   const evidence=context.status==="ok"?context.snapshot?.data:undefined;
   const data=snapshot?.data;
   const week=data&&"stories" in data?data:undefined;
-  const clock=Math.max(now??0,snapshot?.at??0);
+  const clock=Math.max(deviceNow??0,snapshot?.at??0);
   const fresh=!!snapshot&&!!week&&status==="ok"&&!week.delayed&&clock<snapshot.at+60_000;
   const available=breaking
-    ? status==="ok"&&!week?.delayed ? week?.stories.filter(i=>isCurrentAlert(i,clock))??[] : []
+    ? fresh ? week?.stories.filter(i=>isCurrentAlert(i,clock+offset))??[] : []
     : week?.stories??[];
   // Expire at source time + the policy window, even while the next read is pending.
-  let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW))
-    :view==="week"&&!archive&&now?end:Infinity;
+  let deadline=breaking?Math.min(...available.map(i=>Date.parse(i.publishedAt)+BREAKING_WINDOW-offset))
+    :view==="week"&&!archive&&now?end-offset:Infinity;
   if(fresh&&snapshot){
     deadline=Math.min(deadline,snapshot.at+60_000);
     for(const changed of snapshot.changes.values()){
@@ -312,7 +348,27 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
     const expiry=setTimeout(()=>{if(!document.hidden)setNow(Date.now());},Math.max(0,deadline-Date.now()));
     return ()=>clearTimeout(expiry);
   },[deadline]);
-  const items=available.slice(0,maximum);
+  // Keep the first three current stories in place. Reserve up to two
+  // visible slots for late arrivals on the front page of Today only.
+  const today=view==="week"&&!archive&&!breaking&&!cursor;
+  const arrivals=today&&fresh?week?.arrivals??[]:[];
+  const late=today&&fresh?available.slice(3).filter(i=>i.lateArrival).slice(0,2):[];
+  // A burst of transfers can fill the first screen before a publisher's
+  // report arrives. Count the first three towards two recent publisher slots.
+  const candidates=today&&fresh&&section==="all"&&!high&&!query
+    ? Array.from(new Map([...(week?.reports??[]),...available].map(item=>[item.id,item])).values()) : [];
+  const reports=candidates.filter(item=>{
+    // Placement alone gets a minute for the server cache, poll and
+    // transfer to cross the five-minute boundary. Badges use source time.
+    const age=clock+offset-Date.parse(item.publishedAt);
+    return !item.lateArrival&&publisherTopics.has(item.topic)&&
+      (item.status==="confirmed"||item.status==="developing")&&
+      !hasPlaceholderTime(item.source,item.publishedAt)&&age>=0&&age<=6*60_000;
+  }).sort((a,b)=>Date.parse(b.publishedAt)-Date.parse(a.publishedAt))
+    .slice(0,2).filter(item=>!available.slice(0,3).includes(item));
+  const reserved=[...late,...reports];
+  const ordered=reserved.length?[...available.slice(0,3),...reserved,...available.slice(3).filter(i=>!reserved.includes(i))]:available;
+  const items=ordered.slice(0,maximum);
   const fmt=(stamp:number,options:Intl.DateTimeFormatOptions)=>new Date(stamp).toLocaleDateString(he?"he":ar?"ar":"en-GB",options);
   const short=(stamp:number)=>fmt(stamp,{month:"short",day:"numeric"});
   const full=(stamp:number)=>fmt(stamp,{weekday:"long",month:"short",day:"numeric"});
@@ -338,9 +394,9 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
           aria-label={he ? "רענון החדשות" : ar?"تحديث الأخبار":"Refresh market updates"}><RefreshCw size={17} aria-hidden/></button>}
       </div>
     </div>
-    {showTicker&&archive&&!he&&<HighImpactTicker ar={ar} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
-      delayed={tickerData?.delayed===true||ticker.status==="offline"} headline={plainHeadline}
-      render={entry=><Story item={entry} lead={false} ar={ar} expanded/>}/>}
+    {showTicker&&archive&&<HighImpactTicker ar={ar} he={he} items={tickerData&&"highlights" in tickerData?tickerData.highlights:[]}
+      delayed={tickerData?.delayed===true||ticker.status==="offline"} headline={he?hebrewHeadline:plainHeadline}
+      render={entry=><Story item={entry} lead={false} ar={ar} he={he} expanded/>}/>}
     <div role="group" aria-label={he ? "מדורים" : ar?"أقسام الأخبار":"News sections"} className={s.sections}>
       <button type="button" aria-pressed={view==="week"} onClick={()=>setView("week")}><Newspaper size={16} aria-hidden/>{he ? "חדשות" : ar?"الأخبار":"Feed"}</button>
       <button type="button" aria-pressed={view==="markets"} onClick={()=>setView("markets")}><BarChart3 size={16} aria-hidden/>{he ? "שווקים" : ar?"الأسواق":"Markets"}</button>
@@ -386,26 +442,34 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
     </div>}
     {view==="usd"?<div lang={locale} dir={locale==="ar"?"rtl":"ltr"}>{children}</div>:<>
       {!data&&status!=="offline"&&<p role="status" className={s.notice+" "+s.loading}>{he ? "טוען עדכוני שוק…" : ar?"جارٍ تحميل الأخبار…":"Loading market updates…"}</p>}
-      {((!data&&status==="offline")||(view==="week"&&(status==="offline"||data?.delayed)))&&<p className={s.notice} role="status">
+      {((!data&&status==="offline")||(view==="week"&&(status==="offline"||data?.delayed||!!week&&!fresh)))&&<p className={s.notice} role="status">
         {he ? "העדכונים מתעכבים. ייתכן שהמידע אינו עדכני." : ar?"التحديثات متأخرة. قد تكون الأخبار المعروضة قديمة.":"Updates are delayed. Displayed stories may be out of date."}</p>}
-      {data&&"quotes" in data&&<MemberMarkets ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
-      {data&&"calendar" in data&&<MemberCalendar ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
+      {data&&"quotes" in data&&<MemberMarkets offset={offset} ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
+      {data&&"calendar" in data&&<MemberCalendar offset={offset} ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
       {week&&<section aria-label={he ? "עדכוני השוק" : ar?"أخبار الأسواق":"Market updates"} className={s.content}>
         {breaking&&<div className={s.breakingNote}><h2>{he?"מבזקי חדשות":ar?"أخبار عاجلة":"Breaking news"}</h2>
           <p>{he?"עדכונים מאומתים בעלי השפעה גבוהה ב־15 הדקות האחרונות.":ar?"أخبار مؤكدة عالية التأثير خلال آخر 15 دقيقة.":"Confirmed, high-impact updates from the past 15 minutes."}</p></div>}
-        {breaking&&!items.length&&status==="ok"&&!week.delayed&&<p className={s.notice}>{he?"אין מבזקים חדשים כרגע.":ar?"لا توجد أخبار عاجلة الآن.":"No breaking news right now."}</p>}
-        {!breaking&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
+        {breaking&&!items.length&&fresh&&<p className={s.notice}>{he?"אין מבזקים חדשים כרגע.":ar?"لا توجد أخبار عاجلة الآن.":"No breaking news right now."}</p>}
+        {arrivals.length>0&&<aside aria-label={he?"דיווחים שהגיעו באיחור":ar?"تقارير وصلت متأخرة":"Reports received late"}>
+          {arrivals.map(item=><Fragment key={item.id}>
+            <h2 className={s.date}>{full(Date.parse(item.publishedAt))}</h2>
+            <div className={s.updated}>{he?"דיווח שהגיע באיחור":ar?"تقرير وصل متأخرًا":"Delayed report"}</div>
+            <Story ar={ar} he={he} item={item} lead={false}/>
+          </Fragment>)}
+        </aside>}
+        {!breaking&&fresh&&!arrivals.length&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
         {items.map((item,i)=>{
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));
           return <Fragment key={item.id}>
-            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={fresh&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at))}>
-              {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
-            {fresh&&clock-(snapshot?.changes.get(item.id)??-Infinity)<60_000&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
+            {newDay&&<h2 className={s.date}>{date}{i===0&&snapshot&&<span className={s.checked} data-current={fresh&&!cursor&&(!archive||!previous&&(!selected||end>snapshot.at+offset))}>
+              {he ? "נבדק" : ar?"آخر فحص":"Checked"} {new Date(snapshot.at+offset).toLocaleTimeString(he?"he":ar?"ar":"en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}</h2>}
+            {today&&item.lateArrival?<div className={s.updated}>{he?"דיווח שהגיע באיחור":ar?"تقرير وصل متأخرًا":"Delayed report"}</div>:
+             fresh&&!archive&&clock-(snapshot?.changes.get(item.id)??-Infinity)<60_000&&<div className={s.updated}>{he ? "עודכן כעת" : ar?"تحديث جديد":"Just updated"}</div>}
             <Story ar={ar} he={he} item={item} lead={i===0}/>
           </Fragment>;
         })}
-        {maximum<available.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{he ? "להציג עוד" : ar?"عرض المزيد":"Show more"}</button>:
+        {maximum<ordered.length?<button type="button" className={s.older} onClick={()=>setPaging({key,cursor,maximum:maximum+8})}>{he ? "להציג עוד" : ar?"عرض المزيد":"Show more"}</button>:
           week.next&&<button type="button" className={s.older} onClick={()=>changePage(week.next!)}>{he ? "עדכונים קודמים" : ar?"أخبار أقدم":"Older updates"}</button>}
         <p className={s.foot}>{he?"השעות מוצגות לפי המכשיר. כותרות המקור נשמרות בשפת הפרסום. ההשפעה והכיוון הם הערכות.":ar?"الأوقات حسب جهازك. نعرض أخباراً من مصادر مختارة وتصفية المراكز من مليون USDT. التأثير والاتجاه تقديريان.":"Times are local to your device. Selected sources. Individual liquidations start at 1 million USDT. Impact and outlook are estimates."}</p>
       </section>}

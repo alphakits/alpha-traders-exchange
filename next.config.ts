@@ -33,6 +33,11 @@ const nextConfig: NextConfig = {
     // wrapper also gives that exact generated-directory cleanup a bounded retry.
     cpus: 1,
   },
+  // Some Apple clients probe conventional icon paths before parsing page metadata.
+  async rewrites() {
+    return ["apple-touch-icon","apple-touch-icon-precomposed","apple-touch-icon-240x240","apple-touch-icon-240x240-precomposed"]
+      .map(name => ({ source: "/" + name + ".png", destination: "/icon.png" }));
+  },
   // Redirect legacy discovery links before Next streams the document.
   async redirects() {
     return [

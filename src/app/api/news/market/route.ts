@@ -25,7 +25,7 @@ function cacheKey(slice?: Slice) {
   if (!slice) return "brief";
   if (slice.view !== "week") return slice.view;
   if (slice.search) return null;
-  return JSON.stringify([slice.view, slice.start, slice.end, slice.topic, slice.high, slice.cursor]);
+  return JSON.stringify([slice.view, slice.start, slice.end, slice.topic, slice.high, slice.cursor, !!slice.today]);
 }
 
 async function project(pool: Pool, slice?: Slice) {
@@ -51,7 +51,13 @@ async function project(pool: Pool, slice?: Slice) {
     }
     if ((slice.view === "week" || slice.view === "breaking") && "stories" in data && Array.isArray(data.stories)
       && (data.next === null || typeof data.next === "string")) {
-      const page = { stories: data.stories, next: data.next, delayed };
+      const arrivals = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
+        Array.isArray(data.arrivals) && data.arrivals.length ? data.arrivals.slice(0, 2) : undefined;
+      const reports = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
+        slice.topic === "all" && !slice.high && !slice.search &&
+        Array.isArray(data.reports) && data.reports.length ? data.reports.slice(0, 2) : undefined;
+      const page = { stories: data.stories, next: data.next, delayed,
+        ...(arrivals ? { arrivals } : {}), ...(reports ? { reports } : {}) };
       return slice.view === "breaking" ? page : JSON.stringify(page);
     }
   }
@@ -162,11 +168,14 @@ export async function GET(request: Request) {
     if (result === null) return reject(503);
     // The publication window can end during a shared read or while cached.
     // Recheck each delivery without modifying the shared projection.
+    // Stamp the delivery after the shared read, including cache hits.
+    // The device clock may differ from the clock that admitted a story.
+    const now = Date.now();
+    const deliveryHeaders = { ...headers, "X-Alpha-News-Time": String(now) };
     if (typeof result !== "string") {
-      const now = Date.now();
-      return NextResponse.json({ ...result, stories: result.stories.filter(item => isCurrentAlert(item, now)) }, { headers });
+      return NextResponse.json({ ...result, stories: result.stories.filter(item => isCurrentAlert(item, now)) }, { headers: deliveryHeaders });
     }
-    return new NextResponse(result, { headers: { ...headers, "Content-Type": "application/json" } });
+    return new NextResponse(result, { headers: { ...deliveryHeaders, "Content-Type": "application/json" } });
   } catch {
     return reject(503);
   }

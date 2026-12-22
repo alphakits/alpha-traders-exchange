@@ -6,9 +6,9 @@ import type { Assessment } from "./types";
 export type BriefTopic = "volume"|"price"|"derivatives"|"peg"|"liquidation"|"rates"|"economy"|"politics"|"regulation"|"security"|"whale"|"flows"|"social"|"world"|"crypto"|"supply";
 export type BriefItem = {
   id:string; topic:BriefTopic; source:string; url:string; publishedAt:string;
-  title:string; severity:Assessment["severity"]; status?:Assessment["status"]; direction?:Assessment["direction"];
+  title:string; severity:Assessment["severity"]; lateArrival?:true; status?:Assessment["status"]; direction?:Assessment["direction"];
   score?:number; confidence?:Assessment["confidence"]; reaction?:{percent:number;seconds:number}; symbol?:string; value?:number;
-  side?:"long"|"short"; seconds?:number;
+  side?:"long"|"short"; seconds?:number; pegRecovered?:true;
 };
 export type MarketBrief = {stories:BriefItem[]; delayed:boolean};
 
@@ -23,7 +23,7 @@ const official = new Map([
 ]);
 const additional=new Map([["Swiss National Bank","snb.ch"],["European Commission","ec.europa.eu"],["US Treasury","home.treasury.gov"],
   ["UK OFSI","gov.uk"],["US Trade Representative","ustr.gov"],["HKMA speeches","hkma.gov.hk"],["HKMA releases","hkma.gov.hk"]]);
-const venues = new Map([["Binance spot","www.binance.com"],["Bybit","www.bybit.com"],["Kraken","api.kraken.com"]]);
+const venues = new Map([["Binance spot","www.binance.com"],["Bybit","www.bybit.com"],["Kraken","api.kraken.com"],["Gold API","api.gold-api.com"]]);
 export const memberNames=[...official.keys(),...additional.keys(),...venues.keys()];
 const fortnight=14*86400000;
 export type Candidate = {
@@ -78,9 +78,22 @@ export function memberStory(r:Candidate,now:number,weekly=false):BriefItem|null 
     if(move?.[1]===symbol&&Number.isFinite(+move[3])&&Number.isFinite(+move[4]))
       return {...base,topic:"price",symbol,value:(move[2]==="up"?1:-1)*Number(move[3]),seconds:Number(move[4])};
   }
-  if(r.category==="stablecoin"&&r.source==="Kraken"&&url.pathname==="/0/public/Trades"&&["USDT","USDC"].includes(symbol)&&
-    base.title.match(/^([A-Z0-9]+)\/USD peg deviation -?\d+(?:\.\d+)?%$/)?.[1]===symbol)
-    return {...base,topic:"peg",symbol,url:"https://api.kraken.com/0/public/Trades?pair="+symbol+"USD&count=1"};
+  if(r.category==="price"&&r.source==="Gold API"&&symbol==="XAU"&&url.pathname==="/price/XAU"){
+    // The adapter compares two gold observations no more than five minutes apart.
+    const move=base.title.match(/^XAU\/USD price (up|down) (\d+\.\d{2})% in (\d{1,3})s$/);
+    if(!move)return null;
+    const value=Number(move[2]),seconds=Number(move[3]);
+    if(!Number.isFinite(value)||value<0.2||seconds<1||seconds>300||(move[1]==="down"&&value>100))return null;
+    return {...base,topic:"price",symbol,value:move[1]==="up"?value:-value,seconds};
+  }
+  if(r.category==="stablecoin"&&r.source==="Kraken"&&url.pathname==="/0/public/Trades"&&["USDT","USDC"].includes(symbol)){
+    const link="https://api.kraken.com/0/public/Trades?pair="+symbol+"USD&count=1";
+    if(base.title===symbol+"/USD returned within 0.1% of peg")
+      return {...base,topic:"peg",symbol,url:link,pegRecovered:true};
+    const deviation=base.title.match(/^([A-Z0-9]+)\/USD peg deviation (-?\d+(?:\.\d+)?)%$/);
+    if(deviation?.[1]===symbol&&Number.isFinite(+deviation[2]))
+      return {...base,topic:"peg",symbol,url:link,value:+deviation[2]};
+  }
   if(r.category==="derivatives"&&r.source==="Bybit"&&url.pathname==="/v5/market/tickers"&&
     base.title.match(/^([A-Z0-9]+) perpetual (?:funding rate [+-]?\d+(?:\.\d+)?%|open interest (?:up|down) \d+(?:\.\d+)?% in \d+s)$/)?.[1]===symbol)
     return {...base,topic:"derivatives",symbol,url:"https://www.bybit.com/trade/usdt/"+symbol+"USDT"};

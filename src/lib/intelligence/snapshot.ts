@@ -1,6 +1,7 @@
+import { hasPlaceholderTime } from "./news-policy";
 import { workerLimits } from "./operations";
 import type { Pool } from "pg";
-import type { IntelEvent, Snapshot } from "./types";
+import type { IntelEvent, Snapshot, Quote, Health } from "./types";
 import { canBenchmark, observedBtc } from "./observed";
 import { visibleEvent } from "./store";
 import { browserPushConfiguration } from "../push-signing";
@@ -13,6 +14,11 @@ function ownerEvent({btcBaseline,btcFollowup,...event}:StoredEvent, now:number):
   // worker-recorded BTC quotes can establish an observation.
   delete event.observation;
   delete event.reaction;
+  if(hasPlaceholderTime(event.source,event.publishedAt)){
+    event.publishedAt=event.publishedAt!.slice(0,10);
+    event.latencyMs=null;
+    return event;
+  }
   if(event.kind==="social"||event.category==="social"){
     event.status="unconfirmed";
     event.confidence="low";
@@ -47,7 +53,9 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
   // Keep the five-minute headline counts separate from high-frequency
   // measurements and chain observations, which can hide slow news sources.
   const timed = `latency >= 0 and not (payload ? 'backfill')
-    and payload->>'category' in ('macro','news','security','regulation','politics')`;
+    and payload->>'category' in ('macro','news','security','regulation','politics')
+    and not (payload->>'source'='UN peace and security' and right(payload->>'publishedAt',13)='12:00:00.000Z')`;
+  const news = timed + " and payload->>'kind' in ('official','report')";
   const official = timed + " and payload->>'kind'='official'";
   const reports = timed + " and payload->>'kind'='report'";
   const data=await pool.query(`select
@@ -64,6 +72,9 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
     s.sensitivity, (s.owner_id=$6 and exists(select from alpha_intelligence.active_device)) as push,
     ${test} as push_test,
     (select jsonb_build_object('events',count(*),'samples',count(latency) filter (where not payload ? 'backfill'),
+      'newsSamples',count(*) filter(where ${news}),
+      'newsP50',percentile_disc(.50) within group (order by latency) filter(where ${news}),
+      'newsP95',percentile_disc(.95) within group (order by latency) filter(where ${news}),
       'officialTimed',count(*) filter (where ${official}),
       'officialTimely',count(*) filter (where ${official} and latency <= 300000),
       'reportsTimed',count(*) filter (where ${reports}),
@@ -88,7 +99,14 @@ export async function snapshot(pool:Pool, params:URLSearchParams, owner:string):
   const usage=r.usage_sample;
   const monthlyUsd=usage?.seconds>=60?Math.round((usage.rss/1e9*10+usage.vcpu*20)*100)/100:null;
   const now=Date.now();
-  return {events:events.slice(0,50).map(event=>ownerEvent(event,now)),next,quotes:r.quotes??[],calendar:r.calendar??[],health:r.health??[],
+  const quotes=(r.quotes??[]).map((quote:Quote)=>{
+    if(quote.source!=="FRED daily")return quote;
+    const provider=r.health?.find((h:Health)=>h.name==="FRED "+quote.symbol);
+    const age=now-Date.parse(provider?.lastSuccess??"");
+    return provider?.failures===0&&!provider.error&&age>=-10_000&&age<=3*3600_000
+      ? quote : {...quote,sourceDelayed:true};
+  });
+  return {events:events.slice(0,50).map(event=>ownerEvent(event,now)),next,quotes,calendar:r.calendar??[],health:r.health??[],
     sensitivity:r.sensitivity,push:!!r.push,vapidKey:browserPushConfiguration()?.publicKey??null,
     ...(owner && r.push && r.push_test ? {pushTest:r.push_test} : {}),
     stats:{...r.stats,limits:workerLimits(usage),workerAt:r.heartbeat?.toISOString()??null,bytes:Number(r.bytes),requests:r.requests,

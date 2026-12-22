@@ -17,9 +17,9 @@ const routes = new Map<string, Route>([
   ["BBC World", {kind:"report",category:"politics",topic:"world",host:"www.bbc.co.uk",path:bbc}],
   ["BBC Business", {kind:"report",category:"news",topic:"economy",host:"www.bbc.co.uk",path:bbc}],
   ["DW World", {kind:"report",category:"politics",topic:"world",host:"www.dw.com",
-    path:/^\/en\/[a-z\d-]+\/a-\d{7,9}$/}],
+    path:/^\/en\/[a-z\d-]+\/a-\d{7,9}\/?$/}],
   ["Al Jazeera", {kind:"report",category:"politics",topic:"world",host:"www.aljazeera.com",
-    path:/^\/(?:news|economy|opinions|features|video\/[a-z\d-]+)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+\/?$/}],
+    path:/^\/(?:(?:news|news\/liveblog|economy|opinions|features|video\/[a-z\d-]+)\/\d{4}\/\d{1,2}\/\d{1,2}\/[a-z\d-]+|video\/newsfeed\/\d{4}\/\d{1,2}\/\d{1,2}\/aje-onl-nf_[a-z\d-]+)\/?$/}],
   ["SlowMist", {kind:"report",category:"security",topic:"security",host:"slowmist.medium.com",
     path:/^\/[a-z\d-]+-[a-f\d]{12}$/}],
   ["Chainalysis", {kind:"report",category:"news",topic:"crypto",host:"www.chainalysis.com",
@@ -40,8 +40,9 @@ const routes = new Map<string, Route>([
 // token's six-decimal precision. Never include a raw wallet or inferred trade.
 const logSource = "PublicNode • Ethereum logs";
 const recoverySource = "dRPC • stablecoin supply";
+const sampledTransfers = "dRPC • Ethereum transfer sample";
 const transferSources = {USDC:"Blockscout • USDC transfers", USDT:"Blockscout • USDT transfers"};
-export const signalNames = [...routes.keys(), logSource, recoverySource, ...Object.values(transferSources)];
+export const signalNames = [...routes.keys(), logSource, recoverySource, sampledTransfers, ...Object.values(transferSources)];
 
 const quantity = String.raw`([1-9]\d{0,2}(?:,\d{3}){1,3}(?:\.\d{0,5}[1-9])?) (USDC|USDT)`;
 const label = String.raw`(?:Coinbase Prime|Crypto\.com|Bitvavo|Binance|Kraken)-labeled address`;
@@ -51,7 +52,7 @@ function onChain(row: Candidate, url: string): Pick<BriefItem,"topic"|"symbol"> 
   const symbol = row.symbol;
   if ((symbol !== "USDC" && symbol !== "USDT") || !/^https:\/\/eth\.blockscout\.com\/tx\/0x[\da-fA-F]{64}$/.test(url)) return null;
   const logs = row.source === logSource;
-  const transfers = row.source === transferSources[symbol];
+  const transfers = row.source === transferSources[symbol] || row.source === sampledTransfers;
   if (row.category === "flows" && row.kind === "report" && (logs || transfers)) {
     const match = flow.exec(row.title);
     if (match && match[2] === symbol && Number(match[1].replaceAll(",", "")) >= 100_000) return {topic:"flows", symbol};

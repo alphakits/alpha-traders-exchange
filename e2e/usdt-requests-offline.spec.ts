@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page, type Response, type TestInfo } from "@playwright/test";
 import sharp from "sharp";
 import { OFFLINE_ACCOUNTS, OFFLINE_HEADERS, OFFLINE_PASSWORD, seedOfflineFixture } from "../scripts/usdt-request-offline-fixture.mjs";
 import type { AlphaExchangeDb, PurchaseRequest } from "../src/types/alpha-exchange";
@@ -1328,11 +1328,23 @@ test("buyer can keep or cancel a request and then publish it again after the coo
   await page.getByRole("button", { name: "Cancel request", exact: true }).click();
   // A click only dispatches the mutation. Read the committed state after the
   // matching response, never race the browser's PATCH with the fixture GET.
-  const [cancellation] = await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === `${root}/${demand.id}`
-      && response.request().method() === "PATCH" && response.request().postDataJSON()?.action === "cancel", { timeout: 5_000 }),
-    page.getByRole("button", { name: "Confirm cancellation", exact: true }).click(),
-  ]);
+  // Observe fast responses before the click, but allow WebKit's stability
+  // checks to finish before spending the five-second network wait.
+  const cancellations: Response[] = [];
+  const captureCancellation = (response: Response) => {
+    if (new URL(response.url()).pathname === `${root}/${demand.id}`
+      && response.request().method() === "PATCH" && response.request().postDataJSON()?.action === "cancel") {
+      cancellations.push(response);
+    }
+  };
+  page.on("response", captureCancellation);
+  try {
+    await page.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+    await expect.poll(() => cancellations.length, { timeout: 5_000 }).toBe(1);
+  } finally {
+    page.off("response", captureCancellation);
+  }
+  const [cancellation] = cancellations;
   expect(cancellation.status(), await cancellation.text()).toBe(200);
   await expect(page.getByRole("button", { name: "Confirm cancellation", exact: true })).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Request cancelled." })).toHaveText("Request cancelled. Its publication still counts toward your 24-hour limit.");

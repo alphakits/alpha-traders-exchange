@@ -86,8 +86,15 @@ function vpnRanges(raw: string, v: 4 | 6) {
   const rows = raw.trim().split(/\r?\n/);
   const min = v === 4 ? 8000 : 450;
   const max = v === 4 ? 18000 : 1500;
-  if (rows.length < min || rows.length > max || rows.some(row =>
-    Number(row.split("/")[1]) < (v === 4 ? 16 : 28))) throw Error("Implausible VPN data");
+  // X4BNet/lists_vpn 3165d3b added these two exact IPv6 aggregates.
+  // Keep their entire address space in the blocklist. A different broad
+  // prefix (including a host-bit alias) or a repeated entry requires review.
+  const reviewed = new Set(["2601:2100::/25", "2601:2180::/27"]);
+  if (rows.length < min || rows.length > max || rows.some(row => {
+    const prefix = Number(row.split("/")[1]);
+    if (v === 4) return prefix < 16;
+    return prefix < 28 && !reviewed.delete(row);
+  })) throw Error("Implausible VPN data");
   const ranges = parseVpnRanges(raw, v);
   const coverage = ranges.reduce((sum, r) => sum + r.end - r.start + BigInt(1), BigInt(0));
   // Number of addresses in the reviewed December 12 snapshot for each family.

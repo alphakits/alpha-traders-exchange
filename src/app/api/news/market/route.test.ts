@@ -129,9 +129,109 @@ it("expires individual breaking stories during a shared read and on a hot cache 
     }
     vi.setSystemTime(start+2000);
     const cached=await GET(request("breaking"));
+    expect(cached.headers.get("X-Alpha-News-Time")).toBe(String(start+2000));
     expect(cached.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await cached.json()).toMatchObject({delayed:false,next:null,stories:[{id:rows[0].id}]});
     expect(query).toHaveBeenCalledOnce();
     expect(mocks.auth).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
 });
+
+it("never shares a cached Today supplement with an ordinary archive of the same dates",async()=>{
+  const db={query:vi.fn(async()=>({rows:[{current:true}]})),waitingCount:0,totalCount:1,idleCount:1};
+  mocks.auth.mockResolvedValue({user:{id:"member"}});mocks.pool.mockReturnValue(db);
+  const now=Date.now();
+  const url="week&start="+(now-420000)+"&end="+(now+85980000);
+  for(const view of [url+"&today=1",url,url+"&today=1"]){
+    expect((await GET(request(view))).status).toBe(200);
+  }
+  expect(db.query).toHaveBeenCalledTimes(2);
+  expect(mocks.auth).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the Today supplement, calendar health and gold filters consistent in PostgreSQL",async()=>{
+  const {PGlite}=await import("@electric-sql/pglite");
+  const pg=new PGlite();
+  try {
+    await pg.exec(`
+      create schema alpha_intelligence;
+      create table alpha_intelligence.runtime(heartbeat timestamptz);
+      create table alpha_intelligence.health(name text primary key,payload jsonb);
+      create table alpha_intelligence.events(id text primary key,detected timestamptz,latency bigint,payload jsonb);
+      create table alpha_intelligence.calendar(at timestamptz,payload jsonb);
+      insert into alpha_intelligence.runtime values(now());
+      insert into alpha_intelligence.health
+        select name,jsonb_build_object('failures',0,
+          'lastSuccess',to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          'nextAttempt',to_char((now()+interval '60 seconds') at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        from unnest(array['Binance spot stream','Bybit liquidations','BLS calendar','BEA calendar','ECB calendar',
+          'Federal Reserve calendar','UK ONS calendar','RBA calendar','Bank of Japan calendar']) name;
+    `);
+    const now=Date.now();
+    const ago=(time:number)=>new Date(now-time).toISOString();
+    const burst=Array.from({length:81},(_,i)=>({
+      source:"Binance spot",assets:["BTC"],kind:"measurement",status:"confirmed",category:"price",score:42,severity:"moderate",
+      headline:"BTC/USDT price up 0.45% in 32s",url:"https://www.binance.com/en/trade/BTC_USDT",publishedAt:ago(1000+i),
+    }));
+    const wire={source:"DW World",kind:"report",category:"politics",status:"developing",score:55,severity:"moderate",
+      headline:"Currency report",url:"https://www.dw.com/en/story/a-12345678/",publishedAt:ago(180_000)};
+    const events=[...burst,wire,{...wire,headline:"Late report",url:wire.url.replace("78/","79/"),publishedAt:ago(400_000)},
+      {...burst[0],source:"Gold API",assets:["XAU"],headline:"XAU/USD price up 0.45% in 90s",
+        url:"https://api.gold-api.com/price/XAU",publishedAt:ago(200_000)}];
+    await pg.query(`insert into alpha_intelligence.events
+      select lpad(to_hex(n),64,'0'), (p->>'detectedAt')::timestamptz,
+        round(extract(epoch from ((p->>'detectedAt')::timestamptz-(p->>'publishedAt')::timestamptz))*1000),p
+        from jsonb_array_elements($1::jsonb) with ordinality as data(p,n)`,
+      [JSON.stringify(events.map(item=>({...item,detectedAt:ago(500)})))]);
+    mocks.auth.mockResolvedValue({user:{id:"member"}});
+    const makePool=()=>mocks.pool.mockReturnValue({query:pg.query.bind(pg),waitingCount:0,totalCount:1,idleCount:1});
+    makePool();
+    const url="week&today=1&start="+(now-420_000)+"&end="+(now+85_980_000);
+    const get=async(view:string)=>{
+      const res=await GET(request(view));
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const first=await get(url);
+    expect(first.stories).toHaveLength(80);
+    expect(first.reports).toMatchObject([{title:"Currency report"}]);
+    expect(first.arrivals).toMatchObject([{title:"Late report",lateArrival:true}]);
+    expect(JSON.stringify(first)).not.toMatch(/detectedAt|historical|latency|timely/);
+    const second=await get(url+"&cursor="+first.next);
+    expect(second.stories).toHaveLength(4);
+    expect(second.next).toBeNull();
+    expect(second.reports).toBeUndefined();
+    const global=await get(url+"&topic=world");
+    expect(global.stories).toMatchObject([{source:"DW World"},{source:"Gold API"},{source:"DW World"}]);
+    expect(global.reports).toBeUndefined();
+    const crypto=await get(url+"&topic=crypto");
+    expect((await get(url+"&topic=crypto&cursor="+crypto.next)).stories).toMatchObject([{source:"Binance spot"}]);
+    expect((await get("calendar")).delayed).toBe(false);
+    expect((await get("context")).delayed).toBe(false);
+    await pg.exec("update alpha_intelligence.health set payload=payload||'{\"failures\":1}'::jsonb where name='BLS calendar'");
+    makePool(); // A new pool isolates this observation from the previous request cache.
+    expect((await get("calendar")).delayed).toBe(true);
+    expect((await get("context")).delayed).toBe(true);
+    expect((await get(url)).delayed).toBe(false);
+    await pg.exec(`
+      create table alpha_intelligence.quotes(symbol text primary key,at timestamptz,payload jsonb);
+      insert into alpha_intelligence.quotes
+        select name,now(),jsonb_build_object('symbol',name,'source','FRED daily','at',to_char(now()-interval '1 day','YYYY-MM-DD'),
+          'price',100,'currency',case when name='WTI' then 'USD' else 'pts' end)
+        from unnest(array['WTI','Nasdaq','S&P 500']) name;
+      insert into alpha_intelligence.health
+        select 'FRED Nasdaq',payload || '{"failures":0}'::jsonb from alpha_intelligence.health where name='BLS calendar'
+        union all select 'FRED S&P 500',payload from alpha_intelligence.health where name='ECB calendar';
+    `);
+    makePool();
+    const prices=await get("markets");
+    expect(prices.delayed).toBe(false);
+    expect(prices.quotes).toHaveLength(3);
+    expect(prices.quotes.filter((q:{sourceDelayed?:true})=>q.sourceDelayed)).toMatchObject([{symbol:"WTI"}]);
+    await pg.exec(`update alpha_intelligence.health set payload=payload||'{"failures":0,"lastSuccess":"2020-01-01T00:00:00.000Z"}'::jsonb
+      where name='FRED S&P 500';
+      update alpha_intelligence.health set payload=payload||'{"failures":1}'::jsonb where name='FRED Nasdaq'`);
+    makePool();
+    expect((await get("markets")).quotes.filter((q:{sourceDelayed?:true})=>q.sourceDelayed)).toHaveLength(3);
+  } finally {await pg.close();}
+},30_000);
