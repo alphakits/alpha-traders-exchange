@@ -76,6 +76,7 @@ describe("Trade Room message email scheduling", () => {
       message: { id: "message-1" },
       created: true,
       notificationRecipientUserId: "seller-1",
+      notificationRecipientUserIds: ["seller-1"],
       senderParticipantRole: "buyer",
       trade: { id: "purchase-1", tradeId: "TR-100" },
       metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
@@ -129,6 +130,55 @@ describe("Trade Room message email scheduling", () => {
     }));
   });
 
+  it.each(["eligible", "limited", "unavailable", "failed"] as const)(
+    "schedules the seller independently when the owner sends a message and the buyer is %s",
+    async (buyerOutcome) => {
+      mocks.requireApiUser.mockResolvedValueOnce({ user: { id: "owner-1", role: "owner", emailVerified: true } });
+      mocks.postTradeRoomMessage.mockResolvedValueOnce({
+        message: { id: "message-owner", message: "Private owner message" },
+        created: true,
+        notificationRecipientUserId: "buyer-1",
+        notificationRecipientUserIds: ["buyer-1", "seller-1"],
+        senderParticipantRole: "owner",
+        trade: { id: "purchase-1", tradeId: "TR-100" },
+        metrics: { totalMs: 1 },
+      });
+      if (buyerOutcome === "limited" || buyerOutcome === "unavailable") {
+        mocks.checkSharedRateLimit.mockResolvedValueOnce({
+          allowed: false, reason: buyerOutcome === "limited" ? "limit_reached" : "limiter_unavailable",
+        });
+      }
+      const deliverSeller = vi.fn(async () => {});
+      const deliverBuyer = vi.fn(async () => {
+        if (buyerOutcome === "failed") throw new Error("email provider unavailable");
+      });
+      mocks.prepareTradeRoomConversationEmail.mockImplementation(async ({ recipientUserId }: { recipientUserId: string }) =>
+        recipientUserId === "seller-1" ? deliverSeller : deliverBuyer);
+
+      const response = await POST(createMessageRequest("Private owner message"), routeContext());
+      expect(response.status).toBe(201);
+      expect(await response.text()).not.toContain("seller-1");
+      expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+      await runPostResponseTasks();
+
+      expect(mocks.checkSharedRateLimit.mock.calls.map(([input]) => input.identifier))
+        .toEqual(["purchase-1:buyer-1", "purchase-1:seller-1"]);
+      const targets = buyerOutcome === "eligible" || buyerOutcome === "failed" ? ["buyer-1", "seller-1"] : ["seller-1"];
+      expect(mocks.prepareTradeRoomConversationEmail.mock.calls).toEqual(targets.map(recipientUserId => [{
+        event: "trade_room_message", request: { id: "purchase-1", tradeId: "TR-100" },
+        senderUserId: "owner-1", senderRole: "owner", recipientUserId,
+        idempotencyKey: `trade-room-message:message-owner:${recipientUserId}`,
+      }]));
+      expect(deliverSeller).toHaveBeenCalledTimes(1);
+      expect(deliverBuyer).toHaveBeenCalledTimes(targets.length - 1);
+      if (buyerOutcome === "failed" || buyerOutcome === "unavailable") {
+        expect(mocks.logEvent).toHaveBeenCalledWith(buyerOutcome === "failed" ? "error" : "warn", expect.objectContaining({
+          reason: buyerOutcome === "failed" ? "post_commit_schedule_failed" : "burst_limiter_unavailable",
+        }));
+      }
+    },
+  );
+
   it("does not roll back a persisted message when preparing the email fails", async () => {
     mocks.checkSharedRateLimit
       .mockResolvedValueOnce({ allowed: true, retryAfterSeconds: 0, reason: null });
@@ -157,18 +207,22 @@ describe("Trade Room message email scheduling", () => {
       .mockReset()
       .mockResolvedValueOnce({
         message: { id: "message-a1" }, created: true, notificationRecipientUserId: "seller-1", senderParticipantRole: "buyer",
+        notificationRecipientUserIds: ["seller-1"],
         trade: { id: "trade-a", tradeId: "TR-A" }, metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
       })
       .mockResolvedValueOnce({
         message: { id: "message-a2" }, created: true, notificationRecipientUserId: "seller-1", senderParticipantRole: "buyer",
+        notificationRecipientUserIds: ["seller-1"],
         trade: { id: "trade-a", tradeId: "TR-A" }, metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
       })
       .mockResolvedValueOnce({
         message: { id: "message-b1" }, created: true, notificationRecipientUserId: "seller-1", senderParticipantRole: "buyer",
+        notificationRecipientUserIds: ["seller-1"],
         trade: { id: "trade-b", tradeId: "TR-B" }, metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
       })
       .mockResolvedValueOnce({
         message: { id: "message-a3" }, created: true, notificationRecipientUserId: "buyer-1", senderParticipantRole: "seller",
+        notificationRecipientUserIds: ["buyer-1"],
         trade: { id: "trade-a", tradeId: "TR-A" }, metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
       });
     let emailBurstAttempt = 0;
@@ -235,6 +289,7 @@ describe("Trade Room message email scheduling", () => {
       message: { id: "message-1" },
       created: false,
       notificationRecipientUserId: "seller-1",
+      notificationRecipientUserIds: [],
       senderParticipantRole: "buyer",
       trade: { id: "purchase-1", tradeId: "TR-100" },
       metrics: { totalMs: 1, readDbMs: 0, validationMs: 0, businessMs: 0, writeDbMs: 1, sseMs: 0 },
@@ -244,6 +299,7 @@ describe("Trade Room message email scheduling", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("X-Trade-Message-Replayed")).toBe("1");
+    expect(mocks.after).not.toHaveBeenCalled();
     expect(mocks.prepareTradeRoomConversationEmail).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ type TradeActionReminderSide = "buyer" | "seller";
 type TradeActionReminderPlan = {
   stage: TradeActionReminderState["stage"];
   actionStartedAt: string;
+  partialDeliveryId?: string;
   recipients: Array<{ side: TradeActionReminderSide; userId: string }>;
   title: MarketplaceEmailLocalizedText;
   message: MarketplaceEmailLocalizedText;
@@ -48,6 +49,42 @@ export function tradeActionReminderPlan(request: PurchaseRequest): TradeActionRe
     );
 
   const proposal = request.termsProposal;
+  // Reporting an actual delivery does not advance the underlying trade stage.
+  // Never resume the original transfer instructions from a delivery report.
+  if (proposal?.partialDelivery !== undefined) {
+    const stage = request.status;
+    if (!isFaceToFacePaymentMethod(request.paymentMethod)
+      || (stage !== "funds_received" && stage !== "usdt_release_pending" && stage !== "usdt_sent")
+      || proposal.kind !== "amount_correction" || !proposal.partialDelivery
+      || typeof proposal.partialDelivery !== "object" || Array.isArray(proposal.partialDelivery)
+      || typeof proposal.id !== "string" || !proposal.id.trim()
+      || (proposal.status !== "pending" && proposal.status !== "accepted")) return null;
+
+    const pending = proposal.status === "pending";
+    const createdAt = typeof proposal.createdAt === "string" && validReminderTimestamp(proposal.createdAt);
+    if (!createdAt || (pending && proposal.resolvedAt !== undefined)) return null;
+    const decisionAt = pending ? createdAt : typeof proposal.resolvedAt === "string" && validReminderTimestamp(proposal.resolvedAt);
+    if (!decisionAt || decisionAt < createdAt) return null;
+    // A later sent confirmation starts a new completion step and resets the claim.
+    const sentAt = !pending && stage === "usdt_sent"
+      ? validReminderTimestamp(request.usdtSentAt, latestTradeTimelineTimestamp(request, ["usdt_sent"]))
+      : null;
+    const actionStartedAt = sentAt && sentAt > decisionAt ? sentAt : decisionAt;
+    return {
+      stage, actionStartedAt, partialDeliveryId: proposal.id,
+      recipients: pending ? [{ side: "buyer", userId: request.buyerId }] : [{ side: "seller", userId: request.sellerId }],
+      title: { ar: "مراجعة التسليم الجزئي", en: "Partial delivery review" },
+      message: pending ? {
+        ar: `أبلغ البائع عن تسليم جزئي في الصفقة ${referenceLabel}. راجع المبلغين المذكورين في غرفة الصفقة وقارنهما بما استلمته وما دفعته.`,
+        en: `The seller reported a partial delivery for trade ${referenceLabel}. Review both reported amounts in the Trade Room against what you received and paid.`,
+      } : {
+        ar: `أكّد المشتري المبلغين في الصفقة ${referenceLabel}. راجع التفاصيل في غرفة الصفقة قبل إتمام الصفقة.`,
+        en: `The buyer confirmed both amounts for trade ${referenceLabel}. Review the details in the Trade Room before completing the trade.`,
+      },
+      priority: "normal",
+    };
+  }
+
   if ((request.status === "pending" || request.status === "accepted") && proposal?.status === "pending") {
     const actionStartedAt = validReminderTimestamp(proposal.createdAt);
     if (!actionStartedAt || (proposal.kind === "counter_offer" && request.status !== "pending")) return null;
@@ -206,7 +243,9 @@ export function tradeActionReminderPlan(request: PurchaseRequest): TradeActionRe
 }
 
 export function tradeActionReminderEmailKey(requestId: string, plan: TradeActionReminderPlan, side: TradeActionReminderSide, count: number) {
-  return ["trade-action-reminder", requestId, plan.stage, Date.parse(plan.actionStartedAt), side, count].join(":");
+  const key = ["trade-action-reminder", requestId, plan.stage, Date.parse(plan.actionStartedAt), side, count].join(":");
+  // An old seller instruction can have the same stage, timestamp and recipient.
+  return plan.partialDeliveryId ? `${key}:partial:${plan.partialDeliveryId}` : key;
 }
 
 export function isCurrentTradeActionReminderEmail(request: PurchaseRequest, userId: string, key: string) {

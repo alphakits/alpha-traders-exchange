@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { after } from "next/server";
-import { unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
+import { unpausedTradeReminderPushSql, unreadTradeChatPushSql } from "./trade-chat-push-eligibility";
 import type { Pool } from "pg";
 import type { MobileLocale, MobilePlatform } from "@alpha-traders/contracts";
 import { participantPushAlert } from "@/lib/trade-participant-alerts";
@@ -676,23 +676,28 @@ type EligiblePushRow = {
   locale: MobileLocale;
 };
 
+// Store revisions are UTC ISO strings from nowIso(). Keep this expression in
+// sync with the recovery index and JS key; notifications has no updated_at column.
+const NATIVE_PUSH_REVISION_SQL = "coalesce(nullif(btrim(notification.payload->>'updatedAt'), ''), notification.payload->>'createdAt')";
+
 // Critical transactional notifications intentionally survive the optional
 // in-app preference, matching forceInApp publication in the exchange store.
 // Historical feedback used category=trade; it must retain optional consent.
 const OPTIONAL_FEEDBACK_TITLES_SQL = OPTIONAL_FEEDBACK_TITLES.map(title => `'${title.replace(/'/g, "''")}'`).join(", ");
 const NATIVE_PUSH_RECIPIENT_FILTER = `recipient.payload->>'disabled' is distinct from 'true'
+  and notification.payload->'id' = to_jsonb(notification.id)
+  and notification.payload->'userId' = to_jsonb(notification.user_id)
   and (recipient.payload->'notificationPreferences'->>'inApp' is distinct from 'false'
        or (notification.category in ('trade', 'dispute', 'application')
            and lower(btrim(coalesce(notification.payload->>'title', ''))) not in (${OPTIONAL_FEEDBACK_TITLES_SQL})))
   and not notification.is_read
   and notification.payload->>'isRead' is distinct from 'true'
   and coalesce(notification.payload->>'state', 'unread') = 'unread'
+  and notification.payload->>'manualUnreadAt' is distinct from ${NATIVE_PUSH_REVISION_SQL}
   and notification.payload->>'whatsappChannelOnly' is distinct from 'true'
+  and ${unpausedTradeReminderPushSql("notification")}
   and ${unreadTradeChatPushSql("notification")}`;
 
-// Store revisions are UTC ISO strings from nowIso(). Keep this expression in
-// sync with the recovery index and JS key; notifications has no updated_at column.
-const NATIVE_PUSH_REVISION_SQL = "coalesce(nullif(btrim(notification.payload->>'updatedAt'), ''), notification.payload->>'createdAt')";
 // Session time also covers active subscriptions rebound before this fix was
 // deployed; they must not replay earlier history while waiting for registration.
 const PUSH_BINDING_CREATED_ISO_SQL = `to_char(greatest(push.created_at, session.created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;

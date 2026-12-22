@@ -568,9 +568,33 @@ test("buyer publishes, seller responds, buyer reviews and the canonical Trade Ro
     await buyerPage.reload(); await expect(buyerPage.getByTestId("trade-room-summary")).toBeVisible();
     await buyerPage.evaluate(() => window.scrollTo(0, 0));
     await buyerPage.screenshot({ path: testInfo.outputPath("trade-room-desktop.png"), fullPage: true });
-    await sellerPage.bringToFront();
-    // The seller must load the same pending purchase and notification preferences.
-    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(`/en/trade-room/${tradeId}`),
+    // Foregrounding the seller can refresh both the request and header. Complete
+    // both source-page reads before leaving, even if a cached link already exists.
+    const sellerRefresh = async (path: string) => {
+      const url = new URL(path, baseURL).href;
+      const request = await sellerPage.waitForRequest(candidate => candidate.method() === "GET"
+        && candidate.url() === url && candidate.frame() === sellerPage.mainFrame());
+      const response = await request.response();
+      expect(response?.status()).toBe(200);
+      return await response!.json() as unknown;
+    };
+    const [sellerDemand, sellerTrades] = await Promise.all([
+      sellerRefresh(`${root}/${demandId}`),
+      sellerRefresh("/api/alpha-exchange/seller/active-trades"),
+      sellerPage.bringToFront(),
+    ]);
+    const sellerId = stored.purchaseRequests[0].sellerId;
+    expect(sellerTrades).toMatchObject({ actorId: sellerId, trades: [] });
+    expect(sellerDemand).toMatchObject({
+      actorId: sellerId,
+      requests: [{ id: demandId, isMine: false, state: "matched", purchaseRequestId: tradeId,
+        offers: [{ id: expectedOfferId, isMine: true, state: "accepted" }] }],
+    });
+    const roomLink = sellerPage.getByTestId("request-card").getByRole("link", { name: "Open Trade Room", exact: true });
+    await expect(roomLink).toBeVisible();
+    const roomUrl = await roomLink.evaluate(link => (link as HTMLAnchorElement).href);
+    expect(roomUrl).toBe(new URL(`/en/trade-room/${tradeId}`, baseURL).href);
+    await browserErrorAudit.navigate(sellerPage, () => sellerPage.goto(roomUrl),
       tradeRoomNavigationFeeds(baseURL!, "seller", stored.purchaseRequests[0]));
     await expect(sellerPage.getByTestId("trade-room-summary")).toBeVisible();
     const accepted = await seller.request.patch(`/api/alpha-exchange/purchase-requests/${tradeId}`, { data: { status: "accepted", safetyAcknowledged: true } });

@@ -14,6 +14,7 @@ beforeEach(async () => {
   db = new PGlite();
   await db.exec(`create schema alpha_exchange;
     create table alpha_exchange.users(id text primary key,payload jsonb);
+    create table alpha_exchange.disputes(purchase_request_id text,status text);
     create table alpha_exchange.purchase_requests(id text primary key,buyer_id text,seller_id text,payload jsonb);
     create table alpha_exchange.sessions(token_hash text primary key,user_id text,expires_at timestamptz,created_at timestamptz not null default now());
     create table alpha_exchange.notifications(id text primary key,user_id text,is_read boolean,created_at timestamptz,payload jsonb);
@@ -49,8 +50,11 @@ describe("browser push delivery", () => {
     expect((await db.query<{ delivery_key: string }>("select delivery_key from alpha_exchange.browser_push_deliveries")).rows)
       .toEqual([{ delivery_key: expect.stringMatching(/^selected:/) }]);
   });
-  it("keeps the inbox notice while suppressing a browser push for a chat already read in the room", async () => {
-    const chat = { ...await notice("chat"), reason: "trade_room_message", eventKey: "trade-message:one:owner", relatedRequestId: "room" };
+  it.each([
+    ["trade_room_message", "trade-message:one:owner", "trade-message:two"],
+    ["trade_room_poke", "trade-poke:one", "trade-poke:two"],
+  ])("keeps the inbox notice while suppressing a browser push for a %s already read in the room", async (reason, eventKey, nextKey) => {
+    const chat = { ...await notice("chat"), reason, eventKey, relatedRequestId: "room" };
     await db.query("update alpha_exchange.notifications set payload=$1 where id='chat'", [JSON.stringify(chat)]);
     const message = { id: "one", senderUserId: "other", readByUserIds: ["user"] };
     await db.query("insert into alpha_exchange.purchase_requests values ('room','other','user',$1)", [JSON.stringify({ messages: [message] })]);
@@ -58,11 +62,45 @@ describe("browser push delivery", () => {
     expect(send).not.toHaveBeenCalled();
     expect((await db.query("select is_read from alpha_exchange.notifications where id='chat'")).rows).toEqual([{ is_read: false }]);
     // A newer unread message in the same room remains eligible.
-    chat.eventKey = "trade-message:two";
+    chat.eventKey = nextKey;
     await db.query("update alpha_exchange.notifications set payload=$1 where id='chat'", [JSON.stringify(chat)]);
     await db.query("update alpha_exchange.purchase_requests set payload=$1", [JSON.stringify({ messages: [message,
       { id: "two", senderUserId: "other", readByUserIds: [] }] })]);
     expect(await drainBrowserPush()).toEqual({ sent: 1 });
+  });
+  it("blocks unarchived action reminders only for the disputed room, leaving its chat eligible", async () => {
+    await db.exec(`insert into alpha_exchange.disputes values ('paused','open'),('resolved','resolved');
+      insert into alpha_exchange.purchase_requests values
+        ('paused','other','user','{"messages":[{"id":"one","senderUserId":"other","readByUserIds":[]}]}'),
+        ('resolved','other','user','{}'),('unrelated','other','user','{}')`);
+    for (const id of ["paused", "resolved", "unrelated", "chat"]) {
+      const payload = { ...await notice(id), category: "trade", relatedRequestId: id === "chat" ? "paused" : id,
+        title: id === "chat" ? "New Trade Room message" : "Action Required on Your Trade",
+        reason: id === "chat" ? "trade_room_message" : "automatic_trade_action_reminder",
+        eventKey: id === "chat" ? "trade-message:one" : `trade-action:${id}:funds_received:stage:user:claim` };
+      await db.query("update alpha_exchange.notifications set payload=$1 where id=$2", [JSON.stringify(payload), id]);
+    }
+    expect(await drainBrowserPush()).toEqual({ sent: 3 });
+    expect(send.mock.calls.map((call: unknown[]) => JSON.parse(String(call[1])).notificationId).sort()).toEqual(["chat", "resolved", "unrelated"]);
+    expect(await deliverBrowserPushNotification({ userId: "user", notificationId: "paused" })).toEqual({ sent: 0 });
+    expect((await db.query("select count(*)::int as claims from alpha_exchange.browser_push_deliveries")).rows).toEqual([{ claims: 3 }]);
+  });
+  it("does not replay a manual unread revision but pushes the next coalesced message once", async () => {
+    const saved = await notice("chat");
+    const chat = { ...saved, category: "trade", reason: "trade_room_message", eventKey: "trade-message:one", relatedRequestId: "room" };
+    const messages = ["one", "two"].map(id => ({ id, senderUserId: "other", readByUserIds: [] }));
+    await db.query("insert into alpha_exchange.purchase_requests values ('room','other','user',$1)", [JSON.stringify({ messages })]);
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify(chat)]);
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    const manualUnreadAt = new Date(Date.parse(saved.createdAt) + 1).toISOString();
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify({ ...chat, updatedAt: manualUnreadAt, manualUnreadAt })]);
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    const updatedAt = new Date(Date.parse(manualUnreadAt) + 1).toISOString();
+    await db.query("update alpha_exchange.notifications set payload=$1", [JSON.stringify({ ...chat, eventKey: "trade-message:two", updatedAt })]);
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][1])).toMatchObject({ notificationId: chat.id, notificationRevision: updatedAt });
   });
   it("rejects missing scope before touching storage or attempting global recovery", () => {
     const pool = state.pool as { query: (...args: unknown[]) => Promise<unknown> };
@@ -97,13 +135,18 @@ describe("browser push delivery", () => {
     expect(await targeted).toEqual({ sent: 1 });
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it.each(["logout", "preference", "revision", "recipient"])("rechecks scoped delivery after a %s change while claiming", async reason => {
+  it.each(["logout", "preference", "revision", "recipient", "dispute"])("rechecks scoped delivery after a %s change while claiming", async reason => {
     await notice("selected");
+    if (reason === "dispute") {
+      await db.exec(`insert into alpha_exchange.purchase_requests values ('room','other','user','{}');
+        update alpha_exchange.notifications set payload=payload||'{"category":"trade","reason":"automatic_trade_action_reminder","relatedRequestId":"room"}'::jsonb`);
+    }
     const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
     const original = pool.query;
     pool.query = async (sql, args) => {
       const result = await original(sql, args);
       if (sql.includes("insert into alpha_exchange.browser_push_deliveries")) {
+        if (reason === "dispute") await db.exec("insert into alpha_exchange.disputes values ('room','open')");
         if (reason === "logout") await db.exec("delete from alpha_exchange.sessions");
         if (reason === "preference") await db.exec(`update alpha_exchange.users set payload='{"notificationPreferences":{"browserPush":false}}'`);
         if (reason === "revision") await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify({ updatedAt: new Date(Date.now() + 1000).toISOString() })]);
@@ -113,6 +156,37 @@ describe("browser push delivery", () => {
     };
     expect(await deliverBrowserPushNotification({ userId: "user", notificationId: "selected" })).toEqual({ sent: 0 });
     expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps conflicting identities and read payloads out of the browser recovery limit", async () => {
+    const current = await notice("valid");
+    // All invalid rows would sort ahead of the valid legacy notice with no state field.
+    await db.exec("update alpha_exchange.notifications set payload=payload-'state'");
+    for (let i = 0; i < 30; i++) {
+      const id = "bad-" + i;
+      const conflict = [{ userId: "other" }, { id: "another-" + i }, { state: "read" }, { isRead: true }][i % 4];
+      const payload = { ...current, id, priority: "high", ...conflict };
+      await db.query("insert into alpha_exchange.notifications values($1,'user',false,now(),$2)", [id, JSON.stringify(payload)]);
+    }
+    expect(await drainBrowserPush()).toEqual({ sent: 1 });
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][1])).toMatchObject({ notificationId: current.id, userId: "user" });
+    expect((await db.query("select * from alpha_exchange.browser_push_deliveries")).rows).toHaveLength(1);
+  });
+  it.each([{ userId: "other" }, { isRead: true }, { state: "read" }])("rechecks the global browser claim after a payload change %j", async change => {
+    await notice();
+    const pool = state.pool as { query: (sql: string, args?: unknown[]) => Promise<unknown> };
+    const original = pool.query;
+    pool.query = async (sql, args) => {
+      const result = await original(sql, args);
+      if (sql.includes("insert into alpha_exchange.browser_push_deliveries")) {
+        await db.query("update alpha_exchange.notifications set payload=payload||$1::jsonb", [JSON.stringify(change)]);
+      }
+      return result;
+    };
+    expect(await drainBrowserPush()).toEqual({ sent: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect((await db.query("select status from alpha_exchange.browser_push_deliveries")).rows).toEqual([{ status: "skipped" }]);
   });
   it("sends a real committed notice once, using an internal Arabic destination and private copy", async () => {
     const n=await notice();
