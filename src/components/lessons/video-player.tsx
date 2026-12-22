@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { useLocale } from "next-intl";
 import type { LessonAsset } from "@/types/academy";
@@ -72,34 +72,77 @@ export function VideoPlayer({
   const embedUrl = useMemo(() => buildEmbedUrl(asset, resolvedVideoUrl), [asset, resolvedVideoUrl]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSyncedRef = useRef(0);
+  const restored = useRef(false);
+  const pending = useRef<{ seconds: number; rate: number } | null>(null);
+  const retryAt = useRef<number | null>(null);
+  const waitingAt = useRef(0);
+  const reportError = useRef(onVideoError);
+  useEffect(() => { reportError.current = onVideoError; }, [onVideoError]);
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const hasVideoSource = Boolean(resolvedVideoUrl.trim());
   const isSelfHosted = asset.videoProvider === "self-hosted" || asset.videoProvider === "supabase" || asset.videoProvider === "cloudflare-r2";
 
-  useEffect(() => {
-    if (!isSelfHosted || !videoRef.current || !initialTimeSeconds) return;
-    const boundedTime = Math.max(0, initialTimeSeconds);
-    if (Math.abs(videoRef.current.currentTime - boundedTime) > 1) {
-      videoRef.current.currentTime = boundedTime;
+  // Saved progress arrives after hydration. Never seek again on a progress save.
+  const restore = useCallback((video: HTMLVideoElement) => {
+    const resume = pending.current;
+    if (!resume && (restored.current || !initialTimeSeconds || video.currentTime > 0)) return;
+    const seconds = resume && (restored.current || resume.seconds > 0) ? resume.seconds : initialTimeSeconds;
+    pending.current = null;
+    restored.current = true;
+    if (Number.isFinite(seconds) && seconds > 0 && (!Number.isFinite(video.duration) || seconds < video.duration)) {
+      video.currentTime = seconds;
+      lastSyncedRef.current = seconds;
     }
-  }, [initialTimeSeconds, isSelfHosted]);
+    if (resume) video.playbackRate = resume.rate;
+  }, [initialTimeSeconds]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video?.readyState && !pending.current) restore(video);
+  }, [restore]);
+
+  const retry = useCallback((video: HTMLVideoElement) => {
+    pending.current ??= { seconds: video.currentTime, rate: video.playbackRate };
+    retryAt.current = pending.current.seconds;
+    setHasError(false);
+    setIsLoading(true);
+    setReloadKey(value => value + 1);
+    video.load();
+    // Keep the play call in the Retry button's gesture for mobile Safari.
+    void video.play().catch(() => {
+      if (video.paused && !video.error) setIsLoading(false);
+    });
+  }, []);
 
   useEffect(() => {
     setIsLoading(hasVideoSource && (!isSelfHosted || !videoRef.current?.readyState));
     setHasError(false);
-  }, [embedUrl, hasVideoSource, isSelfHosted, reloadKey]);
+  }, [embedUrl, hasVideoSource, isSelfHosted]);
 
   useEffect(() => {
     if (!hasVideoSource || !isLoading || hasError) return;
+    const video = videoRef.current;
     const timer = window.setTimeout(() => {
+      if (video) {
+        // Mobile browsers can defer metadata until a tap. Leave controls available.
+        // A seek during recovery changes currentTime even when no frames arrived.
+        if (video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+          setIsLoading(false);
+          return;
+        }
+        if (retryAt.current === null && !document.hidden) {
+          retry(video);
+          return;
+        }
+      }
       setHasError(true);
       setIsLoading(false);
-      onVideoError?.();
-    }, isSelfHosted ? 20000 : 12000);
+      reportError.current?.();
+    }, 12000);
     return () => window.clearTimeout(timer);
-  }, [embedUrl, hasError, hasVideoSource, isLoading, isSelfHosted, onVideoError, reloadKey]);
+  }, [embedUrl, hasError, hasVideoSource, isLoading, retry, reloadKey]);
 
   if (!hasVideoSource) {
     return (
@@ -115,7 +158,7 @@ export function VideoPlayer({
   return (
     <div className="relative h-full w-full bg-black">
       {isLoading ? (
-        <div className="absolute inset-0 z-10 grid place-items-center bg-black/55 text-sm text-[#9CA3AF]">
+        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-black/55 text-sm text-[#9CA3AF]">
           <div className="flex items-center gap-2">
             <Loader2 className="h-4 w-4 animate-spin text-[#C9A227]" />
             <span>{isAr ? "جاري تحميل الفيديو..." : "Loading video..."}</span>
@@ -133,11 +176,11 @@ export function VideoPlayer({
             <button
               type="button"
               onClick={() => {
-                setHasError(false);
-                setIsLoading(true);
-                if (isSelfHosted) {
-                  videoRef.current?.load();
+                if (videoRef.current) {
+                  retry(videoRef.current);
                 } else {
+                  setHasError(false);
+                  setIsLoading(true);
                   setReloadKey((value) => value + 1);
                 }
               }}
@@ -152,6 +195,7 @@ export function VideoPlayer({
       {isSelfHosted ? (
         <video
           ref={videoRef}
+          src={resolvedVideoUrl}
           poster={poster}
           className="block h-full w-full bg-black object-contain"
           controls
@@ -159,43 +203,61 @@ export function VideoPlayer({
           preload="metadata"
           playsInline
           onPlaying={() => {
+            restored.current = true;
             setIsLoading(false);
             setHasError(false);
             onVideoPlay();
           }}
           onWaiting={(event) => {
+            waitingAt.current = event.currentTarget.currentTime;
             if (!event.currentTarget.paused) setIsLoading(true);
           }}
-          onPause={() => setIsLoading(false)}
+          onSeeked={(event) => { waitingAt.current = event.currentTarget.currentTime; }}
+          onPause={(event) => {
+            if (!pending.current || event.currentTarget.paused) setIsLoading(false);
+          }}
           onCanPlay={() => setIsLoading(false)}
-          onLoadedMetadata={() => {
-            setIsLoading(false);
+          onLoadedMetadata={(event) => {
+            restore(event.currentTarget);
+            if (event.currentTarget.paused) setIsLoading(false);
             setHasError(false);
           }}
-          onLoadedData={() => {
-            setIsLoading(false);
+          onLoadedData={(event) => {
+            if (event.currentTarget.paused) setIsLoading(false);
             setHasError(false);
           }}
-          onError={() => {
+          onError={(event) => {
+            const video = event.currentTarget;
+            if (video.error?.code === 2 && !video.paused && retryAt.current === null && !document.hidden) {
+              retry(video);
+              return;
+            }
             setHasError(true);
             setIsLoading(false);
             onVideoError?.();
           }}
           onEnded={() => {
+            lastSyncedRef.current = 0;
+            retryAt.current = null;
             setHasError(false);
             setIsLoading(false);
             onVideoComplete();
           }}
           onTimeUpdate={(event) => {
-            if (!onVideoTimeUpdate) return;
+            if (pending.current || event.currentTarget.ended) return;
             const seconds = event.currentTarget.currentTime;
+            // WebKit can keep HAVE_CURRENT_DATA and omit a second playing
+            // event after a successful seek. Moving frames also end the wait.
+            if (isLoading && !event.currentTarget.seeking && !event.currentTarget.paused
+              && event.currentTarget.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+              && seconds > waitingAt.current + 0.1) setIsLoading(false);
+            if (retryAt.current !== null && seconds >= retryAt.current + 30) retryAt.current = null;
+            if (!onVideoTimeUpdate) return;
             if (Math.abs(seconds - lastSyncedRef.current) < 5) return;
             lastSyncedRef.current = seconds;
             onVideoTimeUpdate(seconds);
           }}
-        >
-          <source src={resolvedVideoUrl} type="video/mp4" />
-        </video>
+        />
       ) : (
         <iframe
           key={`${embedUrl}-${reloadKey}`}

@@ -14,8 +14,21 @@ async function loadResolver(env: {
 
 describe("lesson video URLs", () => {
   afterEach(() => {
+    vi.doUnmock("@/data/lesson-streams.json");
     vi.unstubAllEnvs();
     vi.resetModules();
+  });
+
+  it("uses verified streams for packaged lessons only, including resources", async () => {
+    const stream = "/files/course/lesson-2-candles.mp4?stream=abcdef1234567890";
+    vi.doMock("@/data/lesson-streams.json", () => ({ default: { "/lesson-2-candles.mp4": stream } }));
+    const {resolveLessonVideoUrl, resolveLessonResourceUrl} = await loadResolver({ lessonBase: "https://media.example.test" });
+    expect(resolveLessonVideoUrl("/lesson-2-candles.mp4")).toBe(stream);
+    expect(resolveLessonResourceUrl("/files/course/lesson-2-candles.mp4")).toBe(stream);
+    expect(resolveLessonVideoUrl("/lesson-9-new.mp4")).toBe("https://media.example.test/lesson-9-new.mp4");
+    const external = "https://other.example.test/lesson-2-candles.mp4?source=external";
+    expect(resolveLessonVideoUrl(external)).toBe(external);
+    expect(resolveLessonResourceUrl("/files/course/notes.pdf")).toBe("/files/course/notes.pdf");
   });
 
   it("uses the explicit lesson video base when configured", async () => {

@@ -1,3 +1,9 @@
+import bundledStreams from "@/data/lesson-streams.json";
+
+// Only the Railway image has a nonempty map. Other builds keep their configured media origin.
+const lessonStreams: Record<string, string> = bundledStreams;
+export const lessonStreamRevision = Object.values(lessonStreams).map(url => url.split("?stream=")[1]).join("-");
+
 function normalizeBaseUrl(value: string | undefined) {
   return (value ?? "").trim().replace(/\/+$/, "");
 }
@@ -52,6 +58,7 @@ export function resolveLessonVideoUrl(url: string) {
   }
 
   const normalizedPath = toSupabaseRelativePath(url);
+  if (Object.hasOwn(lessonStreams, normalizedPath)) return lessonStreams[normalizedPath];
   if (!normalizedPath.startsWith("/")) {
     return normalizedPath;
   }

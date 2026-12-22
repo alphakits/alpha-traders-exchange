@@ -17,13 +17,14 @@ import {
   lessons,
 } from "@/lib/content";
 import { resolveLessonPdfSource } from "@/lib/lesson-pdf";
-import { resolveLessonResourceUrl, resolveLessonVideoUrl } from "@/lib/lesson-video";
+import { lessonStreamRevision, resolveLessonResourceUrl, resolveLessonVideoUrl } from "@/lib/lesson-video";
 import type { Course, Lesson } from "@/types/academy";
 
 const PUBLIC_SITE_ORIGIN = "https://www.alphatraders.co.il";
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
 export const MOBILE_ACADEMY_CONTENT_REVISION = [
+  lessonStreamRevision,
   lessons.length,
   ...lessons.map((lesson) => lesson.updatedAt ?? `${lesson.id}:${lesson.order}`),
 ].join("|");
