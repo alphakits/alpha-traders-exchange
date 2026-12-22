@@ -19,6 +19,7 @@ RUN npm ci --include=dev
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=2 src/__tests__/lesson-video.test.ts src/components/lessons/video-player.test.tsx
 RUN cp lesson-streams.json src/data/lesson-streams.json
 RUN node --test scripts/test-production-readiness.mjs
+RUN node --test scripts/test-pin-screening-revisions.mjs
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 TZ=UTC node node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 --no-file-parallelism src/__tests__/commission-scan-snapshot.test.ts
 
 # Exercise trusted ingress, VPN classification and sign-in protection before promotion.
@@ -79,6 +80,10 @@ RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 node 
 # Release evidence: verified production CI plus local focused and native checks.
 RUN env -i PATH=/usr/local/bin:/usr/bin:/bin CI=1 NODE_ENV=test NO_COLOR=1 \
     node --test scripts/test-container-web-tests.mjs
+
+# Capture only public revision metadata after tests. Stale cached layers are
+# harmless because runtime checks the original observation and source dates.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin node scripts/pin-screening-revisions.mjs
 
 # Required browser-public build inputs. Supply the isolated auth project and
 # preview origin during staging; never pass server credentials as build args.

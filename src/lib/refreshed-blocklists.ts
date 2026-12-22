@@ -1,6 +1,7 @@
 import "server-only";
 import { isPublicClientIp, normalizeClientIp } from "./client-ip";
 import { logEvent } from "./structured-logging";
+import buildPins from "./screening-build-pins.json";
 import {
   inVpnRanges, parseVpnRanges, screenTemporaryNetwork, fallbackExpiry,
 } from "./temporary-network-blocklists";
@@ -22,20 +23,35 @@ let pending: Promise<void> | undefined;
 let retryAt = 0;
 let failures = 0;
 
+// Only transport failures are eligible for a recently observed revision.
+// Never fall back on malformed metadata, an older commit or rejected data.
+class SourceUnavailable extends Error {}
+
 // Only public, fixed sources. No incoming request data, credentials or redirects.
-async function read(url: string, limit: number, signal: AbortSignal, rawApi = false) {
-  const response = await fetch(url, {
-    signal, redirect: "error", credentials: "omit", cache: "no-store",
-    headers: { "User-Agent": "AlphaTraders-list-refresh/1",
-      ...(rawApi ? { Accept: "application/vnd.github.raw+json" } : {}) },
-  });
+async function read(url: string, limit: number, signal: AbortSignal, rawApi = false, metadata = false) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal, redirect: metadata ? "manual" : "error", credentials: "omit", cache: "no-store",
+      headers: { "User-Agent": "AlphaTraders-list-refresh/1",
+        ...(rawApi ? { Accept: "application/vnd.github.raw+json" } : {}) },
+    });
+  } catch {
+    throw new SourceUnavailable(signal.aborted ? "timeout" : "transport");
+  }
+  if (response.type === "opaqueredirect" || response.redirected) throw Error("Unexpected redirect");
+  if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0"))
+    throw new SourceUnavailable("rate_limit");
+  if (response.status >= 500 && response.status < 600) throw new SourceUnavailable("upstream_5xx");
   if (response.status !== 200 || !response.body) throw Error("Source unavailable");
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let result = "";
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch(() => {
+        throw new SourceUnavailable(signal.aborted ? "timeout" : "transport");
+      });
       if (done) return result + decoder.decode();
       limit -= value.byteLength;
       if (limit < 0) throw Error("Source too large");
@@ -50,14 +66,44 @@ function checkTime(value: number) {
   return value;
 }
 
-async function revision(repository: typeof VPN | typeof TOR, path: string, signal: AbortSignal) {
+type Repository = typeof VPN | typeof TOR;
+type Pin = { sha: string; date: number; checkedAt: number };
+function recentPin(repository: Repository) {
+  const pin = (buildPins as Partial<Record<Repository, Pin>>)[repository];
+  const now = Date.now();
+  if (current || !pin || typeof pin.sha !== "string" || !/^[0-9a-f]{40}$/.test(pin.sha)
+      || !Number.isSafeInteger(pin.checkedAt) || !Number.isSafeInteger(pin.date)
+      || pin.checkedAt > now || now - pin.checkedAt >= 2 * HOUR
+      || pin.date > pin.checkedAt || now - pin.date >= 24 * HOUR) return;
+  return pin;
+}
+
+async function revision(repository: Repository, path: string, signal: AbortSignal) {
   const url = "https://api.github.com/repos/" + repository + "/commits?path=" + encodeURIComponent(path) + "&per_page=1";
-  const data = JSON.parse(await read(url, 65536, signal));
+  const backup = recentPin(repository);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal.aborted) throw Error("Cancelled");
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = backup ? setTimeout(cancel, 8000) : undefined;
+  let raw: string;
+  try {
+    raw = await read(url, 65536, controller.signal, false, true);
+  } catch (error) {
+    if (signal.aborted || !(error instanceof SourceUnavailable) || !backup || !recentPin(repository)) throw error;
+    return { repository, sha: backup.sha, date: backup.date, fallback: error.message };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
+  const data = JSON.parse(raw);
   const sha = data?.[0]?.sha;
-  if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) throw Error("Invalid revision");
+  if (!Array.isArray(data) || data.length !== 1 || typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
+    throw Error("Invalid revision");
+  const date = checkTime(Date.parse(data[0].commit.committer.date));
+  if (backup && date < backup.date) throw Error("Older source");
   return {
-    repository, sha,
-    date: checkTime(Date.parse(data[0].commit.committer.date)),
+    repository, sha, date, fallback: null,
   };
 }
 
@@ -146,20 +192,26 @@ async function update() {
     const candidate = { vpn4: vpnRanges(v4, 4), vpn6: vpnRanges(v6, 6),
       tor: new Set([...tor4, ...tor6]), vpnDate, torDate, until };
     if (until <= Date.now()) throw Error("Expired during refresh");
+    const pinned = !!(vpn.fallback || tor.fallback);
+    if (pinned && ((vpn.fallback && !recentPin(VPN)) || (tor.fallback && !recentPin(TOR))
+        || until - Date.now() <= 24 * HOUR)) throw Error("Insufficient freshness");
     current = candidate;
     failures = 0;
-    retryAt = Math.min(until, Date.now() + HOUR);
+    retryAt = Math.min(until, Date.now() + (pinned ? 300_000 : HOUR));
     const nearExpiry = until - Date.now() <= 24 * HOUR;
-    logEvent(nearExpiry ? "warn" : "info", { event: "screening_list_refresh", outcome: "success",
-      reason: nearExpiry ? "expires_soon" : "verified", metadata: { validUntil: new Date(until).toISOString() } });
-  } catch {
+    logEvent(nearExpiry || pinned ? "warn" : "info", { event: "screening_list_refresh", outcome: "success",
+      reason: nearExpiry ? "expires_soon" : "verified", metadata: { validUntil: new Date(until).toISOString(),
+        ...(pinned ? { revisionSource: "build_pin", vpnFallback: vpn.fallback, torFallback: tor.fallback } : {}) } });
+  } catch (error) {
     const now = Date.now();
     const availableUntil = current && current.until > now ? current.until : 0;
     const backoff = Math.min(300_000, 10_000 * (2 ** Math.min(failures++, 5)));
     // At startup retry within the rollout window even if an old bundle is present.
     retryAt = availableUntil > now ? Math.min(availableUntil, now + 300_000) : now + backoff;
     logEvent("error", { event: "screening_list_refresh", outcome: "failed", reason: "refresh_unavailable",
-      metadata: { phase: signal.aborted ? "timeout" : phase, validUntil: current ? new Date(current.until).toISOString() : null } });
+      metadata: { phase: signal.aborted ? "timeout" : phase,
+        ...(error instanceof SourceUnavailable ? { failureClass: error.message } : {}),
+        validUntil: current ? new Date(current.until).toISOString() : null } });
   } finally {
     clearTimeout(timeout);
     controller.abort();

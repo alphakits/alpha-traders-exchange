@@ -2,10 +2,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { VPN4, VPN6, TOR4, TOR6 } from "./temporary-network-snapshot";
+const pinStore = vi.hoisted(() => ({} as Record<string, unknown>));
+vi.mock("./screening-build-pins.json", () => ({ default: pinStore }));
 
 const HOUR = 3600000;
 const deadline = Date.parse("2026-12-13T10:00:00Z");
 const sha = "a".repeat(40);
+function pinSources(overrides: Record<string, unknown> = {}) {
+  for (const key of ["X4BNet/lists_vpn", "fschaefer/tor-exits"]) {
+    pinStore[key] = { sha, date: deadline - 12 * HOUR, checkedAt: deadline - 60000, ...overrides };
+  }
+}
 const source = { vpn: VPN4, vpn6: VPN6, date: deadline - 12 * HOUR, status: "ok", tor: TOR6 };
 const feed = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => {
   if (url.includes("/commits?")) return Response.json([{ sha, commit: { committer: { date: new Date(source.date).toISOString() } } }]);
@@ -19,6 +26,7 @@ const feed = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async
   throw Error("Unknown source");
 });
 beforeEach(() => {
+  for (const key of Object.keys(pinStore)) delete pinStore[key];
   vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(deadline);
   vi.stubGlobal("fetch", feed); feed.mockClear();
   vi.stubEnv("ALPHA_NETWORK_ACCESS_PROVIDER", "refreshed-blocklists");
@@ -33,6 +41,91 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
 const request = (ip = "8.8.8.8") => new NextRequest("https://www.alphatraders.co.il/ar/usdt-exchange", {
   headers: { "x-real-ip": ip, cookie: "dummy=session-test" },
 });
+it("survives metadata transport errors on boot and rechecks both live sources in five minutes", async () => {
+  pinSources();
+  feed.mockResolvedValueOnce(new Response(null, { status: 429 })).mockRejectedValueOnce(Error("private failure text"));
+  const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+  expect(await Promise.all([refreshedScreeningReady(), refreshedScreeningReady()])).toEqual([true, true]);
+  expect(feed).toHaveBeenCalledTimes(7);
+  expect(console.warn).toHaveBeenCalledWith("[structured-log]", expect.objectContaining({
+    outcome: "success",
+    metadata: expect.objectContaining({ revisionSource: "build_pin", vpnFallback: "rate_limit", torFallback: "transport" }),
+  }));
+  expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("private failure text");
+  vi.setSystemTime(deadline + 300_000);
+  const tasks: Promise<void>[] = [];
+  expect(await refreshedScreeningReady({ waitUntil: t => tasks.push(t) })).toBe(true);
+  await Promise.all(tasks);
+  expect(feed).toHaveBeenCalledTimes(14);
+  expect(console.info).toHaveBeenCalledWith("[structured-log]", expect.objectContaining({ reason: "verified" }));
+});
+
+it("keeps live metadata authoritative and never consults pins on a warm refresh", async () => {
+  pinSources();
+  const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+  expect(await refreshedScreeningReady()).toBe(true);
+  expect(console.warn).not.toHaveBeenCalled();
+  vi.setSystemTime(deadline + HOUR);
+  feed.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const tasks: Promise<void>[] = [];
+  expect(await refreshedScreeningReady({ waitUntil: t => tasks.push(t) })).toBe(true);
+  await Promise.all(tasks);
+  expect(feed).toHaveBeenCalledTimes(9);
+  expect(console.error).toHaveBeenCalledWith("[structured-log]", expect.objectContaining({
+    metadata: expect.objectContaining({ phase: "metadata", failureClass: "upstream_5xx" }),
+  }));
+});
+
+it("aborts a stalled metadata request before downloading the pinned live files", async () => {
+  pinSources();
+  feed.mockImplementationOnce(async (_url, init) => new Promise<Response>((_ok, fail) => {
+    init?.signal?.addEventListener("abort", () => fail(Error("aborted")), { once: true });
+  }));
+  const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+  const outcome = refreshedScreeningReady();
+  await vi.advanceTimersByTimeAsync(8001);
+  expect(await outcome).toBe(true);
+  expect(feed).toHaveBeenCalledTimes(7);
+});
+
+it.each([
+  { checkedAt: deadline - 2 * HOUR }, { checkedAt: deadline + 1 },
+  { date: deadline - 24 * HOUR }, { date: deadline + 1000 },
+  { sha: "main" }, { date: "bad" },
+])("refuses a stale, future or invalid pin %#", async overrides => {
+  pinSources(overrides);
+  feed.mockRejectedValueOnce(Error("offline"));
+  const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+  expect(await refreshedScreeningReady()).toBe(false);
+  expect(feed).toHaveBeenCalledTimes(2);
+});
+
+it("recovers from a broken response body with a fresh pin", async () => {
+  pinSources();
+  feed.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.error(Error("disconnected")); },
+  })));
+  const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+  expect(await refreshedScreeningReady()).toBe(true);
+});
+
+it.each(["rejected", "redirect", "malformed", "older", "invalid list", "old exit data"])(
+  "never uses pins to bypass %s", async kind => {
+    pinSources();
+    if (kind === "rejected") feed.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    if (kind === "redirect") feed.mockResolvedValueOnce(new Response(null, { status: 302 }));
+    if (kind === "malformed") feed.mockResolvedValueOnce(Response.json([{ sha: "main" }]));
+    if (kind === "older") source.date -= HOUR;
+    if (kind === "invalid list") { feed.mockRejectedValueOnce(Error("offline")); source.vpn += "bad\n"; }
+    if (kind === "old exit data") {
+      feed.mockRejectedValueOnce(Error("offline")).mockRejectedValueOnce(Error("offline"));
+      source.date = deadline - 25 * HOUR;
+    }
+    const { refreshedScreeningReady } = await import("./refreshed-blocklists");
+    expect(await refreshedScreeningReady()).toBe(false);
+  },
+);
+
 it("checks ordinary, VPN and exit addresses after the old cutoff with a single bounded refresh", async () => {
   const { enforceNetworkAccess } = await import("./network-access");
   const results = await Promise.all(["8.8.8.8", VPN4.split("/")[0], VPN6.split("/")[0], TOR4.split("\n")[0], TOR6.split("\n")[0]]
@@ -41,7 +134,8 @@ it("checks ordinary, VPN and exit addresses after the old cutoff with a single b
   expect(feed).toHaveBeenCalledTimes(7);
   for (const [url, options] of feed.mock.calls) {
     expect(new URL(url).hostname).toMatch(/^(api\.github\.com|raw\.githubusercontent\.com)$/);
-    expect(options).toMatchObject({ redirect: "error", credentials: "omit", cache: "no-store" });
+    expect(options).toMatchObject({ redirect: url.includes("/commits?") ? "manual" : "error",
+      credentials: "omit", cache: "no-store" });
     expect(JSON.stringify([url,options])).not.toMatch(/8\.8\.8\.8|session-test|x-real-ip/i);
   }
   expect((await enforceNetworkAccess(request("127.0.0.1")))?.status).toBe(503);
