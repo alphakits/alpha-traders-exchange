@@ -39,10 +39,13 @@ const routes = new Map<string, Route>([
 // Match only the public summaries constructed by chain.ts, including the
 // token's six-decimal precision. Never include a raw wallet or inferred trade.
 const logSource = "PublicNode • Ethereum logs";
-const recoverySource = "dRPC • stablecoin supply";
-const sampledTransfers = "dRPC • Ethereum transfer sample";
-const transferSources = {USDC:"Blockscout • USDC transfers", USDT:"Blockscout • USDT transfers"};
-export const signalNames = [...routes.keys(), logSource, recoverySource, sampledTransfers, ...Object.values(transferSources)];
+const supplySources = ["dRPC • stablecoin supply", "PublicNode • stablecoin supply"];
+const sampledTransfers = ["dRPC • Ethereum transfer sample", "PublicNode • Ethereum transfer sample"];
+const transferSources = {
+  USDC:["Blockscout • USDC transfers", "PublicNode • USDC transfers"],
+  USDT:["Blockscout • USDT transfers", "PublicNode • USDT transfers"],
+};
+export const signalNames = [...routes.keys(), logSource, ...supplySources, ...sampledTransfers, ...Object.values(transferSources).flat()];
 
 const quantity = String.raw`([1-9]\d{0,2}(?:,\d{3}){1,3}(?:\.\d{0,5}[1-9])?) (USDC|USDT)`;
 const label = String.raw`(?:Coinbase Prime|Crypto\.com|Bitvavo|Binance|Kraken)-labeled address`;
@@ -52,7 +55,7 @@ function onChain(row: Candidate, url: string): Pick<BriefItem,"topic"|"symbol"> 
   const symbol = row.symbol;
   if ((symbol !== "USDC" && symbol !== "USDT") || !/^https:\/\/eth\.blockscout\.com\/tx\/0x[\da-fA-F]{64}$/.test(url)) return null;
   const logs = row.source === logSource;
-  const transfers = row.source === transferSources[symbol] || row.source === sampledTransfers;
+  const transfers = transferSources[symbol].includes(row.source) || sampledTransfers.includes(row.source);
   if (row.category === "flows" && row.kind === "report" && (logs || transfers)) {
     const match = flow.exec(row.title);
     if (match && match[2] === symbol && Number(match[1].replaceAll(",", "")) >= 100_000) return {topic:"flows", symbol};
@@ -64,7 +67,7 @@ function onChain(row: Candidate, url: string): Pick<BriefItem,"topic"|"symbol"> 
   if (match[2] === "transfer") {
     return transfers && row.category === "whale" && units >= 1_000_000 ? {topic:"whale", symbol} : null;
   }
-  return (logs || row.source === recoverySource) && row.category === "stablecoin" && units >= 50_000
+  return (logs || supplySources.includes(row.source)) && row.category === "stablecoin" && units >= 50_000
     ? {topic:"supply", symbol} : null;
 }
 

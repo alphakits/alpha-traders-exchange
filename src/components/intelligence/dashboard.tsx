@@ -293,6 +293,25 @@ function SourceStatus({source:h,now}:{source:Health;now:number}) {
     failed ? "Check failed" : late ? "Check overdue" : h.lastSuccess ? "Last check passed" : "Pending";
   return <b className={s.mark+" "+color}><Icon size={14} aria-hidden="true"/>{label}</b>;
 }
+function ChainReadDetails({read}:{read:Health["chainRead"]}) {
+  if(!read || !["PublicNode","dRPC","Blockscout"].includes(read.provider) ||
+    !Number.isSafeInteger(read.records) || read.records<0)return null;
+  const {provider,records,fromBlock,toBlock,at,fallback}=read;
+  const range=fromBlock!==undefined && toBlock!==undefined && Number.isSafeInteger(fromBlock) &&
+    Number.isSafeInteger(toBlock) && fromBlock>=0 && toBlock>=fromBlock;
+  // Only surface known provider statuses. Never copy a response or request URL.
+  const reason=typeof fallback==="string" &&
+    /^(?:PublicNode|dRPC|Blockscout) (?:HTTP [45]\d\d|Provider cooldown|Provider queue busy)$/.test(fallback)
+    ? fallback : "Primary unavailable";
+  return <>
+    <div><dt>Last verified provider</dt><dd>{provider}</dd></div>
+    {!!fallback && <div><dt className={s.gold}>Backup used</dt><dd>{reason}</dd></div>}
+    <div><dt>Logs read</dt><dd>{records.toLocaleString("en-US")}</dd></div>
+    {range && <div><dt>{fromBlock===toBlock ? "Block" : "Blocks"}</dt>
+      <dd>{fromBlock.toLocaleString("en-US")}{fromBlock!==toBlock && "–"+toBlock.toLocaleString("en-US")}</dd></div>}
+    {typeof at==="string" && Number.isFinite(Date.parse(at)) && <div><dt>Chain time · UTC</dt><dd>{stamp(at)}</dd></div>}
+  </>;
+}
 function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:number;open?:()=>void;preview?:boolean}) {
   const warnings = usageWarnings(stats);
   return <section className={s.panel}>
@@ -343,6 +362,7 @@ function Diagnostics({data:{stats,health},now,open,preview}:{data:Snapshot;now:n
           <div><dt>Last success · UTC</dt><dd>{stamp(h.lastSuccess)}</dd></div>
           <div><dt>Time since last success</dt><dd>{duration(sampleAge(h.lastSuccess,now))}</dd></div>
           <div><dt>Next attempt · UTC</dt><dd>{stamp(h.nextAttempt)}</dd></div>
+          <ChainReadDetails read={h.chainRead}/>
           {h.refreshFloorSec != null && Number.isFinite(h.refreshFloorSec) && h.refreshFloorSec>0 && <>
             <div><dt>Feed minimum</dt><dd>{h.refreshFloorSec} s</dd></div>
             <div><dt>Last check gap</dt><dd>{h.pollGapSec!=null && Number.isFinite(h.pollGapSec) && h.pollGapSec>=0 ? h.pollGapSec+" s" : "Unavailable"}</dd></div>
