@@ -200,3 +200,10 @@
   .filters button:first-child { margin-inline-start:0 }
   .story summary { padding-block:15px }
 }
+.bulletins { margin:4px 0 12px }
+.bulletinIndex,.bulletinLink { color:var(--gold);text-decoration:none }
+.bulletinIndex { display:inline-flex;align-items:center;gap:6px;min-height:44px;font-size:14px;font-weight:600 }
+.bulletinLink { display:grid;gap:5px;border-inline-start:3px solid var(--gold);padding:12px 16px;background:#1a1814;margin-bottom:4px }
+.bulletinLink span { font-size:13px;font-weight:600 }
+.bulletinLink strong { color:#faf8f3;font-size:clamp(17px,3vw,20px);line-height:1.55 }
+.bulletinIndex:hover,.bulletinLink:hover strong { text-decoration:underline;text-underline-offset:4px }

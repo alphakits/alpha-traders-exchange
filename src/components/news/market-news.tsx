@@ -447,6 +447,18 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
       {data&&"quotes" in data&&<MemberMarkets offset={offset} ar={ar} he={he} context={evidence&&"releases" in evidence?evidence:undefined} quotes={data.quotes} delayed={data.delayed||status==="offline"}/>}
       {data&&"calendar" in data&&<MemberCalendar offset={offset} ar={ar} he={he} events={data.calendar} delayed={data.delayed||status==="offline"}/>}
       {week&&<section aria-label={he ? "עדכוני השוק" : ar?"أخبار الأسواق":"Market updates"} className={s.content}>
+        {!breaking&&!cursor&&section==="all"&&<aside className={s.bulletins}>
+          <a className={s.bulletinIndex} href={ar?"/ar/intelligence":"/en/intelligence"}>
+            {he?"כל העדכונים באנגלית":ar?"نشرات ألفا إنتليجنس":"Alpha Intelligence bulletins"} <ArrowUpRight size={16} aria-hidden/>
+          </a>
+          {week.bulletins?.map(b=><a key={b.slug} className={s.bulletinLink} href={`/${ar?"ar":"en"}/intelligence/${b.slug}`}>
+            <span>
+              {b.severity==="critical"?(he?"קריטי":ar?"حرج":"Critical"):(he?"השפעה גבוהה":ar?"تأثير مرتفع":"High impact")}
+              {" · "}<time dateTime={b.updatedAt}>{new Date(b.updatedAt).toLocaleString(he?"he":ar?"ar":"en-GB",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
+            </span>
+            <strong>{b[language]}</strong>
+          </a>)}
+        </aside>}
         {breaking&&<div className={s.breakingNote}><h2>{he?"מבזקי חדשות":ar?"أخبار عاجلة":"Breaking news"}</h2>
           <p>{he?"עדכונים מאומתים בעלי השפעה גבוהה ב־15 הדקות האחרונות.":ar?"أخبار مؤكدة عالية التأثير خلال آخر 15 دقيقة.":"Confirmed, high-impact updates from the past 15 minutes."}</p></div>}
         {breaking&&!items.length&&fresh&&<p className={s.notice}>{he?"אין מבזקים חדשים כרגע.":ar?"لا توجد أخبار عاجلة الآن.":"No breaking news right now."}</p>}
@@ -457,7 +469,7 @@ export function NewsHub({locale,calendarFirst=false,ownerHref,children,showTicke
             <Story ar={ar} he={he} item={item} lead={false}/>
           </Fragment>)}
         </aside>}
-        {!breaking&&fresh&&!arrivals.length&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
+        {!breaking&&fresh&&!arrivals.length&&!week.bulletins?.length&&items.length===0&&<p className={s.notice}>{he ? "לא נמצאו עדכונים מתאימים לתקופה זו." : ar?"لا توجد أخبار مطابقة خلال هذه الفترة.":"No matching updates for this period."}</p>}
         {items.map((item,i)=>{
           const date=full(Date.parse(item.publishedAt));
           const newDay=i===0||date!==full(Date.parse(items[i-1].publishedAt));
