@@ -1,165 +1,11 @@
 {
   "version": 1,
-  "verifiedAt": "2026-12-20T17:28:13Z",
-  "coverageStart": "2026-11-18T22:00:00Z",
-  "coverageEnd": "2027-01-17T22:00:00Z",
-  "weekStart": "2026-12-21",
-  "weekEnd": "2026-12-28",
+  "verifiedAt": "2026-12-27T17:50:28Z",
+  "coverageStart": "2026-11-25T22:00:00Z",
+  "coverageEnd": "2027-01-24T22:00:00Z",
+  "weekStart": "2026-12-28",
+  "weekEnd": "2027-01-04",
   "events": [
-    {
-      "id": "official-dol-initial-claims-20261119",
-      "agency": "dol",
-      "title": "Initial jobless claims",
-      "titleAr": "طلبات إعانة البطالة الأولية",
-      "scheduledAt": "2026-11-19T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "203K",
-      "previous": "200K",
-      "revised": "202K",
-      "reference": "Week ending 14 Nov 2026",
-      "publishedAt": "2026-11-19T13:30:00Z",
-      "sourceUrl": "https://www.dol.gov/newsroom/releases/eta/eta20261119"
-    },
-    {
-      "id": "official-bea-core-pce-mom-20261125",
-      "agency": "bea",
-      "title": "Core PCE price index (MoM)",
-      "titleAr": "مؤشر أسعار نفقات الاستهلاك الشخصي الأساسي — شهري",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "0.3%",
-      "previous": "0.3%",
-      "revised": null,
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
-    },
-    {
-      "id": "official-bea-core-pce-yoy-20261125",
-      "agency": "bea",
-      "title": "Core PCE price index (YoY)",
-      "titleAr": "مؤشر أسعار نفقات الاستهلاك الشخصي الأساسي — سنوي",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "3.3%",
-      "previous": "3.1%",
-      "revised": null,
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
-    },
-    {
-      "id": "official-bea-gdp-second-20261125",
-      "agency": "bea",
-      "title": "GDP growth (annualized, second estimate)",
-      "titleAr": "نمو الناتج المحلي الإجمالي بالمعدل السنوي — التقدير الثاني",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "4.3%",
-      "previous": "2.2%",
-      "revised": null,
-      "reference": "Q3 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.bea.gov/news/2026/gdp-second-estimate-and-corporate-profits-3rd-quarter-2026"
-    },
-    {
-      "id": "official-bea-pce-mom-20261125",
-      "agency": "bea",
-      "title": "PCE price index (MoM)",
-      "titleAr": "مؤشر أسعار نفقات الاستهلاك الشخصي — شهري",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "0.3%",
-      "previous": "0.5%",
-      "revised": null,
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
-    },
-    {
-      "id": "official-bea-pce-yoy-20261125",
-      "agency": "bea",
-      "title": "PCE price index (YoY)",
-      "titleAr": "مؤشر أسعار نفقات الاستهلاك الشخصي — سنوي",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "3.8%",
-      "previous": "3.6%",
-      "revised": null,
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026"
-    },
-    {
-      "id": "official-census-core-durable-goods-mom-20261125",
-      "agency": "census",
-      "title": "Durable goods orders excluding transportation (MoM)",
-      "titleAr": "طلبات السلع المعمرة باستثناء النقل — شهري",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "0.5%",
-      "previous": "0.5%",
-      "revised": null,
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
-    },
-    {
-      "id": "official-census-durable-goods-mom-20261125",
-      "agency": "census",
-      "title": "Durable goods orders (MoM)",
-      "titleAr": "طلبات السلع المعمرة — شهري",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "0.2%",
-      "previous": "1.8%",
-      "revised": "2.0%",
-      "reference": "October 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
-    },
-    {
-      "id": "official-dol-initial-claims-20261125",
-      "agency": "dol",
-      "title": "Initial jobless claims",
-      "titleAr": "طلبات إعانة البطالة الأولية",
-      "scheduledAt": "2026-11-25T13:30:00Z",
-      "timing": "exact",
-      "kind": "release",
-      "actual": "189K",
-      "previous": "203K",
-      "revised": "202K",
-      "reference": "Week ending 21 Nov 2026",
-      "publishedAt": "2026-11-25T13:30:00Z",
-      "sourceUrl": "https://www.dol.gov/sites/dolgov/files/OPA/newsreleases/ui-claims/20261732.pdf"
-    },
-    {
-      "id": "official-fed-beige-book-20261125",
-      "agency": "fed",
-      "title": "Fed Beige Book",
-      "titleAr": "تقرير الكتاب البيج للاحتياطي الفيدرالي",
-      "scheduledAt": "2026-11-25T19:00:00Z",
-      "timing": "exact",
-      "kind": "speech",
-      "actual": null,
-      "previous": null,
-      "revised": null,
-      "reference": "November 2026",
-      "publishedAt": "2026-11-25T19:00:00Z",
-      "sourceUrl": "https://www.federalreserve.gov/monetarypolicy/beigebook202611-summary.htm",
-      "outcome": {
-        "en": "Eight Federal Reserve districts reported slight to moderate economic growth and four reported no change. Employment rose slightly overall, while wages and prices increased moderately. The report reflects information collected on or before November 16; it is a regional survey, not an interest-rate decision.",
-        "ar": "أفادت ثماني مناطق تابعة للاحتياطي الفيدرالي بنمو اقتصادي طفيف إلى معتدل، وأفادت أربع مناطق بعدم تغيّر النشاط. ارتفع التوظيف قليلًا إجمالًا، فيما زادت الأجور والأسعار بوتيرة معتدلة. يستند التقرير إلى معلومات جُمعت حتى 16 نوفمبر؛ وهو مسح للأوضاع الإقليمية وليس قرارًا بشأن الفائدة."
-      }
-    },
     {
       "id": "official-bls-jolts-openings-20261201",
       "agency": "bls",
@@ -605,12 +451,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.2%",
       "previous": "0.3%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026"
     },
     {
       "id": "official-bea-core-pce-yoy-20261223",
@@ -620,12 +466,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "3.4%",
       "previous": "3.3%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026"
     },
     {
       "id": "official-bea-gdp-third-20261223",
@@ -635,12 +481,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "4.3%",
       "previous": "2.2%",
       "revised": null,
       "reference": "Q3 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/gdp-third-estimate-industries-corporate-profits-state-gdp-and-state-personal-income-3rd"
     },
     {
       "id": "official-bea-pce-mom-20261223",
@@ -650,12 +496,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "0.1%",
       "previous": "0.3%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026"
     },
     {
       "id": "official-bea-pce-yoy-20261223",
@@ -665,12 +511,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "3.8%",
       "previous": "3.8%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.bea.gov/news/schedule"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026"
     },
     {
       "id": "official-census-core-durable-goods-mom-20261223",
@@ -680,12 +526,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "-0.2%",
       "previous": "0.5%",
       "revised": null,
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
     },
     {
       "id": "official-census-durable-goods-mom-20261223",
@@ -695,12 +541,12 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "-1.6%",
       "previous": "0.2%",
-      "revised": null,
+      "revised": "0.1%",
       "reference": "November 2026",
-      "publishedAt": null,
-      "sourceUrl": "https://www.census.gov/economic-indicators/calendar-listview-2026.html"
+      "publishedAt": "2026-12-23T13:30:00Z",
+      "sourceUrl": "https://www.census.gov/manufacturing/m3/adv/pdf/durgd.pdf"
     },
     {
       "id": "official-dol-initial-claims-20261224",
@@ -710,11 +556,11 @@
       "scheduledAt": "2026-12-23T13:30:00Z",
       "timing": "exact",
       "kind": "release",
-      "actual": null,
+      "actual": "181K",
       "previous": "181K",
       "revised": null,
       "reference": "Week ending 19 Dec 2026",
-      "publishedAt": null,
+      "publishedAt": "2026-12-23T13:30:00Z",
       "sourceUrl": "https://www.dol.gov/ui/data.pdf"
     },
     {
@@ -741,7 +587,7 @@
       "timing": "exact",
       "kind": "release",
       "actual": null,
-      "previous": null,
+      "previous": "181K",
       "revised": null,
       "reference": "Week ending 26 Dec 2026",
       "publishedAt": null,
@@ -956,7 +802,22 @@
       "reference": "December 2026",
       "publishedAt": null,
       "sourceUrl": "https://www.census.gov/retail/marts/www/marts_current.pdf"
+    },
+    {
+      "id": "official-dol-initial-claims-20270121",
+      "agency": "dol",
+      "title": "Initial jobless claims",
+      "titleAr": "طلبات إعانة البطالة الأولية",
+      "scheduledAt": "2027-01-21T13:30:00Z",
+      "timing": "exact",
+      "kind": "release",
+      "actual": null,
+      "previous": null,
+      "revised": null,
+      "reference": "Week ending 16 Jan 2027",
+      "publishedAt": null,
+      "sourceUrl": "https://www.dol.gov/ui/data.pdf"
     }
   ],
-  "resultsVerifiedAt": "2026-12-20T21:56:19Z"
+  "resultsVerifiedAt": "2026-12-27T17:50:28Z"
 }
