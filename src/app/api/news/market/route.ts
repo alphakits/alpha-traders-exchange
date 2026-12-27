@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { Pool } from "pg";
 import { requireApiUser } from "@/lib/api-auth";
+import { readBulletins } from "@/lib/intelligence/bulletin-store";
+import { bulletinHeadlines, type Headline } from "@/lib/intelligence/bulletin";
 import { readMarketBrief } from "@/lib/intelligence/brief";
 import { readBoard, selection, type WeekPage } from "@/lib/intelligence/member-board";
 import { isCurrentAlert } from "@/lib/intelligence/news-policy";
@@ -56,7 +58,18 @@ async function project(pool: Pool, slice?: Slice) {
       const reports = slice.view === "week" && slice.today && !slice.cursor && !delayed &&
         slice.topic === "all" && !slice.high && !slice.search &&
         Array.isArray(data.reports) && data.reports.length ? data.reports.slice(0, 2) : undefined;
+      // Reuse the authenticated feed's bounded reader and refresh cadence.
+      // An unavailable editorial store must not interrupt worker updates.
+      let bulletins: Headline[] = [];
+      if (slice.view === "week" && !slice.cursor && slice.topic === "all" && !poolBusy(pool)) {
+        try {
+          bulletins = bulletinHeadlines(await readBulletins(undefined, pool), slice.start, slice.end, slice.search);
+        } catch {
+          console.warn("alpha_intelligence_bulletins_unavailable");
+        }
+      }
       const page = { stories: data.stories, next: data.next, delayed,
+        ...(bulletins.length ? { bulletins } : {}),
         ...(arrivals ? { arrivals } : {}), ...(reports ? { reports } : {}) };
       return slice.view === "breaking" ? page : JSON.stringify(page);
     }

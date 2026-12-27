@@ -5,7 +5,9 @@ import { publicSignal, signalNames } from "./member-signals";
 import { canBenchmark, observedBtc } from "./observed";
 import type { Quote, Scheduled } from "./types";
 
-export type WeekPage={stories:BriefItem[];arrivals?:BriefItem[];reports?:BriefItem[];delayed:boolean;next:string|null};
+import type { Headline } from "./bulletin";
+
+export type WeekPage={bulletins?:Headline[];stories:BriefItem[];arrivals?:BriefItem[];reports?:BriefItem[];delayed:boolean;next:string|null};
 export type Ticker={highlights:BriefItem[];delayed:boolean};
 export type ContextBoard = { releases: BriefItem[]; agenda: Scheduled[]; delayed: boolean };
 export type Board=ContextBoard|WeekPage|Ticker|{quotes:Quote[];delayed:boolean}|{calendar:Scheduled[];delayed:boolean};
