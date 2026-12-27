@@ -138,14 +138,20 @@ it("expires individual breaking stories during a shared read and on a hot cache 
 });
 
 it("never shares a cached Today supplement with an ordinary archive of the same dates",async()=>{
-  const db={query:vi.fn(async()=>({rows:[{current:true}]})),waitingCount:0,totalCount:1,idleCount:1};
+  const worker=vi.fn(async()=>({rows:[{current:true}]}));
+  const editorial=vi.fn(async()=>({rows:[]}));
+  const query=vi.fn((sql:string)=>sql.includes("from alpha_intelligence.bulletins")?editorial():worker());
+  const db={query,waitingCount:0,totalCount:1,idleCount:1};
   mocks.auth.mockResolvedValue({user:{id:"member"}});mocks.pool.mockReturnValue(db);
   const now=Date.now();
   const url="week&start="+(now-420000)+"&end="+(now+85980000);
-  for(const view of [url+"&today=1",url,url+"&today=1"]){
+  for(const [view,reads] of [[url+"&today=1",1],[url,2],[url+"&today=1",2]] as const){
     expect((await GET(request(view))).status).toBe(200);
+    expect(worker).toHaveBeenCalledTimes(reads);
+    expect(editorial).toHaveBeenCalledTimes(reads);
   }
-  expect(db.query).toHaveBeenCalledTimes(2);
+  // Both projections are served from cache on the third request.
+  expect(query.mock.calls.filter(([sql])=>sql.includes("from alpha_intelligence.runtime"))).toHaveLength(2);
   expect(mocks.auth).toHaveBeenCalledTimes(3);
 });
 
@@ -156,6 +162,12 @@ it("keeps the Today supplement, calendar health and gold filters consistent in P
     await pg.exec(`
       create schema alpha_intelligence;
       create table alpha_intelligence.runtime(heartbeat timestamptz);
+      create table alpha_intelligence.bulletins(slug text primary key,severity text,en jsonb,ar jsonb,he jsonb,
+        sources text[],published_at timestamptz,updated_at timestamptz,withdrawn_at timestamptz);
+      insert into alpha_intelligence.bulletins
+        select 'bank-update','high',body||'{"title":"Rate decision"}'::jsonb,body||'{"title":"قرار الفائدة"}'::jsonb,
+          body||'{"title":"החלטת הריבית"}'::jsonb,array['https://www.example.org/item'],now(),now(),null
+        from (select '{"summary":"Facts","impact":"Conditional","result":"Unclear"}'::jsonb body) fixture;
       create table alpha_intelligence.health(name text primary key,payload jsonb);
       create table alpha_intelligence.events(id text primary key,detected timestamptz,latency bigint,payload jsonb);
       create table alpha_intelligence.calendar(at timestamptz,payload jsonb);
@@ -194,6 +206,11 @@ it("keeps the Today supplement, calendar health and gold filters consistent in P
     };
     const first=await get(url);
     expect(first.stories).toHaveLength(80);
+    expect(first.bulletins).toEqual([{slug:"bank-update",severity:"high",updatedAt:expect.any(String),
+      en:"Rate decision",ar:"قرار الفائدة",he:"החלטת הריבית"}]);
+    expect((await get(url+"&high=1")).bulletins).toEqual(first.bulletins);
+    expect((await get(url+"&q="+encodeURIComponent("الفائدة"))).bulletins).toEqual(first.bulletins);
+    expect((await get(url+"&q=unrelated")).bulletins).toBeUndefined();
     expect(first.reports).toMatchObject([{title:"Currency report"}]);
     expect(first.arrivals).toMatchObject([{title:"Late report",lateArrival:true}]);
     expect(JSON.stringify(first)).not.toMatch(/detectedAt|historical|latency|timely/);
@@ -201,9 +218,14 @@ it("keeps the Today supplement, calendar health and gold filters consistent in P
     expect(second.stories).toHaveLength(4);
     expect(second.next).toBeNull();
     expect(second.reports).toBeUndefined();
+    expect(second.bulletins).toBeUndefined();
     const global=await get(url+"&topic=world");
     expect(global.stories).toMatchObject([{source:"DW World"},{source:"Gold API"},{source:"DW World"}]);
     expect(global.reports).toBeUndefined();
+    expect(global.bulletins).toBeUndefined();
+    await pg.exec("update alpha_intelligence.bulletins set withdrawn_at=now()");
+    makePool();
+    expect((await get(url)).bulletins).toBeUndefined();
     const crypto=await get(url+"&topic=crypto");
     expect((await get(url+"&topic=crypto&cursor="+crypto.next)).stories).toMatchObject([{source:"Binance spot"}]);
     expect((await get("calendar")).delayed).toBe(false);
