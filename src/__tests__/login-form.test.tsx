@@ -360,6 +360,32 @@ describe("LoginForm", () => {
     expect(forgotLink.getAttribute("href")).toBe("/forgot-password");
   });
 
+  it.each(["en", "ar"] as const)("distinguishes a service outage from credentials and verification in %s", async locale => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: "Internal unavailable" }) })
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: "Invalid credentials." }) })
+      .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ requiresEmailVerification: true }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LoginForm locale={locale} />);
+    fireEvent.change(screen.getByLabelText(locale === "ar" ? "البريد الإلكتروني" : "Email"), { target: { value: "maintenance@example.test" } });
+    fireEvent.change(screen.getByLabelText(locale === "ar" ? "كلمة المرور" : "Password"), { target: { value: "test-password" } });
+    const button = screen.getByRole("button", { name: locale === "ar" ? "تسجيل الدخول" : "Login" });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", locale === "ar"
+      ? "ALPHA TRADERS | تحديث الخدمة — تسجيل الدخول غير متاح مؤقتًا. نعمل على استعادة الوصول، يرجى المحاولة لاحقًا."
+      : "ALPHA TRADERS | SERVICE UPDATE — Sign-in is temporarily unavailable. We are working to restore access. Please try again later.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(locale === "ar"
+      ? "تعذر تسجيل الدخول. تحقق من البريد الإلكتروني وكلمة المرور."
+      : "Invalid credentials."));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(locale === "ar"
+      ? "افتح أحدث رابط تأكيد قبل تسجيل الدخول."
+      : "Open the newest confirmation link before signing in."));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps login usable when an upstream rejection returns a structured error", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ error: { message: "Upstream rejection", code: "FORBIDDEN" } }) })

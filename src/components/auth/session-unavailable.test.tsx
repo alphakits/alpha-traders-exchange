@@ -19,6 +19,18 @@ describe("session outage recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["en", "ALPHA TRADERS | SERVICE UPDATE", "Maintenance in progress", "If you have an open trade, do not create a replacement trade or resend payment during maintenance.", "Reload this page"],
+    ["ar", "ALPHA TRADERS | تحديث الخدمة", "الصيانة جارية", "إذا كانت لديك صفقة مفتوحة، لا تُنشئ صفقة بديلة ولا تعِد إرسال الدفعة خلال فترة الصيانة.", "إعادة تحميل الصفحة"],
+  ] as const)("shows a branded service update and trade safety notice in %s", (locale, brand, heading, safety, reload) => {
+    render(<SessionUnavailable locale={locale} />);
+    expect(screen.getByText(brand)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
+    expect(screen.getByText(safety)).toBeTruthy();
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getByRole("button", { name: reload })).toBeTruthy();
+  });
+
   it("rechecks only the session and reloads after a transient failure recovers", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 503 })
