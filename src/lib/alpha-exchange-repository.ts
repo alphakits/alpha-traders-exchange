@@ -3125,6 +3125,7 @@ export class AlphaExchangeRepository {
   async mutateFocusedTrade(
     requestId: string,
     apply: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>,
+    options?: { includeActionReminders: true },
   ): Promise<AlphaExchangeDb | null> {
     await this.ensureReady();
     const pool = this.pool;
@@ -3136,8 +3137,21 @@ export class AlphaExchangeRepository {
       // Keep the same lock/version protocol as snapshot writers. A later stale
       // snapshot must rebase rather than erase this review or amount adjustment.
       await client.query("select pg_advisory_xact_lock(61422917)");
-      const result = await client.query<{ payload: AlphaExchangeDb; target_id: string }>(`
-        select r.id as target_id, jsonb_build_object(
+      // Only terms mutations need the previous action. Read its outstanding
+      // reminders under the same lock, preserving their existing inbox positions.
+      const reminderProjection = options?.includeActionReminders ? `
+        (select jsonb_agg(jsonb_build_object('payload', n.payload, 'sort_index', n.sort_index))
+           from alpha_exchange.notifications n
+          where n.user_id in (r.buyer_id, r.seller_id)
+            and n.payload->>'relatedRequestId' = r.id
+            and n.payload->>'reason' = 'automatic_trade_action_reminder'
+            and n.payload->>'userId' = n.user_id and n.payload->>'id' = n.id
+            and coalesce(n.payload->>'state', 'unread') <> 'archived') as action_reminders,` : "";
+      const result = await client.query<{
+        payload: AlphaExchangeDb; target_id: string;
+        action_reminders?: { payload: AlphaExchangeNotification; sort_index: number }[] | null;
+      }>(`
+        select r.id as target_id, ${reminderProjection} jsonb_build_object(
           'purchaseRequests', (select coalesce(jsonb_agg(p.payload), '[]'::jsonb) from alpha_exchange.purchase_requests p where p.seller_id = r.seller_id),
           'users', (select coalesce(jsonb_agg(u.payload), '[]'::jsonb) from alpha_exchange.users u where u.id in (r.buyer_id, r.seller_id)),
           'marketplaceListings', (select coalesce(jsonb_agg(l.payload), '[]'::jsonb) from alpha_exchange.listings l where l.seller_id = r.seller_id),
@@ -3151,6 +3165,11 @@ export class AlphaExchangeRepository {
       const row = result.rows[0];
       if (!row) throw new Error("Trade not found.");
       const snapshot = { ...emptySnapshotCollections(), ...decodeWiseStorage(row.payload) };
+      const reminderPositions = new Map<string, number>();
+      for (const reminder of row.action_reminders ?? []) {
+        snapshot.notifications.push(decodeWiseStorage(reminder.payload));
+        reminderPositions.set(reminder.payload.id, reminder.sort_index);
+      }
       const before = structuredClone(snapshot.purchaseRequests.find((request) => request.id === row.target_id)!);
       const beforeJson = JSON.stringify(before);
       const next = await apply(snapshot);
@@ -3175,7 +3194,11 @@ export class AlphaExchangeRepository {
         }
         for (const name of ["notifications", "audit_logs", "activity_logs"] as const) {
           const table = getTable(name);
-          await table.insert(client, table.values(next), { evidenceContentById: new Map() });
+          const rowSortIndexes = name === "notifications" && reminderPositions.size ? reminderPositions : undefined;
+          const rows = rowSortIndexes
+            ? next.notifications.filter(notice => !rowSortIndexes.has(notice.id) || notice.state === "archived")
+            : table.values(next);
+          await table.insert(client, rows, { evidenceContentById: new Map(), rowSortIndexes });
         }
         await client.query("update alpha_exchange.runtime_meta set version = version + 1, updated_at = now() where singleton = true");
       }

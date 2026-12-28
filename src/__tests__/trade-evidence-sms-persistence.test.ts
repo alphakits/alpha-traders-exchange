@@ -7,7 +7,7 @@ import { AlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
 import { publishRealtimeEvent } from "@/lib/realtime";
 import * as notificationPlatform from "@/lib/notification-platform";
 import * as structuredLogging from "@/lib/structured-logging";
-import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, updatePurchaseRequestStatus, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
+import { getTradeEvidenceForRequest, invalidateAlphaExchangeStoreCache, markNotificationReadState, updatePurchaseRequestStatus, uploadTradeEvidence } from "@/lib/alpha-exchange-store";
 import type { AlphaExchangeDb } from "@/types/alpha-exchange";
 
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
@@ -27,17 +27,17 @@ let database: PGlite;
 let repository: AlphaExchangeRepository;
 let beforeQuery: ((sql: string) => Promise<void> | void) | undefined;
 
-function upload(side: "buyer" | "seller" = "seller") {
+function upload(side: "buyer" | "seller" = "seller", bytes = png) {
   return uploadTradeEvidence({ purchaseRequestId: "receipt-trade", actorUserId: side,
     actorRole: side === "buyer" ? "buyer" : "approved_seller", side,
-    fileName: "synthetic-receipt.png", mimeType: "image/png", sizeBytes: png.length, contentBase64: png.toString("base64") });
+    fileName: "synthetic-receipt.png", mimeType: "image/png", sizeBytes: bytes.length, contentBase64: bytes.toString("base64") });
 }
 
 async function status() {
   return (await database.query<{ status: string }>("select status from alpha_exchange.purchase_requests where id='receipt-trade'")).rows[0].status;
 }
 
-async function addOpenDispute() {
+async function addOpenDispute(inApp = true) {
   const snapshot = await repository.loadSnapshot();
   const request = snapshot.purchaseRequests[0];
   const now = new Date().toISOString();
@@ -49,7 +49,7 @@ async function addOpenDispute() {
   request.actionReminderState = { stage: "usdt_release_pending", actionStartedAt: now,
     seller: { userId: "seller", lastSentAt: now, reminderCount: 1 } };
   request.updatedAt = now;
-  for (const user of snapshot.users) user.notificationPreferences!.inApp = true;
+  for (const user of snapshot.users) user.notificationPreferences!.inApp = inApp;
   await repository.saveSnapshot(snapshot, { selectedTables: ["disputes", "purchase_requests", "users"] });
   invalidateAlphaExchangeStoreCache();
   return snapshot;
@@ -327,7 +327,7 @@ describe("disputed receipt lifecycle protection", () => {
   it.each(["buyer", "seller"] as const)("stores %s evidence during a dispute without advancing lifecycle or financial state", async side => {
     // Buyer accepted + dispute also covers recovered historical inconsistent records.
     if (side === "buyer") await database.exec("update alpha_exchange.purchase_requests set status='accepted',payload=jsonb_set(payload,'{status}','\"accepted\"')");
-    const before = await addOpenDispute();
+    const before = await addOpenDispute(false);
     const initialStatus = before.purchaseRequests[0].status;
     vi.mocked(publishRealtimeEvent).mockClear();
     beforeQuery = sql => { if (sql === "commit") expect(publishRealtimeEvent).not.toHaveBeenCalled(); };
@@ -347,9 +347,35 @@ describe("disputed receipt lifecycle protection", () => {
     expect(after.commissionRecords).toEqual(before.commissionRecords);
     expect(after.smsDeliveries).toEqual([]);
     expect(after.notifications).toHaveLength(1);
-    expect(after.notifications[0]).toMatchObject({ title: "Trade evidence updated", userId: side === "buyer" ? "seller" : "buyer" });
+    expect(after.notifications[0]).toMatchObject({ title: "Trade evidence updated", userId: side === "buyer" ? "seller" : "buyer",
+      relatedRequestId: "receipt-trade", actionHref: "/trade-room/receipt-trade", state: "unread", isRead: false });
+    expect(after.notifications[0].whatsappChannelOnly).not.toBe(true);
     const bytes = (await database.query<{ content: Uint8Array }>("select content from alpha_exchange.evidence")).rows[0].content;
     expect(Buffer.from(bytes)).toEqual(png);
+  });
+
+  it("alerts the other participant once for each disputed evidence replacement, even after acknowledgement", async () => {
+    await addOpenDispute();
+    const replacement = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const ids = new Set<string>();
+    const keys = new Set<string>();
+    for (const bytes of [png, replacement, png]) {
+      vi.mocked(publishRealtimeEvent).mockClear();
+      expect((await upload("seller", bytes)).metrics.replayed).toBe(false);
+      expect((await upload("seller", bytes)).metrics.replayed).toBe(true);
+      const snapshot = await repository.loadSnapshot();
+      const fresh = snapshot.notifications.filter(n => !n.isRead);
+      expect(fresh).toHaveLength(1);
+      expect(fresh[0]).toMatchObject({ userId: "buyer", relatedRequestId: "receipt-trade", state: "unread" });
+      expect(snapshot.notifications).toHaveLength(ids.size + 1);
+      expect(vi.mocked(publishRealtimeEvent).mock.calls.filter(([event]) => event.type === "notification.created")).toHaveLength(1);
+      ids.add(fresh[0].id);
+      keys.add(fresh[0].eventKey!);
+      await markNotificationReadState({ userId: "buyer", notificationId: fresh[0].id, isRead: true });
+    }
+    expect(ids.size).toBe(3);
+    expect(keys.size).toBe(3);
+    expect(await status()).toBe("usdt_release_pending");
   });
 
   it("keeps disputed receipt retries idempotent, even after resolution, until an explicit seller action", async () => {

@@ -1,3 +1,4 @@
+import { currentTradeEmailMatches, isLifecycleTradeEmail, type CurrentTradeEmailContext } from "./trade-email-eligibility";
 import { isCurrentTradeActionReminderEmail } from "./trade-action-reminder-plan";
 import "server-only";
 import { randomUUID } from "node:crypto";
@@ -99,7 +100,7 @@ async function ensureSchema(pool: Pool) {
 
 type Job = {
   id: string; event: string; recipient_id: string; recipient_email: string; request_body: string;
-  idempotency_key: string; request_id: string | null; attempts: number; lease_token: string;
+  idempotency_key: string; request_id: string | null; required_trade_statuses: string[] | null; attempts: number; lease_token: string;
 };
 
 export async function prepareMarketplaceEmailOutbox() {
@@ -169,11 +170,38 @@ async function finish(pool: Pool, job: Job, status: "sent" | "failed" | "suppres
   });
 }
 
+const tradeMessagesSql = `jsonb_array_elements(
+  case when jsonb_typeof(trade.payload->'messages') = 'array'
+       then trade.payload->'messages' else '[]'::jsonb end) as msg`;
+
+// Disputes pause settlement without changing the purchase request's stage.
+const noOpenTradeDisputeSql = `not exists (
+  select 1 from alpha_exchange.disputes dispute
+  where dispute.purchase_request_id = trade.id and dispute.status = 'open'
+)`;
+
 async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
   // Resolve current account state on every attempt. Never send a stored message
   // to an address that is no longer attached to the original account.
+  const boundEvent = isLifecycleTradeEmail(job.event) || job.event === "trade_terms_updated" ? job.event : undefined;
   let recipientCondition = "";
-  if (job.event === "trade_completed" || job.event === "trade_room_poke" || job.event === "trade_action_reminder") {
+  if (isLifecycleTradeEmail(job.event)) {
+    recipientCondition = `and job.idempotency_key = 'trade-lifecycle:' || trade.id || ':' || job.event || ':' || job.recipient_id`;
+    if (job.event === "trade_completed") {
+      // The original, frozen receipt predates the correction.
+      recipientCondition += " and nullif(trade.payload->>'completedTradeCorrectionId', '') is null";
+    }
+  } else if (job.event === "trade_room_poke") {
+    recipientCondition = `and job.recipient_id in (trade.buyer_id, trade.seller_id)
+      and exists (
+        select 1 from ${tradeMessagesSql}
+        where job.idempotency_key = 'trade-room-poke:' || (msg->>'id') || ':' || job.recipient_id
+          and msg->>'kind' = 'system' and msg->>'purchaseRequestId' = trade.id
+          and msg->>'senderUserId' in (trade.buyer_id, trade.seller_id)
+          and msg->>'senderUserId' <> job.recipient_id
+          and not (coalesce(msg->'readByUserIds', '[]'::jsonb) ? job.recipient_id)
+      )`;
+  } else if (job.event === "trade_action_reminder") {
     recipientCondition = "and job.recipient_id in (trade.buyer_id, trade.seller_id)";
   } else if (job.event === "trade_room_message") {
     // The routes reserve one email for the recipient's burst. Once the full
@@ -182,9 +210,10 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
     recipientCondition = `and job.recipient_id in (trade.buyer_id, trade.seller_id)
       and exists (
         with room_messages as (
-          select msg from jsonb_array_elements(
-            case when jsonb_typeof(trade.payload->'messages') = 'array'
-                 then trade.payload->'messages' else '[]'::jsonb end) as msg
+          select msg from ${tradeMessagesSql}
+          where coalesce(msg->>'kind', 'user') = 'user'
+            and msg->>'credentialKind' is null and msg->>'confidential' is distinct from 'true'
+            and coalesce(msg->>'purchaseRequestId', trade.id) = trade.id
         )
         select 1 from room_messages anchor, room_messages incoming
         where job.idempotency_key = 'trade-room-message:' || (anchor.msg->>'id') || ':' || job.recipient_id
@@ -206,21 +235,31 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
         when 'pending' then trade.buyer_id when 'withdrawn' then trade.buyer_id
         when 'accepted' then trade.seller_id when 'declined' then trade.seller_id end`;
   }
-  const eligibility = await pool.query<{ eligible: boolean }>(
-    `select exists (
-       select 1 from alpha_exchange.marketplace_email_outbox job
+  if (boundEvent && !["trade_rejected", "trade_completed", "trade_cancelled"].includes(boundEvent)) {
+    recipientCondition += ` and ${noOpenTradeDisputeSql}`;
+  }
+  // Recoveries use the canonical columns. Fetch only the facts needed for
+  // routing, never payment credentials, messages or the full trade payload.
+  const needsTrade = Boolean(boundEvent || recipientCondition || job.required_trade_statuses);
+  const projection = boundEvent ? `trade.buyer_id as "buyerId", trade.seller_id as "sellerId",
+    trade.status as stage, trade.payload->>'paymentMethod' as "paymentMethod",
+    trade.payload->'timeline' @> '[{"type":"buyer_confirmed_funds"}]'::jsonb as "buyerConfirmedFunds",
+    trade.payload->>'sensitivePaymentKind' = 'cardless_code' as "hasWithdrawalCode",
+    trade.payload->'termsProposal'->>'status' as "proposalStatus",
+    trade.payload->'termsProposal'->>'kind' = 'amount_correction'
+      and jsonb_typeof(trade.payload->'termsProposal'->'partialDelivery') = 'object' as "hasPartialDelivery"` : "true as eligible";
+  const eligibility = await pool.query<CurrentTradeEmailContext>(
+    `select ${projection}
+       from alpha_exchange.marketplace_email_outbox job
        join alpha_exchange.users account on account.id = job.recipient_id
+       ${needsTrade ? "join alpha_exchange.purchase_requests trade on trade.id = job.request_id and trade.status = any(job.required_trade_statuses)" : ""}
        where job.id = $1 and job.lease_token = $2 and job.status = 'processing'
          and lower(account.email) = lower(job.recipient_email)
          and coalesce(account.payload->>'disabled', 'false') <> 'true'
-         and ((job.required_trade_statuses is null and job.event not in ('trade_room_message','trade_room_poke','trade_completed','trade_terms_updated','trade_action_reminder')) or exists (
-           select 1 from alpha_exchange.purchase_requests trade
-           where trade.id = job.request_id and trade.status = any(job.required_trade_statuses)
-             ${recipientCondition}
-         ))
-     ) as eligible`, [job.id, job.lease_token],
+         ${recipientCondition}`, [job.id, job.lease_token],
   );
-  if (!eligibility.rows[0]?.eligible) {
+  const row = eligibility.rows[0];
+  if (!row || (boundEvent && !currentTradeEmailMatches(row, boundEvent, job.recipient_id, job.required_trade_statuses))) {
     await finish(pool, job, "suppressed", "recipient_no_longer_eligible");
     return "suppressed" as const;
   }
@@ -235,7 +274,8 @@ async function attempt(pool: Pool, job: Job, send: MarketplaceEmailTransport) {
          'usdtReleaseStartedAt', payload->'usdtReleaseStartedAt', 'usdtSentAt', payload->'usdtSentAt',
          'timedOutAt', payload->'timedOutAt', 'closedAt', payload->'closedAt', 'completedAt', payload->'completedAt',
          'timeline', payload->'timeline', 'paymentMethod', payload->'paymentMethod') as request
-       from alpha_exchange.purchase_requests trade where trade.id = $1`, [job.request_id],
+       from alpha_exchange.purchase_requests trade where trade.id = $1
+         and ${noOpenTradeDisputeSql}`, [job.request_id],
     );
     if (!current.rows[0] || !isCurrentTradeActionReminderEmail(current.rows[0].request, job.recipient_id, job.idempotency_key)) {
       await finish(pool, job, "suppressed", "trade_action_no_longer_current");

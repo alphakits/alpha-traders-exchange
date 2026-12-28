@@ -83,12 +83,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const emailHeaders = new Headers(request.headers);
     // Email burst control, recipient lookup, and provider delivery all happen
     // after the chat response. Live chat never waits for email infrastructure.
-    after(async () => {
+    const scheduleEmail = async (recipientUserId: string) => {
       try {
         const emailBurst = await checkSharedRateLimit({
           headers: emailHeaders,
           key: "exchange:trade-room-message-email",
-          identifier: `${posted.trade.id}:${posted.notificationRecipientUserId}`,
+          identifier: `${posted.trade.id}:${recipientUserId}`,
           maxRequests: 1,
           windowMs: TRADE_ROOM_MESSAGE_EMAIL_BURST_WINDOW_MS,
         });
@@ -96,10 +96,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
           const deliverEmail = await prepareTradeRoomConversationEmail({
             event: "trade_room_message",
             request: posted.trade,
-            recipientUserId: posted.notificationRecipientUserId,
+            recipientUserId,
             senderUserId: user.id,
             senderRole: posted.senderParticipantRole,
-            idempotencyKey: `trade-room-message:${posted.message.id}:${posted.notificationRecipientUserId}`,
+            idempotencyKey: `trade-room-message:${posted.message.id}:${recipientUserId}`,
           });
           await deliverEmail();
         } else if (emailBurst.reason === "limiter_unavailable") {
@@ -121,6 +121,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
           metadata: { errorType: emailScheduleError instanceof Error ? emailScheduleError.name : typeof emailScheduleError },
         });
       }
+    };
+    after(async () => {
+      await Promise.all(posted.notificationRecipientUserIds.map(scheduleEmail));
     });
     const routeMs = Date.now() - routeStartedAt;
     const queueMs = Math.max(0, routeMs - posted.metrics.totalMs);

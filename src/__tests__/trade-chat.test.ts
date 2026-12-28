@@ -24,6 +24,8 @@ import {
   markNotificationReadState,
   postTradeRoomMessage,
   postTradeRoomPoke,
+  sanitizeNotificationForClient,
+  updateNotificationState,
 } from "@/lib/alpha-exchange-store";
 import { DIRECT_CONTACT_CONTENT_ERROR } from "@/lib/privacy-redaction";
 import { publicAccountId } from "@/lib/public-account-identity";
@@ -310,12 +312,15 @@ describe("Trade Room participant communication", () => {
     const result = await postTradeRoomMessage(input);
     expect(result.message.senderRole).toBe("owner");
     expect(result.message.senderUserId).toBe("owner-1");
+    expect(result.notificationRecipientUserIds).toEqual([BUYER_ID, SELLER_ID]);
     expect(snapshot().notifications.map(n => n.userId).sort()).toEqual([BUYER_ID, SELLER_ID].sort());
     const after = snapshot().purchaseRequests[0];
     expect(after.status).toBe(before.status);
     expect(after.usdtAmount).toBe(before.usdtAmount);
 
-    expect((await postTradeRoomMessage(input)).created).toBe(false);
+    const replay = await postTradeRoomMessage(input);
+    expect(replay.created).toBe(false);
+    expect(replay.notificationRecipientUserIds).toEqual([]);
     expect(snapshot().notifications).toHaveLength(2);
   });
 
@@ -329,6 +334,7 @@ describe("Trade Room participant communication", () => {
     const saved = snapshot();
     expect(saved.purchaseRequests[0]?.messages).toHaveLength(1);
     expect(posted.notificationRecipientUserId).toBe(SELLER_ID);
+    expect(posted.notificationRecipientUserIds).toEqual([SELLER_ID]);
     expect(saved.notifications).toHaveLength(1);
     expect(saved.notifications[0]).toMatchObject({
       userId: SELLER_ID,
@@ -407,6 +413,7 @@ describe("Trade Room participant communication", () => {
     const message = "WhatsApp https://wa.me/972501234567 or call 050-123-4567";
     const posted = await postTradeRoomMessage({ purchaseRequestId: "trade-1", actorUserId: BUYER_ID, message });
     expect(posted.message.senderRole).toBe("owner");
+    expect(posted.notificationRecipientUserIds).toEqual([SELLER_ID]);
     expect(snapshot().purchaseRequests[0]?.status).toBe("accepted");
     for (const actorUserId of [BUYER_ID, "owner-1"]) {
       for (const unsafe of ["Code 123-456", "Code ١٢٣٤٥٦", message + " code 12 34 56"]) {
@@ -499,6 +506,7 @@ describe("Trade Room participant communication", () => {
     });
 
     expect(posted.notificationRecipientUserId).toBe(BUYER_ID);
+    expect(posted.notificationRecipientUserIds).toEqual([BUYER_ID]);
     expect(snapshot().notifications).toEqual([
       expect.objectContaining({ userId: BUYER_ID, reason: "trade_room_message" }),
     ]);
@@ -685,6 +693,26 @@ describe("Trade Room participant communication", () => {
     expect(current[0]).toMatchObject({ id: notice.id, isRead: false, state: "unread" });
     expect(Date.parse(current[0].updatedAt!)).toBeGreaterThan(Date.parse(acknowledged.updatedAt!));
     expect(first).toBeTruthy();
+  });
+
+  it.each(["read", "archived"] as const)("marks only the manual unread revision after %s and clears it on a new chat", async previous => {
+    const first = { purchaseRequestId: "trade-1", actorUserId: BUYER_ID, message: "First message", clientMessageId: "9b4b62e9-a8b8-4f3b-9989-111111111111" };
+    await postTradeRoomMessage(first);
+    const target = { userId: SELLER_ID, notificationId: snapshot().notifications[0].id };
+    await updateNotificationState({ ...target, state: previous });
+    if (previous === "read") await markNotificationReadState({ ...target, isRead: false });
+    else await updateNotificationState({ ...target, state: "unread" });
+    const restored = snapshot().notifications[0];
+    expect(restored).toMatchObject({ state: "unread", isRead: false, manualUnreadAt: restored.updatedAt });
+    expect(sanitizeNotificationForClient(restored)).not.toHaveProperty("manualUnreadAt");
+    expect((await postTradeRoomMessage(first)).created).toBe(false);
+    expect(snapshot().notifications[0].manualUnreadAt).toBe(restored.updatedAt);
+    await postTradeRoomMessage({ ...first, message: "Next message", clientMessageId: "9b4b62e9-a8b8-4f3b-9989-222222222222" });
+    const latest = snapshot().notifications[0];
+    expect(latest.id).toBe(target.notificationId);
+    expect(latest.eventKey).not.toBe(restored.eventKey);
+    expect(latest.manualUnreadAt).toBeUndefined();
+    expect(Date.parse(latest.updatedAt!)).toBeGreaterThan(Date.parse(restored.updatedAt!));
   });
 
   it("retains 100 alternating Buyer/Seller messages with unique exact-once deliveries", async () => {

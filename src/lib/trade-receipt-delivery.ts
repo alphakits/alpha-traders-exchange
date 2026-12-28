@@ -10,6 +10,7 @@ export async function recoverTradeReceiptEmails() {
   const result = await pool.query<{ payload: PurchaseRequest }>(`
     select trade.payload from alpha_exchange.purchase_requests trade
     where trade.status in ('completed','review_open','locked')
+      and nullif(trade.payload->>'completedTradeCorrectionId', '') is null
       and trade.payload->'completionReceipt'->>'version' = '1'
       and trade.payload->'completionReceipt'->>'source' = 'completion'
       and exists (

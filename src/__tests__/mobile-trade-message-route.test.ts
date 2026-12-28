@@ -152,6 +152,9 @@ describe("mobile Trade Room message route", () => {
 
     expect(response.status).toBe(404);
     expect(mocks.postTradeRoomMessage).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+    expect(mocks.checkSharedRateLimit).not.toHaveBeenCalled();
+    expect(mocks.prepareTradeRoomConversationEmail).not.toHaveBeenCalled();
   });
 
   it("returns a stable localized error when direct contact content is blocked", async () => {

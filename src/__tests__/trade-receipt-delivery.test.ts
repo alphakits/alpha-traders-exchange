@@ -87,3 +87,12 @@ it("continues preserving the receipt when the provider is down and retries the i
   expect((await runMarketplaceEmailSweep(mocks.send)).sent).toBe(2);
   expect(mocks.send.mock.calls.slice(2).map(([message]) => message.body)).toEqual(bodies);
 });
+
+it("keeps historical correction notices separate from missing original receipt recovery", async () => {
+  await insert();
+  await db.exec(`update alpha_exchange.purchase_requests
+    set payload = payload || '{"completedTradeCorrectionId":"correction"}'::jsonb`);
+  await expect(recoverTradeReceiptEmails()).resolves.toEqual({ recoveredTrades: 0 });
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+});

@@ -696,6 +696,7 @@ export function sanitizeNotificationForClient(notification: AlphaExchangeNotific
   delete clientNotification.eventKey;
   delete clientNotification.deletedAt;
   delete clientNotification.acknowledgedAt;
+  delete clientNotification.manualUnreadAt;
   return clientNotification;
 }
 
@@ -3878,6 +3879,10 @@ type ClaimedTradeActionReminders = {
   emailDeliveries: TradeActionReminderEmailDelivery[];
 };
 
+function disputedRequestIds(db: AlphaExchangeDb) {
+  return new Set(db.disputes.filter(d => d.status === "open").map(d => d.purchaseRequestId));
+}
+
 function claimDueTradeActionReminders(
   db: AlphaExchangeDb,
   now: Date,
@@ -3888,8 +3893,11 @@ function claimDueTradeActionReminders(
   const publications: DeferredNotificationPublication[] = [];
   const emailDeliveries: TradeActionReminderEmailDelivery[] = [];
   let activeTradesChecked = 0;
+  // A dispute pauses settlement without changing the underlying request status.
+  const pausedRequests = disputedRequestIds(db);
 
   for (const request of db.purchaseRequests) {
+    if (pausedRequests.has(request.id)) continue;
     const plan = tradeActionReminderPlan(request);
     if (!plan) continue;
     activeTradesChecked += 1;
@@ -4024,7 +4032,15 @@ function archiveSatisfiedTradeActionReminders(
 ) {
   const plan = tradeActionReminderPlan(request);
   if (!plan) return [] as AlphaExchangeNotification[];
-  const recipientIds = new Set(plan.recipients.map((recipient) => recipient.userId));
+  return archiveTradeActionReminders(db, request, archivedAt, new Set(plan.recipients.map((recipient) => recipient.userId)));
+}
+
+function archiveTradeActionReminders(
+  db: AlphaExchangeDb,
+  request: PurchaseRequest,
+  archivedAt: string,
+  recipientIds: ReadonlySet<string>,
+) {
   const archived: AlphaExchangeNotification[] = [];
   for (let index = 0; index < db.notifications.length; index += 1) {
     const notification = db.notifications[index];
@@ -4383,10 +4399,14 @@ async function writeDb(
   }
 }
 
-async function commitFocusedTradeMutation(requestId: string, apply: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>) {
+async function commitFocusedTradeMutation(
+  requestId: string,
+  apply: (snapshot: AlphaExchangeDb) => AlphaExchangeDb | Promise<AlphaExchangeDb>,
+  options?: { includeActionReminders: true },
+) {
   const repository = await getAlphaExchangeRepository();
   if (typeof repository.mutateFocusedTrade !== "function") return null;
-  const result = await repository.mutateFocusedTrade(requestId, async (snapshot) => apply(normalizeDb(snapshot)));
+  const result = await repository.mutateFocusedTrade(requestId, async (snapshot) => apply(normalizeDb(snapshot)), options);
   if (result) { dbCache = null; dbReadInFlight = null; }
   return result;
 }
@@ -4849,15 +4869,16 @@ function pushAdminTradeActivityNotifications(
   input: {
     title: string;
     message: string;
-    request: Pick<PurchaseRequest, "id" | "tradeId" | "listingId">;
+    request: Pick<PurchaseRequest, "id" | "tradeId" | "listingId" | "buyerId" | "sellerId">;
     actionLabel?: string;
     actorUserId?: string;
+    pendingPublications?: DeferredNotificationPublication[];
   },
 ) {
   const destination = adminPurchaseRequestsDestination(input.request.id);
   for (const adminUser of getAdminNotificationRecipients(db)) {
-    if (adminUser.id === input.actorUserId) continue;
-    pushNotification(db, {
+    if (adminUser.id === input.actorUserId || adminUser.id === input.request.buyerId || adminUser.id === input.request.sellerId) continue;
+    const publication = pushNotification(db, {
       userId: adminUser.id,
       category: "trade",
       title: input.title,
@@ -4869,7 +4890,9 @@ function pushAdminTradeActivityNotifications(
       actionHref: destination,
       actionLabel: input.actionLabel ?? "View Trade",
       forceInApp: true,
+      deferRealtime: Boolean(input.pendingPublications),
     });
+    if (publication) input.pendingPublications?.push(publication);
   }
 }
 
@@ -5604,6 +5627,7 @@ function pushNotification(
         whatsappChannelOnly: channelOnly || undefined,
         archivedAt: nextState === "archived" ? createdAt : undefined,
         acknowledgedAt: nextState === "unread" ? undefined : duplicate.acknowledgedAt,
+        manualUnreadAt: undefined,
         updatedAt: nowIsoAfter(duplicate.updatedAt ?? duplicate.createdAt, createdAt),
       });
       db.notifications[duplicateIndex] = updated;
@@ -5989,6 +6013,7 @@ async function claimOverdueReleases(db: AlphaExchangeDb, candidateIds: ReadonlyS
     });
     if (sellerPublication) notifications.push(sellerPublication);
     for (const adminUser of getAdminNotificationRecipients(db)) {
+      if (adminUser.id === request.buyerId || adminUser.id === request.sellerId) continue;
       const publication = pushNotification(db, {
         userId: adminUser.id,
         category: "trade",
@@ -6056,7 +6081,18 @@ export function publishCompletedTradeCorrection(before: AlphaExchangeDb, after: 
   const oldNotices = new Map(before.notifications.map(item => [item.id, item]));
   for (const notification of after.notifications) {
     const prior = oldNotices.get(notification.id);
-    if (notification.whatsappChannelOnly || (prior && notification.updatedAt === prior.updatedAt)) continue;
+    if (notification.whatsappChannelOnly) continue;
+    if (!prior && request.completedTradeCorrectionId && notification.relatedRequestId === requestId
+      && (notification.userId === request.buyerId || notification.userId === request.sellerId)
+      && notification.eventKey === `trade-correction:${request.completedTradeCorrectionId}:${notification.userId}`) {
+      publishNotificationPublicationWithRealtime({ type: "notification.created", notification }, event =>
+        publishCommittedMutationEvent({ ...event, recipientUserId: notification.userId }));
+      continue;
+    }
+    // Archive and snapshot refreshes update open inboxes without a device alert.
+    if (prior && notification.updatedAt === prior.updatedAt
+      && notification.tradeSnapshot?.usdtAmount === prior.tradeSnapshot?.usdtAmount
+      && notification.tradeSnapshot?.fiatAmount === prior.tradeSnapshot?.fiatAmount) continue;
     publishCommittedMutationEvent({ type: prior ? "notification.updated" : "notification.created",
       recipientUserId: notification.userId, payload: { notification } });
   }
@@ -11303,8 +11339,11 @@ export async function updateTradeTerms(input: {
 }) {
   let committed: PurchaseRequest | undefined;
   let notificationPublication: DeferredNotificationPublication | null = null;
+  let archivedActionReminders: AlphaExchangeNotification[] = [];
   const apply = async (snapshot: AlphaExchangeDb) => {
-    if (notificationPublication && !snapshot.notifications.some((item) => item.id === notificationPublication?.notification.id)) notificationPublication = null;
+    // A rebase may find a completed retry or a different set of reminders.
+    notificationPublication = null;
+    archivedActionReminders = [];
     const request = snapshot.purchaseRequests.find((item) => item.id === input.requestId);
     if (!request || ![request.sellerId, request.buyerId].includes(input.actorUserId)) throw new TradeBlockedError("trade-terms-invalid", "Trade not found.", input.requestId);
     if (request.bankTransferProvider === "wise" && input.clientPlatform === "mobile") throw new TradeBlockedError("wise-web-draft-only", "Use the website to manage this Wise USD trade.", request.id);
@@ -11327,6 +11366,7 @@ export async function updateTradeTerms(input: {
     if (!partialAction && creating && (!input.expectedUpdatedAt || request.updatedAt !== input.expectedUpdatedAt)) throw new TradeBlockedError("trade-terms-invalid", "Trade changed. Refresh before proposing new terms.", input.requestId);
     const listing = snapshot.marketplaceListings.find((item) => item.id === request.listingId);
     if (!listing) throw new TradeBlockedError("trade-terms-invalid", "Listing is no longer available.", input.requestId);
+    const priorAction = { ...request, termsProposal: originalTerms.proposal };
     const now = nowIsoAfter(request.updatedAt);
     let message: string;
     if (partialAction) {
@@ -11407,6 +11447,9 @@ export async function updateTradeTerms(input: {
       message = `Trade terms ${proposal.status}: ${proposal.usdtAmount} USDT for ${request.currency} ${proposal.fiatAmount}.`;
       if (input.action === "accept_amount" && isCardlessAtmPaymentMethod(request.paymentMethod)) message += " Buyer must send a withdrawal code matching the confirmed cash total before collection.";
     }
+    // Both kinds of replay returned above. The action can change without a status transition.
+    archivedActionReminders = archiveSatisfiedTradeActionReminders(snapshot, priorAction, now);
+    request.actionReminderState = undefined;
     request.updatedAt = now;
     appendSystemTradeMessage(snapshot, request, { senderUserId: input.actorUserId, senderRole: resolveActorRole(snapshot, input.actorUserId), message, createdAt: now });
     const notice = tradeProposalNotice(request, request.termsProposal!);
@@ -11424,13 +11467,14 @@ export async function updateTradeTerms(input: {
     committed = request;
     return snapshot;
   };
-  const focused = await commitFocusedTradeMutation(input.requestId, apply);
+  const focused = await commitFocusedTradeMutation(input.requestId, apply, { includeActionReminders: true });
   if (!focused) {
     const { db } = await readDbForCriticalTradeMutation(TRADE_STATUS_FAST_READ_TABLES);
     await apply(db);
     await writeDb(db, { selectedTables: ["purchase_requests", "notifications", "audit_logs"], rebaseOnLatest: apply, rebaseTables: TRADE_STATUS_FAST_READ_TABLES, cacheResult: false });
   }
   if (!committed) throw new TradeBlockedError("trade-terms-invalid", "Could not confirm the trade proposal.", input.requestId);
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
   publishNotificationPublication(notificationPublication);
   const request = committed as PurchaseRequest;
   publishCommittedMutationEvent({ type: "trade.status_changed", payload: { requestId: request.id, request, status: request.status, timeline: request.timeline, publishedAtEpochMs: Date.now() } });
@@ -11830,7 +11874,9 @@ export async function createPurchaseRequest(input: {
     relatedHref: requestDetailsHref(request.id),
     whatsappEvent: "new_request",
   });
+  const monitorNotifications: DeferredNotificationPublication[] = [];
   pushAdminTradeActivityNotifications(db, {
+    pendingPublications: monitorNotifications,
     title: isPriceOffer ? "New Price Offer Submitted" : "New Trade Request Submitted",
     message: isPriceOffer
       ? `${request.buyerName} offered ₪${pricePerUsdt} per USDT for ${request.usdtAmount} USDT from ${seller.fullName}.`
@@ -12042,6 +12088,7 @@ export async function createPurchaseRequest(input: {
     },
   });
   publishNotificationPublication(sellerNotification);
+  monitorNotifications.forEach(publishNotificationPublication);
   const writeMs = Date.now() - writeStartedAt;
   await dispatchCommittedSms(db, priorSmsCount);
   const sseStartedAt = Date.now();
@@ -13335,7 +13382,14 @@ export async function postTradeRoomMessage(input: {
   const committedResult = committed as CommittedTradeRoomMessage | null;
   if (!committedResult) throw new Error("Failed to save message.");
   const sseStartedAt = Date.now();
+  // Only a nonparticipant owner has a second committed recipient. The sender's
+  // account role alone cannot establish that the message addressed both sides.
+  const notificationRecipientUserIds = new Set<string>();
   if (committedResult.created) {
+    notificationRecipientUserIds.add(committedResult.recipientUserId);
+    if (committedResult.ownerNotificationPublication) {
+      notificationRecipientUserIds.add(committedResult.ownerNotificationPublication.notification.userId);
+    }
     publishCommittedMutationEvent({
       type: "trade.message_created",
       payload: {
@@ -13351,6 +13405,7 @@ export async function postTradeRoomMessage(input: {
     message: committedResult.message,
     created: committedResult.created,
     notificationRecipientUserId: committedResult.recipientUserId,
+    notificationRecipientUserIds: [...notificationRecipientUserIds],
     notificationRecipientRole: committedResult.participantSide === "buyer" ? "seller" as const : "buyer" as const,
     senderParticipantRole: committedResult.participantSide,
     trade: committedResult.trade,
@@ -14081,9 +14136,15 @@ async function uploadTradeEvidenceAttempt(
       "usdt_sent",
     ]).has(nextRequest.status)
   ) {
+    // Exact upload retries returned above. Each committed replacement gets its
+    // own timeline entry, even if a participant restores a previous receipt.
+    const recipientId = input.side === "buyer" ? request.sellerId : request.buyerId;
+    const uploadEntry = nextRequest.timeline[nextRequest.timeline.length - 1];
     const publication = pushNotification(db, {
-      userId: input.side === "buyer" ? request.sellerId : request.buyerId,
+      userId: recipientId,
       category: "trade",
+      forceInApp: true,
+      eventKey: `trade-evidence:${uploadEntry.id}:${recipientId}`,
       title: "Trade evidence updated",
       message: "New evidence is available in your active Trade Room.",
       relatedRequestId: request.id,
@@ -19214,6 +19275,7 @@ export async function getNotificationsForUser(input: {
   strongConsistency?: boolean;
 }) {
   const db = await readDbForNotificationUser(input.userId, input.includeActivity !== false);
+  const pausedRequests = disputedRequestIds(db);
   const recipientNotifications = db.notifications.filter((notification) => notification.userId === input.userId);
   const ownerRepresentatives = ownerNotificationRepresentatives(recipientNotifications);
   const projectNotice = commissionNoticeProjector(db.commissionRecords, input.userId);
@@ -19238,6 +19300,9 @@ export async function getNotificationsForUser(input: {
   const notifications = db.notifications
     .filter((notification) => {
       if (notification.userId !== input.userId || notification.whatsappChannelOnly === true || notification.deletedAt) return false;
+      // Older disputes may predate automatic archival. Keep these reads side-effect free.
+      if (notification.reason === TRADE_ACTION_REMINDER_REASON && notification.relatedRequestId
+        && pausedRequests.has(notification.relatedRequestId)) return false;
       const episode = ownerNotificationEpisode(notification);
       return !episode || ownerRepresentatives.get(episode)?.id === notification.id;
     })
@@ -19318,6 +19383,7 @@ export async function markNotificationReadState(input: { userId: string; notific
       const updated = enrichNotification(snapshot, {
         ...item, isRead: input.isRead, state, archivedAt: undefined,
         acknowledgedAt: input.isRead ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+        manualUnreadAt: input.isRead ? undefined : acknowledgedAt,
       });
       committedNotifications.push(updated);
       if (item.id === target.id) committedNotification = updated;
@@ -19359,6 +19425,7 @@ export async function updateNotificationState(input: { userId: string; notificat
       const updated = enrichNotification(snapshot, {
         ...item, state, isRead: state !== "unread", archivedAt: state === "archived" ? acknowledgedAt : undefined,
         acknowledgedAt: state !== "unread" ? acknowledgedAt : undefined, updatedAt: acknowledgedAt,
+        manualUnreadAt: state === "unread" ? acknowledgedAt : undefined,
       });
       committedNotifications.push(updated);
       if (item.id === target.id) committedNotification = updated;
@@ -19660,10 +19727,12 @@ export async function openTradeDispute(input: {
   let committed: { dispute: TradeDisputeCase; request: PurchaseRequest; created: boolean } | null = null;
   let notificationPublications: DeferredNotificationPublication[] = [];
 
+  let archivedActionReminders: AlphaExchangeNotification[] = [];
   const applyDisputeToCanonicalSnapshot = async (snapshot: AlphaExchangeDb) => {
     // A stale attempt can be rebased or rejected. Publish only notifications
     // produced by the final committed attempt, including owner alerts.
     notificationPublications = [];
+    archivedActionReminders = [];
     const request = snapshot.purchaseRequests.find((item) => item.id === input.purchaseRequestId);
     if (!request) throw new Error("Trade not found.");
     if (request.buyerId !== input.openedByUserId) {
@@ -19702,6 +19771,9 @@ export async function openTradeDispute(input: {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
+    archivedActionReminders = archiveTradeActionReminders(
+      snapshot, request, dispute.createdAt, new Set([request.buyerId, request.sellerId]),
+    );
     snapshot.disputes.unshift(dispute);
     appendTradeTimelineEntry(request, {
       type: "dispute_opened",
@@ -19713,11 +19785,15 @@ export async function openTradeDispute(input: {
     request.updatedAt = nowIsoAfter(request.updatedAt, dispute.createdAt);
 
     for (const adminUser of getAdminNotificationRecipients(snapshot)) {
-      const ownerPublication = pushNotification(snapshot, {
+      // A participant receives the room notice below, even when they also review disputes.
+      const isParticipant = adminUser.id === request.buyerId || adminUser.id === request.sellerId;
+      const ownerPublication = isParticipant ? null : pushNotification(snapshot, {
         userId: adminUser.id,
         category: "dispute",
+        eventKey: `trade-dispute:${dispute.id}:opened:admin:${adminUser.id}`,
         title: "Dispute opened",
         message: `Dispute opened for trade ${dispute.tradeId}.`,
+        relatedRequestId: request.id,
         relatedTradeId: dispute.tradeId,
         relatedHref: adminPurchaseRequestsDestination(request.id),
         actionHref: adminPurchaseRequestsDestination(request.id),
@@ -19737,9 +19813,11 @@ export async function openTradeDispute(input: {
     const buyerPublication = pushNotification(snapshot, {
       userId: request.buyerId,
       category: "dispute",
+      eventKey: `trade-dispute:${dispute.id}:opened:participant:${request.buyerId}`,
       forceInApp: true,
       title: "Dispute opened",
       message: `A dispute was opened for trade ${dispute.tradeId}.`,
+      relatedRequestId: request.id,
       relatedTradeId: dispute.tradeId,
       relatedHref: requestDetailsHref(request.id),
       whatsappEvent: "trade_update",
@@ -19748,9 +19826,11 @@ export async function openTradeDispute(input: {
     const sellerPublication = pushNotification(snapshot, {
       userId: request.sellerId,
       category: "dispute",
+      eventKey: `trade-dispute:${dispute.id}:opened:participant:${request.sellerId}`,
       forceInApp: true,
       title: "Dispute opened",
       message: `A dispute was opened for trade ${dispute.tradeId}.`,
+      relatedRequestId: request.id,
       relatedTradeId: dispute.tradeId,
       relatedHref: requestDetailsHref(request.id),
       whatsappEvent: "trade_update",
@@ -19779,6 +19859,7 @@ export async function openTradeDispute(input: {
     result = committed as { dispute: TradeDisputeCase; request: PurchaseRequest; created: boolean } | null;
     if (!result) throw new Error("Failed to save trade dispute.");
   }
+  publishArchivedTradeActionReminders(archivedActionReminders, publishCommittedMutationEvent);
   for (const publication of notificationPublications) publishNotificationPublication(publication);
   if (result.created) {
     publishCommittedMutationEvent({
@@ -19846,6 +19927,7 @@ export async function resolveTradeDisputeByAdmin(input: {
       const publication = pushNotification(snapshot, {
         userId,
         category: "dispute",
+        eventKey: `trade-dispute:${dispute.id}:resolved:participant:${userId}`,
         title: "Dispute review resolved",
         message: "An admin resolved the dispute review. Reopen the Trade Room for the next permitted action.",
         relatedRequestId: request.id,

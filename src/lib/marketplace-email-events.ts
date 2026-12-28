@@ -1,3 +1,4 @@
+import { tradeEmailRecipientIds, type LifecycleTradeEmailEvent } from "./trade-email-eligibility";
 import { after } from "next/server";
 import { listingDestination, sellerListingWorkspaceDestination } from "@/lib/action-destinations";
 import { tradeParticipantAlerts } from "@/lib/trade-participant-alerts";
@@ -27,19 +28,6 @@ type EmailRecipient = {
   email: string;
   preferredLocale?: "ar" | "en";
 };
-
-type LifecycleTradeEmailEvent = Extract<
-  MarketplaceEmailEvent,
-  | "new_buy_request"
-  | "trade_accepted"
-  | "trade_rejected"
-  | "buyer_payment_sent"
-  | "seller_funds_received"
-  | "seller_usdt_release_started"
-  | "seller_usdt_released"
-  | "trade_completed"
-  | "trade_cancelled"
->;
 
 type TradeRoomConversationEmailEvent = Extract<
   MarketplaceEmailEvent,
@@ -144,12 +132,14 @@ function tradeEmailContent(
       };
     }
     if (isCardlessAtmPaymentMethod(request.paymentMethod)) {
+      const prepared = request.status === "payment_sent" && request.sensitivePaymentKind === "cardless_code";
       return {
         ...common,
+        ...(prepared ? { acceptedWithPreparedWithdrawal: true as const } : {}),
         title: request.priceMode === "buyer_offer"
           ? { ar: "تم قبول عرض السعر", en: "Price Offer Accepted" }
           : { ar: "تم قبول صفقة السحب دون بطاقة", en: "Cardless ATM Trade Accepted" },
-        message: request.status === "payment_sent" && request.sensitivePaymentKind === "cardless_code" ? {
+        message: prepared ? {
           ar: "قبل البائع الطلب وأصبحت بيانات السحب متاحة له. لا ترسل رمزًا آخر. تظهر محفظتك بعد تأكيد استلام النقد.",
           en: "The seller accepted and has your withdrawal details. Do not send another code. Your wallet stays hidden until the seller confirms cash collection.",
         } : {
@@ -317,7 +307,11 @@ export async function prepareTradeEventEmails(input: {
       event: input.event, recipient, title: notice.title, message: notice.message,
       actionPath: tradePath(input.request.id), actionLabel: { ar: "فتح غرفة الصفقة", en: "Open Trade Room" },
       referenceLabel: input.request.tradeId ?? input.request.id,
-      tradeProposal: { id: proposal.id, status: proposal.status },
+      tradeProposal: {
+        id: proposal.id, status: proposal.status,
+        ...(proposal.kind === "amount_correction" && proposal.partialDelivery && isFaceToFacePaymentMethod(input.request.paymentMethod)
+          ? { partialDelivery: true as const } : {}),
+      },
       idempotencyKey: notice.eventKey,
     };
     return () => Promise.all([deliver(payload)]);
@@ -329,14 +323,12 @@ export async function prepareTradeEventEmails(input: {
     findUserById(input.request.buyerId),
     findUserById(input.request.sellerId),
   ]);
-  const recipientIds = input.event === "trade_completed"
-    || input.event === "trade_cancelled"
-    || (input.event === "seller_usdt_released" && isCashTradePaymentMethod(input.request.paymentMethod))
-    ? [input.request.buyerId, input.request.sellerId]
-    : input.event === "new_buy_request" || input.event === "buyer_payment_sent"
-      || (input.event === "seller_funds_received" && isFaceToFacePaymentMethod(input.request.paymentMethod) && input.request.timeline?.some((entry) => entry.type === "buyer_confirmed_funds"))
-      ? [input.request.sellerId]
-      : [input.request.buyerId];
+  const recipientIds = tradeEmailRecipientIds(event, {
+    buyerId: input.request.buyerId,
+    sellerId: input.request.sellerId,
+    paymentMethod: input.request.paymentMethod,
+    buyerConfirmedFunds: Boolean(input.request.timeline?.some(entry => entry.type === "buyer_confirmed_funds")),
+  });
   const recipients = [buyer, seller].filter(
     (user): user is NonNullable<typeof user> => Boolean(user && recipientIds.includes(user.id)),
   );
