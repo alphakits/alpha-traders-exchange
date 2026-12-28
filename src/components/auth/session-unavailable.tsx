@@ -71,13 +71,14 @@ export function SessionUnavailable({ locale }: { locale: "ar" | "en" }) {
   return (
     <section dir={isAr ? "rtl" : "ltr"} className="flex min-h-[80vh] items-center justify-center px-4 text-white">
       <div className="surface-panel-subtle w-full max-w-lg space-y-5 p-8 text-center">
-        <h1 className="text-2xl font-semibold">{isAr ? "تعذّر تحميل حسابك مؤقتًا" : "Your account could not be loaded"}</h1>
+        <p className="text-xs font-semibold tracking-widest text-[#F3D889]">{isAr ? "ALPHA TRADERS | تحديث الخدمة" : "ALPHA TRADERS | SERVICE UPDATE"}</p>
+        <h1 className="text-2xl font-semibold">{isAr ? "الصيانة جارية" : "Maintenance in progress"}</h1>
         <p role="status" aria-live="polite" className="text-sm leading-relaxed text-white/70">
           {checking
-            ? (isAr ? "نحاول إعادة الاتصال. يمكنك أيضًا إعادة تحميل الصفحة نفسها." : "We are checking the connection. You can also reload this page.")
-            : (isAr ? "أعد تحميل الصفحة للمحاولة مجددًا." : "Reload this page to try again.")}
+            ? (isAr ? "نعمل على استعادة الوصول الكامل إلى المنصّة. يتم التحقق من الاتصال تلقائيًا. شكرًا لصبركم." : "We are working to restore full platform access. This page checks the connection automatically. Thank you for your patience.")
+            : (isAr ? "يرجى إعادة تحميل الصفحة للتحقق من توفر الخدمة." : "Please reload this page to check service availability.")}
         </p>
-        <p className="text-sm leading-relaxed text-white/70">{currencyText(isAr ? "إذا كنت داخل صفقة، لا تُنشئ صفقة بديلة ولا تعِد إرسال المبلغ بسبب هذا الخطأ." : "If you are in a trade, do not create a replacement trade or resend payment because of this error.")}</p>
+        <p className="text-sm leading-relaxed text-white/70">{currencyText(isAr ? "إذا كانت لديك صفقة مفتوحة، لا تُنشئ صفقة بديلة ولا تعِد إرسال الدفعة خلال فترة الصيانة." : "If you have an open trade, do not create a replacement trade or resend payment during maintenance.")}</p>
         <button type="button" onClick={reloadCurrentPage} className={buttonVariants()}>
           <RefreshCcw className="h-4 w-4" aria-hidden="true" />
           {isAr ? "إعادة تحميل الصفحة" : "Reload this page"}
