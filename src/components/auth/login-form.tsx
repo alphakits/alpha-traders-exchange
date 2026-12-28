@@ -203,9 +203,14 @@ export function LoginForm({
         return { response, payload };
       });
       if (!response.ok) {
-        const needsVerification = payload?.requiresEmailVerification === true;
+        const temporarilyUnavailable = response.status === 503;
+        const needsVerification = !temporarilyUnavailable && payload?.requiresEmailVerification === true;
         setRequiresEmailVerification(needsVerification);
-        setErrorMessage(needsVerification
+        setErrorMessage(temporarilyUnavailable
+          ? (isAr
+            ? "ALPHA TRADERS | تحديث الخدمة — تسجيل الدخول غير متاح مؤقتًا. نعمل على استعادة الوصول، يرجى المحاولة لاحقًا."
+            : "ALPHA TRADERS | SERVICE UPDATE — Sign-in is temporarily unavailable. We are working to restore access. Please try again later.")
+          : needsVerification
           ? (isAr
             ? "افتح أحدث رابط تأكيد قبل تسجيل الدخول. تحقّق من البريد الوارد والرسائل غير المرغوب فيها، أو اطلب رابطًا جديدًا أدناه."
             : "Open the newest confirmation link before signing in. Check your inbox and spam folder, or request a new link below.")
