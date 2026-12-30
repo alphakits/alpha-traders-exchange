@@ -1,0 +1,122 @@
+# Production recovery
+
+Use the existing approved release environment, a private incident record and a
+second reviewer for financial decisions. Keep credentials, database output,
+provider logs, account identifiers, invoices and customer information out of
+GitHub. This procedure does not authorize a payment, a deployment or a data change.
+
+## Establish scope before restarting anything
+
+1. Match the last successful hosting deployment and image to its exact Git
+   revision and branch. Check the custom domain, certificate, service logs,
+   restart history, worker leases, database and Auth availability, connection
+   limits, storage and project restrictions. Check environment **names** and
+   secret bindings with the owner, never print their values. Record timestamps
+   in UTC. An HTTP error alone cannot distinguish billing from network, pool,
+   configuration or database failures.
+2. Compare multiple fresh and reused connections to `/api/health` (HTTP 200,
+   `status: "ok"` and `checks.database: "ok"`), the public listings JSON
+   contract and the public pages. Inspect the monitor's **report**, including
+   coverage gaps and active incidents, not just the job conclusion. Record
+   last known good, first bad, last bad and first independently confirmed
+   recovery. Do not infer continuity across gaps. A working home page or
+   `/health/live` does not establish that account or financial operations work.
+3. Do not restart a warm instance until a replacement can start. The warm
+   liveness latch survives loss of a dependency. Confirmed failures route safe
+   HTML navigations to the screened, non-cacheable service notice. The browser
+   retries only a credentialless health read. Neither that notice nor a healthy
+   probe is a financial write freeze or clearance. Keep affected processing
+   on hold using the approved operational controls; if no such controls are
+   available, escalate rather than changing user roles, credentials or data.
+
+## Preserve the recovery point
+
+Verify the existing backup or point-in-time recovery window covers the incident
+and retain a current protected recovery point before any potentially destructive
+work. Record the snapshot identity, UTC cutoff, retention deadline, encryption
+and restore permissions privately. Check separately what the backup covers for
+Auth, storage objects, uploaded evidence and external providers. Do not assume
+that database metadata backs up object bytes.
+
+Restore only to an approved, isolated destination with jobs, outbound delivery
+and payment processing disabled. Compare schema, migration receipts, constraints,
+counts and deterministic content fingerprints at the **same** cutoff, including
+accounts, balances, listings, trade messages, receipts, commission reservations,
+claims and audit history. Validate referenced object versions separately.
+`scripts/check-postgres-restoration.mjs` is for disposable CI fixtures only:
+it simulates corruption and must never target a real backup or customer database.
+Do not overwrite production with an old snapshot or replace transactions that
+arrived after the cutoff.
+
+## Owner reconciliation
+
+Run `docs/sql/exchange-recovery-review.sql` in a **fresh**, authorized read-only
+PostgreSQL session, preferably on the verified consistent copy. Confirm role
+visibility independently, including row policies. Do not elevate privileges or
+disable RLS. The script starts and rolls back its own transaction. Use a verified
+TLS connection through the owner's approved private tooling. Example for an
+already configured `psql` session, using synthetic UTC times only:
+
+```sql
+\set ON_ERROR_STOP on
+SET alpha_review.last_good_utc = '2026-01-03T00:00:00Z';
+SET alpha_review.recovered_utc = '2026-01-05T00:00:00Z';
+\i docs/sql/exchange-recovery-review.sql
+```
+
+Use the last good sample, **not** the first failure, and the first verified
+recovery. The end of that interval is a label, not a cutoff: the review includes
+later activity through the snapshot, earlier open requests, unresolved checkout
+and approval intents, missing links, suspect receipts, pending trust, disputes,
+overdue fees and orphaned locks. Flags are candidates, not proof of loss or
+duplicate settlement. A shared listing has one pointer even with several active
+trades. One verified batch can cover multiple invoices. Legacy receipts, owner
+corrections, superseded or retired checkouts and manual fees require historical
+context. `latest_activity` is not a complete event timeline.
+
+Keep the entire result private. `review_ref` is the SHA-256 hex digest of
+`entity:id` in UTF-8, for matching records inside the same authorized environment.
+For checkout and batch entries use their journal intent IDs. A `journal` entry
+with a missing intent ID uses the audit row ID. An `orphan_event` uses the
+missing request ID.
+Treat missing references, limited visibility, timeouts and incomplete checks as
+unverified, never as an empty successful review.
+
+Compare each candidate with the private timeline, current owner view, prior
+recovery point, audit trail, inventory and an independent provider record of
+network, destination, asset, finality and exact amount. Verify issued amounts,
+fee rule version and existing tolerance once per settlement group. An upload,
+an API timeout, an admin note or an empty result is not payment proof. Do not
+automatically resend, credit, release, cancel, complete or edit uncertain items.
+Recheck events since the snapshot before resuming. Require documented owner
+sign-off and the normal audited workflow for any subsequent action.
+
+## Release, rollback and monitoring
+
+- Review every required CI job and approval against the actual release head.
+  Verify all five version, name and statement digests against
+  `scripts/production-fee-operator/expected.json` and separately check installed
+  schema compatibility. Do **not** run the pre-deploy operator as a diagnostic:
+  absent receipts can trigger writes. Stop on absent, partial or conflicting
+  history until the backup, restore, migration and rollback plan are approved.
+- Promote only through the approved hosting workflow. Preserve authentication,
+  screening, rate limits, TLS, retention and financial locks. Verify cold startup,
+  warm dependency recovery, public probes and approved synthetic account, email,
+  listing, read-only trade history and worker freshness checks. No live transfers.
+  Confirm a single job owner, delivery deduplication and no outstanding unknown
+  commits before resuming affected processing.
+- On regression stop promotion, retain evidence and route back to the last
+  known-good **compatible** image and configuration through the host's approved
+  rollback. Verify pre-deploy behavior again first. Do not reverse database
+  migrations, restore over new writes or replay the queue. Repeat the readiness
+  and reconciliation checks before declaring recovery.
+- Verify the scheduled monitor on the repository default branch separately from
+  the serving branch. Configure an independent missed-heartbeat alert. Notify
+  on new confirmed incidents and confirmed recovery; group repeated samples
+  under the existing incident. Check notification delivery privately.
+- With the billing owner, set native utilization and forecast notifications
+  below each approved cap, with escalation before the limit. Verify contacts,
+  invoices, credits, project count, idle replicas, compute, storage, egress,
+  log retention and job frequency. Check asset transfer quotas before rebuilding
+  media. Avoid duplicate workers, paid upgrades, hard cutoffs that would interrupt
+  active trades, or changes to backup retention without explicit approval.
