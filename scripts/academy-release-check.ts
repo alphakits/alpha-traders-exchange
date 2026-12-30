@@ -18,7 +18,7 @@ async function main() {
   const proxyUrl = proxyAddress ? new URL(proxyAddress) : null;
   const proxy = proxyUrl ? { server: proxyUrl.origin, bypass: "127.0.0.1,localhost", ...(proxyUrl.username ? { username: decodeURIComponent(proxyUrl.username), password: decodeURIComponent(proxyUrl.password) } : {}) } : undefined;
   const browser = await chromium.launch({ executablePath: process.env.REVIEW_CHROMIUM_PATH, proxy, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage", "--no-zygote", "--single-process", "--use-gl=angle", "--use-angle=swiftshader"] });
-  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, bypassCSP: true, ignoreHTTPSErrors: process.env.REVIEW_IGNORE_HTTPS_ERRORS === "1" });
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: process.env.REVIEW_IGNORE_HTTPS_ERRORS === "1" });
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   const errors: string[] = [];
@@ -43,6 +43,8 @@ async function main() {
       const ar = locale === "ar";
       await page.goto(`/${locale}/academy`, { waitUntil: "domcontentloaded", timeout: 120000 });
       const hub = page.getByTestId("academy-student-hub");
+      await expect(hub.locator('a[aria-busy="false"]')).toHaveCount(1);
+      await expect(hub).toHaveCount(1);
       await expect(hub).toBeVisible();
       await page.emulateMedia({ reducedMotion: "reduce" });
       expect(await hub.locator('[class*="welcomeEmoji"]').evaluate(el => getComputedStyle(el).animationName)).toBe("none");
@@ -65,6 +67,33 @@ async function main() {
         expect(duration).toBeGreaterThan(30);
         await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
         await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThan(0);
+        if (duration > 362) {
+          // Check presentation, not just the playhead (which moves on seek even
+          // when no frame decodes). This cannot certify physical device audio.
+          await video.evaluate((el: HTMLVideoElement) => { el.currentTime = 358; });
+          await expect.poll(() => video.evaluate((el: HTMLVideoElement) => !el.seeking && el.currentTime >= 358)).toBe(true);
+          const frames = await video.evaluate(async (el: HTMLVideoElement) => {
+            const seen: number[] = [];
+            const deadline = performance.now() + 15_000;
+            do {
+              const time = await new Promise<number>((resolveFrame, reject) => {
+                const handle = el.requestVideoFrameCallback((_, frame) => {
+                  clearTimeout(timeout);
+                  resolveFrame(frame.mediaTime);
+                });
+                const timeout = window.setTimeout(() => {
+                  el.cancelVideoFrameCallback(handle);
+                  reject(new Error("No continuing presentation across minute six."));
+                }, deadline - performance.now());
+              });
+              seen.push(time);
+            } while (seen[seen.length - 1] < 362);
+            return seen;
+          });
+          expect(frames.some(time => time >= 358 && time < 360)).toBe(true);
+          expect(frames.some(time => time >= 360 && time < 362)).toBe(true);
+          findings.push(`${locale}/${lesson.slug}: presented frames on both sides of 06:00; audio sync requires a device check.`);
+        }
         await video.evaluate((el: HTMLVideoElement) => el.pause());
         await page.getByText(ar ? "مواضيع الفيديو" : "Video topics", { exact: true }).click();
         await expect(page.getByText(ar ? lesson.assets.videoChapters[0].titleAr : lesson.assets.videoChapters[0].title, { exact: true }).first()).toBeVisible();
@@ -123,7 +152,7 @@ async function main() {
         await page.getByRole("button", { name: ar ? "إعادة المحاولة" : "Retry", exact: true }).click();
         await expect(page.locator("#lesson-quiz input:checked")).toHaveCount(0);
         await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState), { timeout: 60000 }).toBeGreaterThan(0);
-        // Seek the real recording to its end to exercise the native ended callback.
+        // Seek to the end to exercise the native ended callback.
         await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; el.currentTime = el.duration - .3; await el.play(); });
         await expect.poll(async () => (await progress())?.videoWatched, { timeout: 45000 }).toBe(true);
         for (const q of lesson.quiz) await page.locator(`input[name="${q.id}"]`).nth(q.correctIndex).check();
@@ -140,12 +169,22 @@ async function main() {
         await page.reload({ waitUntil: "domcontentloaded" });
         await expect(page.getByRole("dialog")).toHaveCount(0);
         if (index > 0) {
+          // History updates the URL before React swaps the same-named lesson controls.
+          const current = page.locator('a[aria-current="page"][href*="/lessons/"]');
+          const previous = `/${locale}/lessons/${lessons[index - 1].slug}`;
           await page.getByRole("link", { name: ar ? "الدرس السابق" : "Previous lesson", exact: true }).click();
-          await expect(page).toHaveURL(new RegExp(`${lessons[index - 1].slug}$`));
+          await expect(page).toHaveURL(new URL(previous, baseURL).href);
+          await expect(current).toHaveAttribute("href", previous);
           await page.goBack({ waitUntil: "domcontentloaded" });
+          await expect(page).toHaveURL(new RegExp(`/${locale}/lessons/${lesson.slug}$`));
+          await expect(current).toHaveAttribute("href", `/${locale}/lessons/${lesson.slug}`);
         }
-        await page.getByRole("link", { name: index === lessons.length - 1 ? (ar ? "العودة للمسار" : "Back to my path") : (ar ? "الدرس التالي" : "Next lesson"), exact: true }).click();
-        await expect(page).toHaveURL(new RegExp(index === lessons.length - 1 ? `/${locale}/academy$` : `${lessons[index + 1].slug}$`));
+        const last = index === lessons.length - 1;
+        const destination = last ? `/${locale}/academy` : `/${locale}/lessons/${lessons[index + 1].slug}`;
+        const next = page.getByRole("link", { name: last ? (ar ? "العودة للمسار" : "Back to my path") : (ar ? "الدرس التالي" : "Next lesson"), exact: true });
+        await expect(next).toHaveAttribute("href", destination);
+        await next.click();
+        await expect(page).toHaveURL(new URL(destination, baseURL).href);
         findings.push(`${locale}/${lesson.slug}: video ${Math.round(duration)}s, artwork, keyboard tabs, PDF, download, resources, ${inlinePdf ? "inline PDF controls" : "unsupported-PDF fallback"}, immediate notes, quiz failure/retry/pass, completion focus, and next/previous links passed.`);
       }
       await expect(page.getByRole("link", { name: ar ? "راجع الدروس" : "Review lessons", exact: true })).toBeVisible();
