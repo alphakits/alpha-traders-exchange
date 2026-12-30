@@ -111,20 +111,20 @@
     },
     {
       "name": "node-forge",
-      "version": "1.4.4",
+      "version": "1.7.0",
       "advisory": "GHSA-86w9-cpqp-85rv",
-      "source": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.4",
+      "source": "https://github.com/digitalbazaar/forge/releases/tag/v1.7.0",
       "files": [
         {
           "path": "lib/rsa.js",
-          "originalSha256": "7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63",
+          "originalSha256": "54a6c30d2f19216ce22cdcfb59e9abc87d7a0d3daaac69af5952e28f003e5350",
           "edits": [],
-          "patchedSha256": "7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63"
+          "patchedSha256": "54a6c30d2f19216ce22cdcfb59e9abc87d7a0d3daaac69af5952e28f003e5350"
         }
       ],
-      "upstreamCommit": "7437e75874da8b4cffaf19ab0345696b7b2b1f31",
+      "upstreamCommit": "2dcf176fe5fa7dc58a067982ed2d4ae48b7ca478",
       "license": "(BSD-3-Clause OR GPL-2.0)",
-      "notes": "The published RSA module matches the v1.4.4 release commit. It retains canonical DER signature validation and includes the upstream multi-prime RSA key fix for GHSA-w73w-hhm4-q25p."
+      "notes": "The published module matches the v1.7.0 release commit byte for byte. No local edits."
     },
     {
       "name": "web-push",
