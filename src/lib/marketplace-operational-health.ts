@@ -1,3 +1,4 @@
+import { isDemandReservedTrade } from "@/lib/requestable-listing";
 import type { MarketplaceListing, PurchaseRequest, PurchaseRequestStatus } from "@/types/alpha-exchange";
 
 export const STALE_PRICE_OFFER_MINUTES = 30;
@@ -146,7 +147,7 @@ export function buildMarketplaceOperationalSnapshot(
     const linkedRequest = listing.activeTradeRequestId
       ? requestsById.get(listing.activeTradeRequestId)
       : undefined;
-    if (linkedRequest && ACTIVE_TRADE_STATUSES.has(linkedRequest.status)
+    if (linkedRequest && isDemandReservedTrade(linkedRequest)
       && linkedRequest.listingId === listing.id && linkedRequest.sellerId === listing.sellerId) {
       if (LOCKED_LISTING_STATUSES.has(listing.status)) validListingLocks.add(listing.id);
       continue;
@@ -164,10 +165,10 @@ export function buildMarketplaceOperationalSnapshot(
   }
 
   for (const request of input.purchaseRequests) {
-    if (!ACTIVE_TRADE_STATUSES.has(request.status)) continue;
+    if (!isDemandReservedTrade(request)) continue;
     const listing = listingsById.get(request.listingId);
-    // The pointer represents one of up to three active trades. Every active
-    // request for that listing is linked, provided its seller also matches.
+    // A pending Buy Request match already reserves one of the seller's
+    // slots and can represent the other active trades on this listing.
     if (listing && validListingLocks.has(listing.id) && listing.sellerId === request.sellerId) continue;
     incidents.push({
       id: `unlinked-active-trade:${request.id}`,

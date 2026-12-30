@@ -15,6 +15,7 @@ it("preserves ordered financial payloads, nested values and empty collections th
     await database.exec(`create schema alpha_exchange;
       create table alpha_exchange.runtime_meta(singleton boolean primary key, version bigint);
       insert into alpha_exchange.runtime_meta values(true, 73);
+      create table alpha_exchange.listings(sort_index int, payload jsonb);
       create table alpha_exchange.purchase_requests(sort_index int, payload jsonb);
       create table alpha_exchange.commissions(sort_index int, payload jsonb);
       create table alpha_exchange.notifications(sort_index int, payload jsonb);`);
@@ -29,5 +30,13 @@ it("preserves ordered financial payloads, nested values and empty collections th
     expect(snapshot.commissionRecords).toEqual([commission]);
     expect(snapshot.notifications).toEqual([]);
     expect(snapshot.__runtimeVersion).toBe(73);
+
+    const listing = { id: "shared", status: "in_trade", activeTradeRequestId: first.id };
+    await database.query("insert into alpha_exchange.listings values (1,$1::jsonb)", [JSON.stringify(listing)]);
+    const reads = vi.spyOn(database, "query");
+    const health = await repository.loadOperationalHealthData();
+    // A settlement between separate statements can look like a broken lock.
+    expect(reads).toHaveBeenCalledOnce();
+    expect(health).toEqual({ marketplaceListings: [listing], purchaseRequests: [first, second] });
   } finally { await database.close(); }
 }, 30_000);

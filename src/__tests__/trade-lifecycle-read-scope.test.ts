@@ -9,7 +9,7 @@ import { publicAccountId } from "@/lib/public-account-identity";
 import { getSnapshotIdentityUsers } from "@/lib/alpha-exchange-identity-directory";
 
 const participantScopedStatuses = ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", "completed"] as const;
-const paymentListingPaths = ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", undefined] as const;
+const paymentListingPaths = [...participantScopedStatuses, undefined] as const;
 
 describe("PostgreSQL lifecycle request dependencies", () => {
   let db: PGlite;

@@ -714,22 +714,30 @@ function readEligiblePushRows(pool: Pool, notification: Pick<AlphaExchangeNotifi
   // Queue only database lookups. Provider calls and shared receipt
   // recovery never retain a slot, so a slow provider cannot block other users.
   // The row and session remain canonical when a queued lookup actually runs.
+  // OFFSET 0 keeps the small active-session join together in PostgreSQL's
+  // planner without limiting which devices can survive the delivery filters.
   return withPushLookupSlot(() => pool.query<EligiblePushRow>(
     `select notification.payload, push.id, push.user_id, push.expo_push_token, push.session_token_hash, push.platform, push.locale,
             (select count(*)::int from alpha_exchange.notifications unread
              where unread.user_id = notification.user_id and unread.is_read = false) as unread_count
      from alpha_exchange.notifications notification
      join alpha_exchange.users recipient on recipient.id = notification.user_id
-     join alpha_exchange.mobile_push_subscriptions push on push.user_id = notification.user_id
-     join alpha_exchange.sessions session
-       on session.token_hash = push.session_token_hash
-      and session.user_id = push.user_id
-      and session.expires_at > now()
+     join (
+       select push.id, push.user_id, push.expo_push_token, push.session_token_hash,
+              push.platform, push.locale, push.updated_at, ${PUSH_BINDING_CREATED_ISO_SQL} as bound_at
+       from alpha_exchange.mobile_push_subscriptions push
+       join alpha_exchange.sessions session
+         on session.token_hash = push.session_token_hash
+        and session.user_id = push.user_id
+        and session.expires_at > now()
+       where push.user_id = $2 and push.active
+       offset 0
+     ) push on push.user_id = notification.user_id
      left join alpha_exchange.mobile_push_deliveries delivery on delivery.subscription_id = push.id
        and delivery.notification_id = ${NATIVE_PUSH_DELIVERY_KEY_SQL}
-     where notification.id = $1 and notification.user_id = $2 and push.active = true
+     where notification.id = $1 and notification.user_id = $2
        and ${NATIVE_PUSH_RECIPIENT_FILTER}
-       and ${NATIVE_PUSH_REVISION_SQL} >= ${PUSH_BINDING_CREATED_ISO_SQL}
+       and ${NATIVE_PUSH_REVISION_SQL} >= push.bound_at
        and ($3::text is null or ${NATIVE_PUSH_REVISION_SQL} >= $3)
        and (($4::text[] is null and ${NATIVE_PUSH_DELIVERY_DUE_SQL})
          or ($4::text[] is not null and delivery.status = 'processing' and exists (

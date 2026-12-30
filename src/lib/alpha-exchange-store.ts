@@ -301,35 +301,26 @@ function getSortableDisplayTimestamp<T extends { createdAt?: string; updatedAt?:
 }
 
 function assignDisplayNumbers<T extends { displayNumber?: number; createdAt?: string; updatedAt?: string }>(items: T[]) {
-  const usedNumbers = new Set<number>();
+  const missing: { item: T; index: number }[] = [];
   let nextDisplayNumber = 1;
-  let changed = false;
-
-  for (const item of items) {
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
     const displayNumber = normalizeDisplayNumber(item.displayNumber);
-    if (!displayNumber) continue;
-    usedNumbers.add(displayNumber);
-    if (displayNumber >= nextDisplayNumber) nextDisplayNumber = displayNumber + 1;
+    if (!displayNumber) missing.push({ item, index });
+    else if (displayNumber >= nextDisplayNumber) nextDisplayNumber = displayNumber + 1;
   }
 
-  const missing = items
-    .map((item, index) => ({ item, index }))
-    .filter(({ item }) => !normalizeDisplayNumber(item.displayNumber))
-    .sort((left, right) => {
-      const timestampDelta = getSortableDisplayTimestamp(left.item) - getSortableDisplayTimestamp(right.item);
-      if (timestampDelta !== 0) return timestampDelta;
-      return left.index - right.index;
-    });
-
+  if (!missing.length) return false;
+  missing.sort((left, right) => {
+    const timestampDelta = getSortableDisplayTimestamp(left.item) - getSortableDisplayTimestamp(right.item);
+    return timestampDelta || left.index - right.index;
+  });
   for (const { item } of missing) {
-    while (usedNumbers.has(nextDisplayNumber)) nextDisplayNumber += 1;
+    if (!Number.isSafeInteger(nextDisplayNumber)) throw new Error("Cannot assign an unsafe display number.");
     item.displayNumber = nextDisplayNumber;
-    usedNumbers.add(nextDisplayNumber);
     nextDisplayNumber += 1;
-    changed = true;
   }
-
-  return changed;
+  return true;
 }
 
 function ensureDisplayNumbers(db: AlphaExchangeDb) {
@@ -872,7 +863,8 @@ function enrichNotification(db: AlphaExchangeDb, notification: AlphaExchangeNoti
         ? "Application update"
         : "Alpha Exchange update";
   const ownerRecipient = recipient;
-  const visibleText = (cachedTextFormatter ?? createNotificationTextFormatter(db))(recipient, request, listing);
+  const visibleText = (cachedTextFormatter ?? tradeMutationPublications.get(db)?.textFormatter
+    ?? createNotificationTextFormatter(db))(recipient, request, listing);
   let title = visibleText(notification.title?.trim() || fallbackTitle);
   let message = visibleText(notification.message?.trim() || "Open notifications for the latest account update.");
   const localizedCopy = {
@@ -5350,6 +5342,7 @@ type DeferredNotificationPublication = {
 // Each lifecycle attempt owns a fresh snapshot. Effects from a rejected attempt
 // are discarded with it, including notifications created by nested helpers.
 type TradeMutationPublications = {
+  textFormatter?: ReturnType<typeof createNotificationTextFormatter>;
   notifications: DeferredNotificationPublication[];
   trustNotifications: DeferredNotificationPublication[];
   trustEvents: Parameters<typeof publishRealtimeEvent>[0][];
@@ -15284,6 +15277,9 @@ async function updatePurchaseRequestStatusAttempt(
   const actorRole = resolveActorRole(db, input.actorUserId);
   const now = nowIsoAfter(request.updatedAt, listing?.updatedAt);
   const pendingPublications: TradeMutationPublications = {
+    // A status change can notify both participants and several admins. Reuse
+    // the audience-specific name matchers only for this canonical attempt.
+    textFormatter: createNotificationTextFormatter(db),
     notifications: [], trustNotifications: [], trustEvents: [], promotionEmails: [], calculatingTrust: false,
   };
   tradeMutationPublications.set(db, pendingPublications);

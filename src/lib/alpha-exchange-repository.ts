@@ -665,8 +665,12 @@ function lifecycleRowDelta(before: IndexedPayload[], after: LifecycleRow[], boun
       const prior = previous.get(idOf(row));
       // JSONB canonicalizes key order and omits undefined properties. Compare
       // persisted JSON values so normalization alone does not rewrite history.
-      return !prior || prior.sort_index !== positions.get(idOf(row))
-        || !isDeepStrictEqual(decodeWiseStorage(prior.payload), JSON.parse(JSON.stringify(row)));
+      if (!prior || prior.sort_index !== positions.get(idOf(row))) return true;
+      const persisted = decodeWiseStorage(prior.payload);
+      const serialized = JSON.stringify(row);
+      // Normalized rows usually retain PostgreSQL's original key order. Avoid
+      // reparsing every unchanged receipt and message under the financial lock.
+      return JSON.stringify(persisted) !== serialized && !isDeepStrictEqual(persisted, JSON.parse(serialized));
     }),
     positions,
   };
@@ -2692,25 +2696,10 @@ export class AlphaExchangeRepository {
     marketplaceListings: MarketplaceListing[];
     purchaseRequests: PurchaseRequest[];
   }> {
-    await this.ensureReady();
-    const pool = this.pool;
-    if (this.usesMemoryFallback || !pool) {
-      const snapshot = getLatestAvailableFallbackSnapshot();
-      return {
-        marketplaceListings: cloneSnapshot(snapshot.marketplaceListings),
-        purchaseRequests: cloneSnapshot(snapshot.purchaseRequests),
-      };
-    }
-
-    const [listingsResult, purchaseRequestsResult] = await Promise.all([
-      pool.query<{ payload: MarketplaceListing }>("select payload from alpha_exchange.listings order by sort_index asc"),
-      pool.query<{ payload: PurchaseRequest }>("select payload from alpha_exchange.purchase_requests order by sort_index asc"),
-    ]);
-
-    return {
-      marketplaceListings: fromPayloadRows(listingsResult.rows),
-      purchaseRequests: fromPayloadRows(purchaseRequestsResult.rows),
-    };
+    // Separate pool reads can straddle a settlement and report a phantom
+    // orphaned lock. Read both sides at the same PostgreSQL snapshot.
+    const { marketplaceListings, purchaseRequests } = await this.loadSelectedSnapshot(["listings", "purchase_requests"]);
+    return { marketplaceListings, purchaseRequests };
   }
 
   /** Read and decide a lifecycle transition under the same lock used to commit.
@@ -2741,7 +2730,7 @@ export class AlphaExchangeRepository {
     };
     try {
       // These append-only/event collections are consulted only for this trade.
-      // Listings and commission assignments remain global. Lifecycle
+      // Commission assignments remain global. Lifecycle
       // request dependencies are the seller's trades and the buyer's trades,
       // including trades with other counterparties. Legacy numbering needs the
       // complete collection until every retained request has a display number.
@@ -2759,8 +2748,7 @@ export class AlphaExchangeRepository {
       const lifecycleProjection = Boolean(requestId && (nextStatus || actorUserId));
       const scopedAuthorityUsers = lifecycleProjection && Boolean(actorUserId) && selectedNames.includes("users");
       const scopedParticipantUsers = scopedAuthorityUsers && (!nextStatus || ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", "completed"].includes(nextStatus));
-      const scopePaymentListings = scopedParticipantUsers && selectedNames.includes("listings")
-        && (!nextStatus || ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(nextStatus));
+      const scopePaymentListings = scopedParticipantUsers && selectedNames.includes("listings");
       // A terminal retry still goes through every store permission/credential
       // guard, but cannot write. Its response needs the canonical request,
       // identities, evidence and disputes, not unrelated financial/history rows.
@@ -2776,7 +2764,7 @@ export class AlphaExchangeRepository {
         select 1 from alpha_exchange.purchase_requests where payload->'trustReconciliation'->>'requestedAt' is not null
           and payload->'trustReconciliation'->>'reconciledAt' is null
       ) as has_pending_trust) ` : lifecycleProjection ? `${targetModeSql}, lifecycle_requests as materialized (
-        select * from alpha_exchange.purchase_requests where id = $1
+        select seller_id, buyer_id, payload, sort_index from alpha_exchange.purchase_requests where id = $1
           or (not (select read_only_retry from lifecycle_mode) and (
             seller_id = (select seller_id from target_trade)
             or buyer_id = (select buyer_id from target_trade)
@@ -2785,15 +2773,16 @@ export class AlphaExchangeRepository {
       ) ` : "";
       const retryReadTables = new Set<SnapshotTableName>(["users", "seller_applications", "purchase_requests", "evidence", "disputes"]);
       const retryAuthorityFilter = `where id = $3
-                or id in (select seller_id from target_trade union select buyer_id from target_trade)`;
-      const authorityFilter = `${retryAuthorityFilter}
+                or id in (select seller_id from target_trade union all select buyer_id from target_trade)`;
+      // lifecycle_requests already includes the target, even on a retry.
+      const authorityFilter = `where id = $3
+                or id in (select seller_id from lifecycle_requests union all select buyer_id from lifecycle_requests)
                 or (not (select read_only_retry from lifecycle_mode)${scopedParticipantUsers ? ` and (
                   payload->>'role' in ('owner', 'admin')
                   or payload->'roles' ?| array['owner', 'admin']
                   or lower(btrim(coalesce(payload->>'email', ''))) = $4
-                  or id in (select seller_id from lifecycle_requests union select buyer_id from lifecycle_requests)
                 )` : ""})`;
-      // Acceptance, payment steps and evidence use the listing named by this trade. Normalization
+      // Acceptance, payment steps, evidence and settlement use the listing named by this trade. Normalization
       // can also derive legacy cardless methods from another listing owned by
       // any loaded account, so retain those listings and every referenced ID.
       // Only 1–15 canonical digits are unconditionally safe in JavaScript.
@@ -2810,7 +2799,9 @@ export class AlphaExchangeRepository {
         // instead of rescanning histories separately for each participant side.
         const source = lifecycleProjection && name === "purchase_requests" ? (onlyCommittedRetry ? "target_trade" : "lifecycle_requests")
           : filteredListings && name === "users" ? "lifecycle_users" : `alpha_exchange.${name}`;
-        const aggregate = `coalesce((select json_agg(json_build_object('payload', payload, 'sort_index', sort_index) order by sort_index asc) from ${source} ${filter}), '[]'::json)`;
+        const aggregate = lifecycleProjection
+          ? `coalesce((select json_agg(item order by item.sort_index) from (select payload, sort_index from ${source} ${filter}) item), '[]'::json)`
+          : `coalesce((select json_agg(json_build_object('payload', payload, 'sort_index', sort_index) order by sort_index asc) from ${source} ${filter}), '[]'::json)`;
         const projection = trustReconciliation ? `case when (select has_pending_trust from lifecycle_mode) then ${aggregate} else '[]'::json end`
           : retryProjection && !retryReadTables.has(name) ? `case when (select read_only_retry from lifecycle_mode) then '[]'::json else ${aggregate} end` : aggregate;
         return `${onlyCommittedRetry ? `case when (select read_only_retry from lifecycle_mode) then ${projection} else '[]'::json end` : projection} as "${name}"`;
