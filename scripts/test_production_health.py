@@ -296,6 +296,51 @@ class IncidentTests(unittest.TestCase):
         self.assertEqual(result["status"], "healthy")
         self.assertFalse(result["notification"]["required"])
 
+    def test_gap_resolution_does_not_realert_on_an_unchanged_outage(self):
+        report = healthy_report()
+        for observation in report["observations"]:
+            if observation["path"] in (HEALTH, LISTINGS):
+                observation["issues"] = ["http_error"]
+        first = assess(report)
+        self.assertTrue(first["notification"]["required"])
+        gap = "monitoring:scheduler:observation_gap_exceeded"
+        first["activeIncidents"][gap] = {
+            "kind": "monitoring", "component": "scheduler", "code": "observation_gap_exceeded"}
+        continuing = assess(report, first)
+        self.assertEqual(continuing["status"], "component_degraded")
+        self.assertEqual(continuing["notification"], {"required": False, "new": [], "resolved": [gap]})
+        for observation in report["observations"]:
+            if observation["path"] == MARKET:
+                observation["issues"] = ["market_degraded"]
+        worse = assess(report, continuing)
+        self.assertTrue(worse["notification"]["required"])
+        recovered = assess(healthy_report(), worse)
+        self.assertTrue(recovered["notification"]["required"])
+        self.assertFalse(assess(healthy_report(), recovered)["notification"]["required"])
+
+    def test_single_unconfirmed_sample_is_visible_but_does_not_page(self):
+        report = healthy_report()
+        report["observations"][-1]["issues"] = ["http_error"]
+        result = assess(report)
+        self.assertEqual(result["status"], "verification_limited")
+        self.assertTrue(result["notification"]["new"])
+        self.assertFalse(result["notification"]["required"])
+        self.assertFalse(assess(healthy_report(), result)["notification"]["required"])
+
+    def test_intermittent_observation_cannot_close_and_reopen_the_same_failure(self):
+        failed = healthy_report()
+        for observation in failed["observations"]:
+            if observation["path"] == HEALTH:
+                observation["issues"] = ["http_error"]
+        confirmed = assess(failed)
+        intermittent = healthy_report()
+        intermittent["observations"].append(sample(HEALTH, issues=["http_error"]))
+        continuing = assess(intermittent, confirmed)
+        self.assertEqual(continuing["activeIncidents"], confirmed["activeIncidents"])
+        self.assertEqual(continuing["notification"], {"required": False, "new": [], "resolved": []})
+        self.assertFalse(assess(failed, continuing)["notification"]["required"])
+        self.assertTrue(assess(healthy_report(), continuing)["notification"]["required"])
+
     def test_repeated_market_failure_is_component_degradation(self):
         report = healthy_report()
         for observation in report["observations"]:

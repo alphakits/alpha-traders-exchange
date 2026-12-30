@@ -2,6 +2,8 @@ import { MINIMUM_LISTING_USDT } from "@alpha-traders/contracts";
 import { scheduleListingPublicationEmails } from "@/lib/marketplace-email-events";
 import { FxReferenceUnavailableError } from "@/lib/fx-reference-policy";
 import { NextRequest, NextResponse } from "next/server";
+import { unstable_rethrow } from "next/navigation";
+import { logEvent } from "@/lib/structured-logging";
 import { canPublishListings, createMarketplaceListingWithOutcome, getMarketplaceListings } from "@/lib/alpha-exchange-store";
 import { requireApiUser, requireMarketplaceVerificationForTrading, requirePhoneVerificationForTrading } from "@/lib/api-auth";
 import { getListingBankSelectionLimit, parseIsraeliBankSelection, serializeIsraeliBankSelection } from "@/lib/israeli-banks";
@@ -24,17 +26,25 @@ function isValidNetwork(value: unknown): value is SupportedNetwork {
 }
 
 export async function GET() {
-  const viewer = await getCurrentSessionUser();
-  const phoneVerification = viewer && requirePhoneVerificationForTrading(viewer);
-  if (phoneVerification) return phoneVerification;
-  const listings = await getMarketplaceListings(undefined, undefined, viewer?.id);
-  return NextResponse.json(
-    { listings },
-    {
-      status: 200,
-      headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
-    },
-  );
+  const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" };
+  let stage = "session";
+  try {
+    const viewer = await getCurrentSessionUser();
+    const phoneVerification = viewer && requirePhoneVerificationForTrading(viewer);
+    if (phoneVerification) return phoneVerification;
+    stage = "listings";
+    const listings = await getMarketplaceListings(undefined, undefined, viewer?.id);
+    return NextResponse.json({ listings }, { headers });
+  } catch (error) {
+    unstable_rethrow(error);
+    logEvent("error", {
+      event: "marketplace_listings_unavailable", outcome: "failed", reason: `${stage}_read_failed`,
+      metadata: { errorName: error instanceof Error ? error.name : typeof error },
+    });
+    return NextResponse.json({ error: "Marketplace temporarily unavailable.", code: "MARKETPLACE_UNAVAILABLE" }, {
+      status: 503, headers: { ...headers, "Retry-After": "10" },
+    });
+  }
 }
 
 function isListingCreateProfilingEnabled() {

@@ -230,6 +230,9 @@ describe("POST /api/auth/login", () => {
     expect(payload.error).not.toContain("private provider");
     expect(payload.error).not.toBe("Invalid credentials.");
     expect(mockCreateUserSession).not.toHaveBeenCalled();
+    expect(setCookie).not.toHaveBeenCalled();
+    expect(response.headers.get("Retry-After")).toBe(status === 429 ? "60" : "10");
+    expect(supabaseAuthMocks.signInWithPassword).toHaveBeenCalledTimes(1);
   });
   it.each([
     ["local", true], ["local", false], ["supabase", true], ["supabase", false],

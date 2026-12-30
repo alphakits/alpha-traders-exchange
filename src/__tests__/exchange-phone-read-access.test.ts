@@ -37,6 +37,24 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("exchange reads enforce canonical phone verification", () => {
+  it.each(["session", "listings"])("does not turn a failed %s read into a guest or an empty market", async stage => {
+    const failure = new Error("private database details");
+    mocks.currentUser.mockResolvedValue({ ...base, verifiedPhone: "+972521234567", phoneVerifiedAt: "2026-10-02T20:00:00Z" });
+    if (stage === "session") mocks.currentUser.mockRejectedValueOnce(failure);
+    else mocks.listings.mockRejectedValueOnce(failure);
+    const unavailable = await listings();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("cache-control")).toContain("private, no-store");
+    expect(unavailable.headers.get("vary")).toBe("Cookie");
+    expect(unavailable.headers.get("retry-after")).toBe("10");
+    expect(await unavailable.json()).toEqual({ error: "Marketplace temporarily unavailable.", code: "MARKETPLACE_UNAVAILABLE" });
+    expect(mocks.listings).toHaveBeenCalledTimes(stage === "session" ? 0 : 1);
+
+    mocks.listings.mockResolvedValueOnce([{ id: "visible-listing" }]);
+    expect(await (await listings()).json()).toEqual({ listings: [{ id: "visible-listing" }] });
+    expect(mocks.listings).toHaveBeenLastCalledWith(undefined, undefined, base.id);
+  });
+
   it.each(["buyer", "approved_seller", "pending_seller_approval", "admin", "owner"])("rejects an unverified %s before reading exchange data", async role => {
     mocks.currentUser.mockResolvedValue({ ...base, role, roles: [role] });
     for (const response of await reads()) {

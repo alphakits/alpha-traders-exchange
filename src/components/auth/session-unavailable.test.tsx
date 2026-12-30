@@ -69,11 +69,23 @@ describe("session outage recovery", () => {
     expect(recovery.reloadAfterSessionRecovery).toHaveBeenCalledTimes(1);
   });
 
-  it("does not reload on a malformed success response", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+  it.each([{}, { user: false }, { user: {} }, { user: { id: "" } }])("does not reload on a malformed success response %j", async payload => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => payload }));
     render(<SessionUnavailable locale="ar" />);
     await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(recovery.reloadAfterSessionRecovery).not.toHaveBeenCalled();
+  });
+
+  it("changes the recovery language without restarting session reads", async () => {
+    const read = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+    vi.stubGlobal("fetch", read);
+    render(<SessionUnavailable locale="en" />);
+    fireEvent.click(screen.getByRole("button", { name: "עברית" }));
+    const heading = screen.getByRole("heading", { name: "השירות אינו זמין באופן זמני" });
+    expect(heading.closest("section")?.dir).toBe("rtl");
+    expect(screen.getByText(/אל תשלחו את התשלום שוב/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("does not get stuck when automatic reload is temporarily throttled", async () => {

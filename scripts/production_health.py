@@ -453,14 +453,26 @@ def assess(report, previous=None):
         except (KeyError, ValueError, TypeError, AttributeError):
             incident("monitoring", "scheduler", "previous_observation_unavailable")
     previous_incidents = (previous or {}).get("activeIncidents", {})
+    # One failing sample doesn't open a new incident, but it isn't evidence
+    # that an already confirmed failure of the same check has recovered.
+    for key, value in previous_incidents.items():
+        if value["kind"] == "component":
+            tentative = f"unconfirmed:{value['component']}:{value['code']}"
+            if tentative in incidents:
+                del incidents[tentative]
+                incidents[key] = value
     # A lost connection must never resolve an earlier confirmed production incident.
     if gaps or not report.get("complete"):
         for key, value in previous_incidents.items():
             incidents.setdefault(key, value)
     new = sorted(set(incidents) - set(previous_incidents))
     resolved = sorted(set(previous_incidents) - set(incidents))
+    # Keep every transition in the report. A scheduler gap clearing while the
+    # same components are still down is not another outage notification.
+    confirmed = [key for key in new if incidents[key]["kind"] != "unconfirmed"]
+    recovered = not incidents and any(previous_incidents[key]["kind"] != "unconfirmed" for key in resolved)
     return {"coverageGaps": sorted(set(gaps)), "activeIncidents": incidents,
-            "notification": {"required": bool(new or resolved), "new": new, "resolved": resolved},
+            "notification": {"required": bool(confirmed or recovered), "new": new, "resolved": resolved},
             "status": "component_degraded" if any(i["kind"] == "component" for i in incidents.values())
                       else "verification_limited" if incidents else "healthy"}
 

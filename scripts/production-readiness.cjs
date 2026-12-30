@@ -36,9 +36,15 @@ function probe(hostname, port = 8080, timeoutMs = 36_000) {
 function startReadiness(hostname, check = probe, schedule = setTimeout) {
   let promoted = false;
   let previous;
+  let failures = 0;
   let stopped = false;
   let timer;
+  function next(ms) {
+    timer = schedule(run, ms);
+    timer.unref();
+  }
   async function run() {
+    timer = undefined;
     let ok = false;
     try {
       ok = await check(hostname);
@@ -50,12 +56,28 @@ function startReadiness(hostname, check = probe, schedule = setTimeout) {
     }
     previous = ok;
     promoted ||= ok;
-    timer = schedule(run, ok ? 300_000 : (promoted ? 30_000 : 5_000));
-    timer.unref();
+    failures = ok ? 0 : failures + 1;
+    next(ok ? 300_000 : (promoted && failures >= 2 ? 30_000 : 5_000));
   }
   void run();
   return {
     ready: () => promoted && !stopped,
+    // A failed public DB probe can bring the next local check forward. Only
+    // the server's own independent confirmation can open the circuit.
+    databaseFailed() {
+      if (!promoted || stopped || !timer || failures) return;
+      failures = 1;
+      clearTimeout(timer);
+      next(5_000);
+    },
+    maintenanceTarget(request) {
+      if (!promoted || failures < 2 || stopped || !["GET", "HEAD"].includes(request.method)
+        || request.headers.rsc || !request.headers.accept?.includes("text/html")) return null;
+      const path = request.url.split("?", 1)[0];
+      const locale = /^\/(ar|en|he)(?:\/|$)/.exec(path)?.[1];
+      if (!locale && path !== "/") return null;
+      return locale ? `/maintenance?lang=${locale}` : "/maintenance";
+    },
     stop() { stopped = true; clearTimeout(timer); },
   };
 }

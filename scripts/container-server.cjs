@@ -35,6 +35,16 @@ async function startContainerServer() {
       response.end();
       return;
     }
+    if (gate) {
+      if (request.url === "/api/health" && request.method === "GET") {
+        response.once("finish", () => {
+          if (response.statusCode === 503 && response.hasHeader("X-Health-Route-Ms")) gate.databaseFailed();
+        });
+      }
+      // Internal document rewrite only. Next still applies network screening;
+      // the browser retains its original destination without a return URL.
+      request.url = gate.maintenanceTarget(request) ?? request.url;
+    }
     Promise.resolve(handle(request, response)).catch(() => {
       console.error("Container request could not be completed.");
       if (!response.headersSent) response.writeHead(500, { "Cache-Control": "private, no-store" });

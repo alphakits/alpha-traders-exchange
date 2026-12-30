@@ -15,6 +15,29 @@ function request(path: string, cookie = "", method = "GET") {
 }
 
 describe("English default and explicit language choices", () => {
+  it("returns a bodyless, uncacheable maintenance response to HEAD", async () => {
+    const response = await middleware(request("/maintenance", "", "HEAD"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.text()).toBe("");
+  });
+
+  it.each([["en", "ltr"], ["ar", "rtl"], ["he", "rtl"]])("serves standalone %s maintenance without redirects or account data", async (lang, dir) => {
+    const response = await middleware(request(`/maintenance?lang=${lang}&redirectTo=private-path`, `${AUTH_COOKIE_NAME}=private-cookie`));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(response.headers.has("location")).toBe(false);
+    const body = await response.text();
+    expect(body).toContain(`<html lang="${lang}" dir="${dir}">`);
+    expect(body).toContain("ALPHA TRADERS");
+    expect(body).toContain("do not create a replacement trade or resend payment");
+    expect(body).toContain("لا تُنشئ صفقة بديلة");
+    expect(body).toContain("אל תפתחו עסקה חלופית");
+    expect(body).not.toMatch(/private-path|private-cookie|<form|https?:/);
+  });
+
   it.each(["", `${LOCALE_CHOICE_COOKIE}=ar`, `${LOCALE_CHOICE_COOKIE}=en`])("keeps the bilingual offline recovery route outside locale redirects (%s)", async (cookie) => {
     const response = await middleware(request("/offline", cookie));
     expect(response.headers.get("location")).toBeNull();
