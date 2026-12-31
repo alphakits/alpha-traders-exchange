@@ -141,7 +141,7 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
   const m = month?.[1];
   let actual: string | null = null;
   let previous = event.previous;
-  let revised: string | null = null;
+  let revised = event.revised;
   let outcome: CalendarEvent["outcome"];
   let resultUnavailable: CalendarEvent["resultUnavailable"];
   if (key === "official-dol-initial-claims") {
@@ -157,8 +157,8 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
     const prior = /previous week's level was revised (?:up|down) by [\d,]+ from ([\d,]+) to ([\d,]+)/i.exec(initialClaims);
     if (prior) { previous = `${Number(prior[1].replaceAll(",", "")) / 1000}K`; revised = `${Number(prior[2].replaceAll(",", "")) / 1000}K`; }
     else {
-      const unchanged = /previous week's level was unrevised at ([\d,]+)/i.exec(initialClaims);
-      if (unchanged) { previous = `${Number(unchanged[1].replaceAll(",", "")) / 1000}K`; revised = previous; }
+      const unrevised = /previous week's (?:level was unrevised at|unrevised level of) (\d{1,3}(?:,\d{3})+|\d+)\b(?![,.]\d)/i.exec(initialClaims);
+      if (unrevised) { previous = `${Number(unrevised[1].replaceAll(",", "")) / 1000}K`; revised = null; }
     }
   } else if (key === "official-fed-fomc-decision") {
     const fractions = text.replace(/([0-9]+)-([0-9]+)\/([0-9]+)/g, (_, a, b, c) => String(Number(a) + Number(b) / Number(c)))
@@ -213,7 +213,7 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
       } else if (key.endsWith("ppi-mom")) {
         actual = change(text, `Producer Price Index for final demand ${percent} in ${m}, seasonally adjusted`);
         const previousMonth = months[(months.indexOf(m) + 11) % 12];
-        revised = change(text, `Final demand prices ${percent} in ${previousMonth}`);
+        revised = change(text, `Final demand prices ${percent} in ${previousMonth}`) ?? revised;
       }
       else if (key.endsWith("nfp")) {
         const lead = new RegExp(`Total nonfarm payroll employment ([^.]{0,180})`, "i").exec(text)?.[1];
@@ -284,7 +284,7 @@ export function parseOfficialResult(event: CalendarEvent, document: OfficialDocu
     }
   }
   if (actual === null && !outcome && !resultUnavailable) return null;
-  return { event: { ...event, actual, previous, revised: revised ?? event.revised, resultUnavailable, ...(outcome ? { outcome } : {}),
+  return { event: { ...event, actual, previous, revised, resultUnavailable, ...(outcome ? { outcome } : {}),
     publishedAt: event.scheduledAt, sourceUrl: document.url }, sourceHash: supplementary ? `${document.sha256}:${supplementary.sha256}` : document.sha256,
   checkedAt: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z") };
 }

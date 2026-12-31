@@ -49,7 +49,9 @@ describe("strict official publication parsing (recorded-format fixtures, no live
     const e = event("bls-ppi-mom", { scheduledAt: "2026-11-13T13:30:00Z", reference: "October 2026", previous: "1.3%", revised: null });
     const text = "Transmission embargoed until 8:30 a.m. (ET) Friday, November 13, 2026 PRODUCER PRICE INDEXES - OCTOBER 2026 The Producer Price Index for final demand rose 0.3 percent in October, seasonally adjusted. Final demand prices advanced 1.4 percent in September and 0.4 percent in August.";
     expect(parseOfficialResult(e, document(text), now)?.event).toMatchObject({ actual: "0.3%", previous: "1.3%", revised: "1.4%" });
-    expect(parseOfficialResult(e, document(text.replace("1.4 percent in September", "1.4 percent in August")), now)?.event.revised).toBeNull();
+    const missingPriorMonth = document(text.replace("1.4 percent in September", "1.4 percent in August"));
+    expect(parseOfficialResult(e, missingPriorMonth, now)?.event.revised).toBeNull();
+    expect(parseOfficialResult({ ...e, revised: "1.4%" }, missingPriorMonth, now)?.event.revised).toBe("1.4%");
   });
   it("confirms claims, original previous and revision for the exact week", () => {
     expect(parseOfficialResult(event("dol-initial-claims", { scheduledAt: "2026-10-22T12:30:00Z", reference: "Week ending 17 Oct 2026" }), document(claims), now)?.event)
@@ -84,7 +86,21 @@ describe("strict official publication parsing (recorded-format fixtures, no live
   });
   it("never uses a continuing-claims revision as the initial-claims previous value", () => {
     const text = claims.replace("The previous week's level was revised up by 1,000 from 199,000 to 200,000.", "The previous week's level was unrevised at 200,000. The 4-week moving average was 197,750. The previous week's level was revised down by 7,000 from 1,710,000 to 1,703,000.");
-    expect(parseOfficialResult(event("dol-initial-claims", { scheduledAt: "2026-10-22T12:30:00Z", reference: "Week ending 17 Oct 2026" }), document(text), now)?.event.previous).toBe("200K");
+    expect(parseOfficialResult(event("dol-initial-claims", { scheduledAt: "2026-10-22T12:30:00Z", reference: "Week ending 17 Oct 2026", revised: "200K" }), document(text), now)?.event)
+      .toMatchObject({ previous: "200K", revised: null });
+  });
+  it("recovers the explicit unrevised comparison when the previous claims report was missed", () => {
+    const e = event("dol-initial-claims", { scheduledAt: "2026-12-23T13:30:00Z", reference: "Week ending 19 Dec 2026",
+      previous: null, revised: null });
+    const text = "Embargoed until 8:30 A.M. (Eastern) Wednesday, December 23, 2026 In the week ending December 19, the advance figure for seasonally adjusted initial claims was 181,000";
+    const comparison = ", unchanged from the previous week's unrevised level of 181,000.";
+    const checked = Date.parse(e.scheduledAt);
+    expect(parseOfficialResult(e, document(text + comparison), checked)?.event)
+      .toMatchObject({ actual: "181K", previous: "181K", revised: null, publishedAt: e.scheduledAt });
+    for (const other of [".", comparison.replace("181,000", "181,00")]) {
+      expect(parseOfficialResult(e, document(text + other), checked)?.event)
+        .toMatchObject({ actual: "181K", previous: null, revised: null });
+    }
   });
   it.each([
     cpi.replace("October 14, 2026", "November 10, 2026"),
