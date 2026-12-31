@@ -1,5 +1,6 @@
 import { logEvent } from "@/lib/structured-logging";
 import { getSafeErrorDigest } from "@/lib/client-error-report";
+import { getDeploymentRevision } from "@/lib/deployment-environment";
 
 type RequestErrorContext = {
   routePath: string;
@@ -17,7 +18,7 @@ type RequestSummary = Readonly<{
 /**
  * Next.js calls this for unhandled request and rendering errors. Keep the
  * payload deliberately small and free of request headers, query values,
- * messages, stacks, or user content; Vercel logs can then alert on the stable
+ * messages, stacks, or user content; runtime logs can then alert on the stable
  * event name without leaking marketplace data.
  */
 export function onRequestError(
@@ -36,7 +37,7 @@ export function onRequestError(
       routePath: context.routePath,
       routeType: context.routeType,
       routerKind: context.routerKind,
-      release: (process.env.VERCEL_GIT_COMMIT_SHA ?? "unknown").slice(0, 12),
+      release: getDeploymentRevision() ?? "unknown",
     },
   });
 }

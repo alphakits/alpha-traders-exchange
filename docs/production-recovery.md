@@ -14,6 +14,9 @@ GitHub. This procedure does not authorize a payment, a deployment or a data chan
    secret bindings with the owner, never print their values. Record timestamps
    in UTC. An HTTP error alone cannot distinguish billing from network, pool,
    configuration or database failures.
+   Website Health and error logs use the Railway commit when supplied. An
+   unknown revision needs an independent image-to-commit check. A prior
+   snapshot or passing configuration checks are not proof of live delivery.
 2. Compare multiple fresh and reused connections to `/api/health` (HTTP 200,
    `status: "ok"` and `checks.database: "ok"`), the public listings JSON
    contract and the public pages. Inspect the monitor's **report**, including

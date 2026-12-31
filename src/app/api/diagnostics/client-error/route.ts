@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { CLIENT_ERROR_KINDS, CLIENT_ERROR_PAGES } from "@/lib/client-error-report";
+import { getDeploymentRevision } from "@/lib/deployment-environment";
 import { hasTrustedSameOrigin } from "@/lib/request-origin";
 import { logEvent } from "@/lib/structured-logging";
 
@@ -101,7 +102,7 @@ export async function POST(request: NextRequest) {
         // Node's object logger abbreviates nested frame objects to [Object].
         // These validated public asset positions remain useful in runtime logs.
         frames: parsed.data.frames.map(({ asset, line, column }) => `${asset}:${line}:${column}`),
-        release: (process.env.VERCEL_GIT_COMMIT_SHA ?? "unknown").slice(0, 12),
+        release: getDeploymentRevision() ?? "unknown",
       },
     });
     return new NextResponse(null, { status: 204, headers: HEADERS });

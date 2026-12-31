@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextResponse } from "next/server";
 
 const mocks = vi.hoisted(() => ({
@@ -20,16 +20,17 @@ vi.mock("@/lib/structured-logging", () => ({ logEvent: mocks.logEvent }));
 import { GET } from "./route";
 
 describe("admin system health route", () => {
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.requireApiAdmin.mockResolvedValue({ user: { id: "owner-1", role: "owner" }, unauthorized: null });
     mocks.healthCheck.mockResolvedValue("ok");
     mocks.loadOperationalHealthData.mockResolvedValue({ marketplaceListings: [], purchaseRequests: [] });
-    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://project.supabase.co";
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-test-value";
-    process.env.SUPABASE_SERVICE_ROLE_KEY = "service-test-value";
-    process.env.RESEND_API_KEY = "resend-test-value";
-    process.env.EMAIL_FROM = "Alpha Traders <notifications@example.test>";
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://project.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon-test-value");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-test-value");
+    vi.stubEnv("RESEND_API_KEY", "resend-test-value");
+    vi.stubEnv("EMAIL_FROM", "Alpha Traders <notifications@example.test>");
   });
 
   it("rejects users without admin access", async () => {
@@ -42,6 +43,23 @@ describe("admin system health route", () => {
 
     expect(response.status).toBe(401);
     expect(mocks.healthCheck).not.toHaveBeenCalled();
+  });
+
+  it("identifies the Railway build and distinguishes its stage from the Node execution mode", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("RAILWAY_PROJECT_ID", "fixture");
+    vi.stubEnv("RAILWAY_GIT_COMMIT_SHA", "a1B2c3d4".repeat(5));
+    vi.stubEnv("ALPHA_DEPLOYMENT_ENV", "preview");
+    vi.stubEnv("GITHUB_SHA", "b".repeat(40));
+    expect(await (await GET()).json()).toMatchObject({ release: "a1b2c3d4a1b2", environment: "preview" });
+  });
+
+  it.each([undefined, "invalid build label"])("never reports a different provider's revision for an unidentified Railway build (%s)", async revision => {
+    vi.stubEnv("RAILWAY_ENVIRONMENT_ID", "fixture");
+    vi.stubEnv("RAILWAY_GIT_COMMIT_SHA", revision);
+    vi.stubEnv("VERCEL_GIT_COMMIT_SHA", "b".repeat(40));
+    vi.stubEnv("GITHUB_SHA", "c".repeat(40));
+    expect(await (await GET()).json()).toMatchObject({ release: "unknown" });
   });
 
   it("returns live dependency status without exposing configuration secrets", async () => {
@@ -57,6 +75,8 @@ describe("admin system health route", () => {
     expect(payload.status).toBe("healthy");
     expect(payload.checks.find((check) => check.key === "database")?.status).toBe("healthy");
     expect(payload.checks.find((check) => check.key === "marketplace_operations")?.status).toBe("healthy");
+    expect(payload.checks.find((check) => check.key === "trade_room")).toMatchObject({ detail: expect.stringContaining("Live chat was not tested") });
+    expect(payload.checks.find((check) => check.key === "notifications")).toMatchObject({ detail: expect.stringContaining("Notification delivery was not tested") });
     expect(payload.operations).toMatchObject({ status: "healthy", incidents: [] });
     expect(serialized).not.toContain("service-test-value");
     expect(serialized).not.toContain("resend-test-value");
