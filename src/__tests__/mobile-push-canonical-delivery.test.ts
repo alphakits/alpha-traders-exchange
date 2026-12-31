@@ -3,9 +3,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { PGlite } from "@electric-sql/pglite";
 import { createHash } from "node:crypto";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
-const state = vi.hoisted(() => ({ pool: null as unknown }));
+const state = vi.hoisted(() => ({ pool: null as unknown, after: vi.fn<(deliver: () => Promise<void>) => void>() }));
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => state.pool }));
-import { deliverMobilePushNotification, mobilePushDeliveryKey, registerMobilePushSubscription, runMobilePushDeliverySweep } from "@/lib/mobile-push";
+vi.mock("next/server", () => ({ after: state.after }));
+import { deliverMobilePushNotification, mobilePushDeliveryKey, registerMobilePushSubscription, runMobilePushDeliverySweep, scheduleMobilePushDelivery } from "@/lib/mobile-push";
 
 describe("canonical push delivery under publication bursts", () => {
   let db: PGlite;
@@ -72,6 +73,34 @@ describe("canonical push delivery under publication bursts", () => {
     const { deliverMobilePushNotification } = await import("@/lib/mobile-push");
     await deliverMobilePushNotification(notification, { reconcileReceipts: false });
   }
+  async function publishScheduled() {
+    state.after.mockClear();
+    const before = queries.length;
+    scheduleMobilePushDelivery(notification);
+    expect(queries).toHaveLength(before);
+    expect(state.after).toHaveBeenCalledOnce();
+    await state.after.mock.calls[0][0]();
+  }
+
+  it("avoids the full scheduled lookup for inactive recipients but still reconciles receipts", async () => {
+    await subscribe("inactive", "1 hour", false);
+    await subscribe("other-device", "1 hour", true, "other");
+    await db.exec(`insert into alpha_exchange.mobile_push_deliveries
+      (notification_id,subscription_id,status,ticket_id,updated_at)
+      values ('prior','inactive','sent','prior-ticket',now()-interval '16 minutes')`);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ data: { "prior-ticket": { status: "ok" } } }));
+    await publishScheduled();
+    expect(queries.some(sql => sql.includes("from alpha_exchange.notifications notification"))).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await db.query("select status from alpha_exchange.mobile_push_deliveries")).rows).toEqual([{ status: "delivered" }]);
+
+    await subscribe("current");
+    await publishScheduled();
+    await publishScheduled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await db.query("select subscription_id from alpha_exchange.mobile_push_deliveries where status='sent'")).rows)
+      .toEqual([{ subscription_id: "current" }]);
+  });
 
   it("rechecks the room read receipt between claim and Expo transport", async () => {
     await subscribe("device");
@@ -166,10 +195,11 @@ describe("canonical push delivery under publication bursts", () => {
       .toEqual([{ user_id: "buyer", locale: "ar", active: true, expo_push_token: "ExpoPushToken[rotatedabcdefgh]" }]);
   });
 
-  it.each(["direct", "recovery"] as const)("starts %s delivery at registration and still sends a fresh revision once", async mode => {
+  it.each(["direct", "recovery", "scheduled"] as const)("starts %s delivery at registration and still sends a fresh revision once", async mode => {
     await registerSession("buyer", registration.sessionToken);
     await registerMobilePushSubscription(registration);
-    const deliver = () => mode === "direct" ? deliverMobilePushNotification(notification) : runMobilePushDeliverySweep();
+    const deliver = () => mode === "direct" ? deliverMobilePushNotification(notification)
+      : mode === "scheduled" ? publishScheduled() : runMobilePushDeliverySweep();
     await deliver();
     expect(fetch).not.toHaveBeenCalled();
     expect((await db.query("select * from alpha_exchange.mobile_push_deliveries")).rows).toEqual([]);

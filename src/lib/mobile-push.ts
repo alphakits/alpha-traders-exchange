@@ -840,8 +840,21 @@ export function runMobilePushDeliverySweep() {
   return deliverySweep;
 }
 
+async function deliverScheduledMobilePush(notification: AlphaExchangeNotification) {
+  const pool = requirePushPool();
+  await ensurePushSchema(pool);
+  // Avoid planning the full eligibility join for every device-free recipient
+  // in a trade burst. Never cache absence or treat a registration as consent.
+  const active = await withPushLookupSlot(() => pool.query(
+    "select 1 from alpha_exchange.mobile_push_subscriptions where user_id = $1 and active limit 1",
+    [notification.userId],
+  ));
+  if (!active.rows.length) return reconcileExpoPushReceipts(pool);
+  return deliverMobilePushNotification(notification);
+}
+
 export function scheduleMobilePushDelivery(notification: AlphaExchangeNotification) {
-  const deliver = () => deliverMobilePushNotification(notification).catch((error) => {
+  const deliver = () => deliverScheduledMobilePush(notification).catch((error) => {
     logEvent("error", {
       event: "mobile_push_delivery",
       targetUserId: notification.userId,
