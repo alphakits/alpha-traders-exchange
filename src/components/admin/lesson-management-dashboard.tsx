@@ -554,7 +554,9 @@ export function LessonManagementDashboard() {
   const header = (
     <>
       <h1 className="page-title">{isAr ? "لوحة الإدارة" : "Admin Dashboard"}</h1>
-      <p className="page-subtitle">{isAr ? "إدارة كاملة للدروس والوسائط والاختبارات بدون تعديل ملفات JSON يدوياً." : "Full lesson/media/quiz management without manual JSON editing."}</p>
+      <p className="page-subtitle">{isAr
+        ? "تُطبّق حالة النشر هنا على مكتبة التحرير فقط. يتطلب تحديث دليل الطلاب على الموقع والتطبيق إصدارًا منفصلًا."
+        : "Publishing here updates the editor library only. The student catalog on the web and in the app requires a separate release."}</p>
 
       <Card className="mt-6">
         <CardContent className="pt-6">

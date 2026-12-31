@@ -57,6 +57,10 @@ The Academy dashboard's Backup action exports the current lesson list only.
 It is not a database or media backup. A failed content read is not an empty
 library; retry the read after service recovers. If an upload, removal or import
 is unconfirmed, check both the library and stored objects before acting again.
+The editor's publication status is separate from the packaged student catalog
+in `src/lib/content.ts`. Verify the approved lesson list and access rules on web
+and mobile independently. Do not copy historical editor records into student
+content or expose uploaded objects as a recovery shortcut.
 
 ## Owner reconciliation
 
