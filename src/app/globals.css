@@ -46,6 +46,12 @@ html {
 html:has(.alpha-site-header [data-market-ticker]) {
   --market-ticker-offset: 2rem;
 }
+@media (max-width: 768px) and (prefers-reduced-motion: no-preference) {
+  html:has(.alpha-site-header [data-market-ticker]) {
+    /* The touch target needs the full row above the bottom divider. */
+    --market-ticker-offset: calc(2.75rem + 1px);
+  }
+}
 
 /* Auth pages have a separate brand row. Keep the offer visible after it scrolls away. */
 header + [data-mentorship-announcement] {

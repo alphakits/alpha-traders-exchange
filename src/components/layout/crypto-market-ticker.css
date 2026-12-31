@@ -3,8 +3,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 2rem;
-  min-height: 2rem;
+  min-height: var(--market-ticker-offset, 2rem);
   padding-inline: var(--safe-area-left) var(--safe-area-right);
   overflow: clip;
   background: #0b0e0d;
@@ -83,7 +82,7 @@
 .alpha-market-ticker__pause {
   order: 2;
   flex: 0 0 2.75rem;
-  height: 2rem;
+  align-self: stretch;
   display: inline-flex;
   align-items: center;
   justify-content: center;
