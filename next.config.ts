@@ -107,9 +107,16 @@ const nextConfig: NextConfig = {
       ...config.watchOptions,
       ignored: [
         ...(Array.isArray(config.watchOptions?.ignored) ? config.watchOptions.ignored : []),
+        // The glob list replaces Next's default RegExp. Watching emitted
+        // manifests would trigger another client build on every dev build.
+        "**/.next-dev/**",
+        "**/.next/**",
+        "**/.git/**",
+        "**/node_modules/**",
         "**/data/alpha-exchange-db.json",
         "**/data/alpha-exchange-db.json.*.tmp",
         "**/data/alpha-exchange-evidence/**",
+        "**/tmp/marketplace-email-attempts*.jsonl",
       ],
     };
     return config;
