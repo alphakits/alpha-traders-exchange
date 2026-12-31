@@ -140,9 +140,16 @@ sign-off and the normal audited workflow for any subsequent action.
   migrations, restore over new writes or replay the queue. Repeat the readiness
   and reconciliation checks before declaring recovery.
 - Verify the scheduled monitor on the repository default branch separately from
-  the serving branch. Configure an independent missed-heartbeat alert. Notify
-  on new confirmed incidents and confirmed recovery; group repeated samples
-  under the existing incident. Check notification delivery privately.
+  the serving branch. Updating this probe does not change that schedule. Use
+  `--previous` only for a verified immediate predecessor. On a missing artifact,
+  a separately reviewed scheduler can supply `--incident-baseline` instead with
+  `--max-observation-gap-seconds 900`. Only a complete, recent report from a
+  verified earlier run can deduplicate matching component failures. Keep a
+  prominent unknown-coverage warning; do not infer cadence or recovery from
+  that comparison. Without trustworthy history, confirmed failures alert even
+  if they might be repeats. Check the actual incidents, not workflow color.
+  Configure an independent missed-heartbeat alert and verify notification
+  delivery privately.
 - With the billing owner, set native utilization and forecast notifications
   below each approved cap, with escalation before the limit. Verify contacts,
   invoices, credits, project count, idle replicas, compute, storage, egress,

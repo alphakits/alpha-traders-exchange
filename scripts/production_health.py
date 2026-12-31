@@ -264,20 +264,50 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
-def load_previous(path):
+def incident_status(incidents):
+    if any(item["kind"] == "component" for item in incidents.values()):
+        return "component_degraded"
+    return "verification_limited" if incidents else "healthy"
+
+
+def validate_scheduled_history(value, finished, incidents):
+    # Scheduled artifacts contain the full evidence. A checkpoint or the
+    # worker's compact summary cannot establish scheduled coverage.
+    if (value.get("schemaVersion") != 1 or value.get("complete") is not True
+            or value.get("runnerErrors") != [] or value.get("coverageGaps") != []
+            or not isinstance(value.get("observations"), list)
+            or timestamp(value["startedUtc"]) > finished or value.get("status") != incident_status(incidents)):
+        raise ValueError("Incomplete scheduled observation")
+    observed = assess({"complete": True, "observations": value["observations"]})
+    if observed["coverageGaps"] or any(key not in incidents for key, item in observed["activeIncidents"].items()
+                                       if item["kind"] != "unconfirmed"):
+        raise ValueError("Missing scheduled evidence")
+    for key, item in incidents.items():
+        kind, component, code = item["kind"], item["component"], item["code"]
+        if kind not in ("component", "unconfirmed", "monitoring", "connection") or key != f"{kind}:{component}:{code}":
+            raise ValueError("Invalid incident identity")
+        if (kind == "component" and key not in observed["activeIncidents"]
+                and f"unconfirmed:{component}:{code}" not in observed["activeIncidents"]):
+            raise ValueError("Missing evidence for component incident")
+
+
+def load_previous(path, *, scheduled=False):
     """A damaged history file must not prevent collecting fresh evidence."""
     try:
         value = json.loads(Path(path).read_text(), parse_constant=reject_nonfinite)
         if not isinstance(value, dict):
             raise ValueError("Previous report is not an object")
-        incidents = value.get("activeIncidents", {})
+        incidents = value.get("activeIncidents")
         if not isinstance(incidents, dict) or any(
                 not isinstance(item, dict) or
                 any(not isinstance(item.get(key), str) for key in ("kind", "component", "code"))
                 for item in incidents.values()):
             raise ValueError("Previous incident state is malformed")
+        finished = timestamp(value["finishedUtc"])
+        if scheduled:
+            validate_scheduled_history(value, finished, incidents)
         return value
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         # Keep the history limitation visible even when this invocation does not
         # configure cadence checking. Never claim that old incidents recovered.
         return {"previousStateUnavailable": True}
@@ -405,7 +435,10 @@ def assess(report, previous=None):
         key = f"{kind}:{component}:{code}"
         incidents[key] = {"kind": kind, "component": component, "code": code}
 
-    if (previous or {}).get("previousStateUnavailable"):
+    previous = previous or {}
+    previous_incidents = previous.get("activeIncidents", {})
+    unavailable = previous.get("previousStateUnavailable", False)
+    if unavailable:
         incident("monitoring", "scheduler", "previous_observation_unavailable")
 
     expected = APIS + PAGES + AUTH_GUARDS + sorted({url for o in observations for url in o.get("assets", [])})
@@ -442,17 +475,28 @@ def assess(report, previous=None):
         # A fresh successful probe cannot erase time during which no observation
         # ran. This detects gaps once the runner resumes; it is not a substitute
         # for an independent dead-man monitor watching a stopped scheduler.
+        report.pop("observationGapSeconds", None)
+        report.pop("incidentBaselineFinishedUtc", None)
         try:
-            previous_finished = timestamp((previous or {})["finishedUtc"])
+            previous_finished = timestamp(previous["finishedUtc"])
             gap_seconds = (timestamp(report["startedUtc"]) - previous_finished).total_seconds()
-            report["observationGapSeconds"] = round(gap_seconds, 3)
-            if gap_seconds < -60:
-                raise ValueError("Previous observation is in the future")
-            if gap_seconds > report["maxObservationGapSeconds"]:
-                incident("monitoring", "scheduler", "observation_gap_exceeded")
-        except (KeyError, ValueError, TypeError, AttributeError):
+            if gap_seconds < 0 or (unavailable and gap_seconds > report["maxObservationGapSeconds"]):
+                raise ValueError("Unusable incident comparison time")
+            if unavailable:
+                # An older observation can identify a continuing component
+                # failure, never the cadence or a resolution across the hole.
+                report["incidentBaselineFinishedUtc"] = previous_finished.isoformat()
+                previous_incidents = {k: v for k, v in previous_incidents.items() if v["kind"] == "component"}
+            else:
+                report["observationGapSeconds"] = round(gap_seconds, 3)
+                if gap_seconds > report["maxObservationGapSeconds"]:
+                    incident("monitoring", "scheduler", "observation_gap_exceeded")
+                    if not gaps and report.get("complete"):
+                        previous_incidents = {k: v for k, v in previous_incidents.items()
+                                              if k == "monitoring:scheduler:observation_gap_exceeded"}
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            previous_incidents = {}
             incident("monitoring", "scheduler", "previous_observation_unavailable")
-    previous_incidents = (previous or {}).get("activeIncidents", {})
     # One failing sample doesn't open a new incident, but it isn't evidence
     # that an already confirmed failure of the same check has recovered.
     for key, value in previous_incidents.items():
@@ -466,24 +510,35 @@ def assess(report, previous=None):
         for key, value in previous_incidents.items():
             incidents.setdefault(key, value)
     new = sorted(set(incidents) - set(previous_incidents))
-    resolved = sorted(set(previous_incidents) - set(incidents))
+    resolved = [] if unavailable else sorted(set(previous_incidents) - set(incidents))
     # Keep every transition in the report. A scheduler gap clearing while the
     # same components are still down is not another outage notification.
     confirmed = [key for key in new if incidents[key]["kind"] != "unconfirmed"]
+    if unavailable and previous_incidents.keys() & incidents.keys():
+        # Surface unknown coverage in the report, but don't page again for
+        # the same outage. New component codes and other limitations still page.
+        confirmed = [key for key in confirmed if key != "monitoring:scheduler:previous_observation_unavailable"]
     recovered = not incidents and any(previous_incidents[key]["kind"] != "unconfirmed" for key in resolved)
     return {"coverageGaps": sorted(set(gaps)), "activeIncidents": incidents,
             "notification": {"required": bool(confirmed or recovered), "new": new, "resolved": resolved},
-            "status": "component_degraded" if any(i["kind"] == "component" for i in incidents.values())
-                      else "verification_limited" if incidents else "healthy"}
+            "status": incident_status(incidents)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--previous")
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument("--previous")
+    history.add_argument("--incident-baseline", help="Compare a recent scheduled artifact after a missing observation")
     parser.add_argument("--max-observation-gap-seconds", type=float)
     arguments = parser.parse_args()
-    previous = load_previous(arguments.previous) if arguments.previous else None
+    scheduled = arguments.max_observation_gap_seconds is not None
+    if arguments.incident_baseline and not scheduled:
+        parser.error("--incident-baseline requires --max-observation-gap-seconds")
+    path = arguments.previous or arguments.incident_baseline
+    previous = load_previous(path, scheduled=scheduled) if path else None
+    if arguments.incident_baseline:
+        previous["previousStateUnavailable"] = True
     report = Monitor(arguments.output, previous, arguments.max_observation_gap_seconds).run()
     print(json.dumps({key: report[key] for key in ("status", "coverageGaps", "activeIncidents", "notification")}))
     return 0 if report["status"] == "healthy" else 1 if report["status"] == "component_degraded" else 2
