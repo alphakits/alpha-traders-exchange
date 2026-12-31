@@ -56,7 +56,10 @@ test.describe("Header brand lockup", () => {
 });
 
 test.describe("Mobile header ticker", () => {
-  test.use({ hasTouch: true, isMobile: true, reducedMotion: "no-preference", viewport: { width: 390, height: 844 } });
+  test.use({
+    hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 },
+    contextOptions: { reducedMotion: "no-preference" },
+  });
 
   for (const locale of ["en", "ar"] as const) {
     test(`keeps the full ${locale} pause and resume target tappable`, async ({ page }) => {
