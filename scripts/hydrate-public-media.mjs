@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import timers from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 // Immutable production release. Every downloaded byte is verified before use.
@@ -66,7 +67,10 @@ async function hydrateAssets({ root = path.resolve("public"), assets = MEDIA_ASS
       const response = await fetchImpl(resolveUrl(asset), {
         headers: { "accept-encoding": "identity" }, redirect: "error", signal: AbortSignal.timeout(15 * 60 * 1000),
       });
-      if (!response.ok || response.status !== 200 || !response.body) throw new Error("Media download failed: " + asset.path);
+      if (!response.ok || response.status !== 200 || !response.body) {
+        await response.body?.cancel();
+        throw new Error(`Media download failed: ${asset.path} (HTTP ${response.status})`);
+      }
       const reportedLength = response.headers.get("content-length");
       if (reportedLength !== null && Number(reportedLength) !== asset.bytes) throw new Error("Media content length mismatch: " + asset.path);
       let bytes = 0;
@@ -103,6 +107,25 @@ function staticTargetFor(root, asset) {
   return path.join(root, ...asset.path.split("/"));
 }
 
+const TRANSIENT_STATIC_STATUSES = new Set([408, 429, 502, 503, 504]);
+
+async function fetchStaticAsset(fetchImpl, file, url, options) {
+  // Share the original per-file deadline across all requests and waits. Only
+  // retry before streaming starts, never a partial or unverified download.
+  for (const backoff of [250, 1_000]) {
+    const response = await fetchImpl(url, options);
+    if (!TRANSIENT_STATIC_STATUSES.has(response.status)) return response;
+    const cooldown = response.headers.get("retry-after");
+    // Stop rather than shorten a long cooldown or guess an absolute date.
+    if (cooldown !== null && (!/^\d+$/.test(cooldown) || Number(cooldown) > 5)) return response;
+    const delay = Math.max(backoff, Number(cooldown ?? 0) * 1_000);
+    await response.body?.cancel();
+    console.warn(`Retrying static asset: ${file} (HTTP ${response.status}, ${delay} ms)`);
+    await timers.setTimeout(delay, undefined, { signal: options.signal });
+  }
+  return fetchImpl(url, options);
+}
+
 export async function hydratePublicStaticAssets({ root = path.resolve("public"), assets, fetchImpl = fetch } = {}) {
   if (!Array.isArray(assets) || !assets.length || assets.length > 500 ||
       new Set(assets.map(asset => asset.path)).size !== assets.length) throw new Error("Invalid static asset manifest");
@@ -112,7 +135,8 @@ export async function hydratePublicStaticAssets({ root = path.resolve("public"),
   let downloaded = 0;
   for (let offset = 0; offset < assets.length; offset += 8) {
     const results = await Promise.all(assets.slice(offset, offset + 8).map(asset => hydrateAssets({
-      root, assets: [asset], fetchImpl, resolveTarget: staticTargetFor,
+      root, assets: [asset], resolveTarget: staticTargetFor,
+      fetchImpl: (url, options) => fetchStaticAsset(fetchImpl, asset.path, url, options),
       resolveUrl: item => "https://raw.githubusercontent.com/alphakits/alpha-traders-exchange/" +
         MEDIA_REVISION + "/public/" + item.path.split("/").map(encodeURIComponent).join("/"),
     })));

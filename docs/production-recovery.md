@@ -128,6 +128,10 @@ sign-off and the normal audited workflow for any subsequent action.
   Do **not** run the pre-deploy operator as a diagnostic:
   absent receipts can trigger writes. Stop on absent, partial or conflicting
   history until the backup, restore, migration and rollback plan are approved.
+- If release setup fails, check the pinned static path and HTTP status. Only
+  408, 429, 502, 503 and 504 can retry twice within the original deadline.
+  Longer than five seconds or nonnumeric `Retry-After` stops retries. Do not
+  bypass size or digest checks or automatically retry large media downloads.
 - Promote only through the approved hosting workflow. Preserve authentication,
   screening, rate limits, TLS, retention and financial locks. Verify cold startup,
   warm dependency recovery, public probes and approved synthetic account, email,
