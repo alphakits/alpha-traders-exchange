@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { claimsPublication, delayedClaims } from "@/test/delayed-claims-fixture";
 import snapshot from "./weekly-calendar.json";
 import { newsEventId, newsEventStatus, shouldAlertForRelease, WEEKLY_NEWS_STALE_AFTER_MS } from "./model";
 import { weeklyCalendarSchema } from "./weekly-schema";
@@ -84,6 +85,14 @@ describe("free weekly official calendar", () => {
     const nearRelease = { ...scenario, verifiedAt: event.scheduledAt, events: [event] };
     expect(weeklyNewsFeed(nearRelease, Date.parse(event.scheduledAt) - 1).events[0].actual).toBeNull();
     expect(weeklyNewsFeed(nearRelease, Date.parse(event.scheduledAt)).events[0].actual).toBe("0");
+  });
+  it.each([-1, 0, 1])("publishes the claims revision with the delayed result (%i ms from publication)", offset => {
+    const [prior, current] = weeklyNewsFeed(delayedClaims, claimsPublication + offset).events;
+    expect(prior).toMatchObject({ actual: "199K", revised: "198K" });
+    expect(current).toMatchObject({
+      previous: "199K", revised: offset < 0 ? null : "200K", actual: offset < 0 ? null : "194K",
+      publishedAt: offset < 0 ? null : delayedClaims.events[1].publishedAt,
+    });
   });
   it("accepts a verified midweek result without changing the Sunday schedule verification", () => {
     const event = { ...scenario.events[0], scheduledAt: "2026-10-06T12:30:00Z", publishedAt: "2026-10-06T12:30:00Z", actual: "0%" };

@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { claimsPublication, delayedClaims } from "@/test/delayed-claims-fixture";
+import { EventCard } from "./news-event-card";
 import { NewsPage } from "./news-page";
 import type { NewsEvent, NewsFeed } from "@/lib/economic-news/model";
 
@@ -140,6 +142,27 @@ describe("USD News page", () => {
     act(() => { vi.advanceTimersByTime(15_000); });
     expect(screen.getByText("Confirmed result")).toBeTruthy();
     expect(document.querySelector("article dd")?.textContent).toBe("9.81%");
+  });
+  it.each(["en", "ar"] as const)("withholds the delayed claims revision on an already populated card in %s", locale => {
+    const claims = delayedClaims.events[1];
+    const release: NewsEvent = {
+      ...claims, providerId: claims.id, currency: "USD", impact: "high", forecast: null,
+      source: "U.S. Department of Labor", providerUpdatedAt: null, syncedAt: delayedClaims.verifiedAt,
+    };
+    const badge = locale === "en" ? "Includes a source revision." : "تتضمن البيانات مراجعة من المصدر.";
+    const card = (at: number) => <EventCard event={release} locale={locale} timeZone="Asia/Jerusalem" now={at} weekly selected />;
+    const { rerender } = render(card(claimsPublication - 1));
+    const article = screen.getByRole("article");
+    expect(article.textContent).toContain("199K");
+    expect(article.textContent).not.toMatch(/194K|200K/);
+    expect(article.textContent).not.toContain(badge);
+    for (const at of [claimsPublication, claimsPublication + 1]) {
+      rerender(card(at));
+      expect(article.querySelector("summary")?.textContent).toContain("194K");
+      expect(article.textContent).toContain("199K");
+      expect(article.textContent).toContain("200K");
+      expect(article.textContent).toContain(badge);
+    }
   });
   it("does not compare incompatible or malformed numbers even in the expanded content", () => {
     const past = { ...event, scheduledAt: "2026-09-22T12:30:00Z", actual: "1,23%", forecast: "100%", previous: "10K" };
