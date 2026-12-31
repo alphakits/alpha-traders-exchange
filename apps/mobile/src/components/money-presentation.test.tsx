@@ -4,10 +4,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { moneyColors } from "@alpha-traders/design-tokens";
 import { BrandedText } from "./branded-text";
 import { MoneyInput } from "./money-input";
+import { NativeMarketCenter } from "./native-market-center";
 import { SellerRankIdentity } from "./seller-rank-identity";
 import type { MobileAccountStats } from "@alpha-traders/contracts";
 import { formatUsdt } from "../finance/financial-display";
 
+const marketQuery = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-query", () => ({ useQuery: marketQuery }));
+vi.mock("../api/mobile-api", () => ({ getPublicMarketSnapshot: vi.fn() }));
 vi.mock("../i18n/locale-context", () => ({ useLocale: () => ({ isRTL: false, t: (key: string) => key }) }));
 vi.mock("react-native", () => {
   const color = (style: unknown) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean)).color as string | undefined;
@@ -21,6 +25,23 @@ vi.mock("react-native", () => {
   };
 });
 afterEach(cleanup);
+
+it("does not call a partial market feed live or show a placeholder as a crypto quote", () => {
+  const now = Date.now();
+  marketQuery.mockReturnValue({ data: { snapshot: {
+    status: "degraded", stale: true, unavailablePairs: ["btcUsdt", "ethUsdt"],
+    pairs: {
+      usdtIls: { key: "usdtIls", source: "WISE:USDILS", price: 3.64123, quoteStatus: "live", changePercent: null,
+        quotedAt: new Date(now).toISOString(), validUntil: new Date(now + 60_000).toISOString() },
+      btcUsdt: { key: "btcUsdt", label: "BTC / USDT", source: "fallback:default", price: 100000, changePercent: 2 },
+      ethUsdt: { key: "ethUsdt", label: "ETH / USDT", source: "unavailable", price: 0, changePercent: null },
+    },
+  } } });
+  const { container } = render(<NativeMarketCenter />);
+  expect(container.textContent).toContain("3.64123");
+  expect(container.textContent).not.toMatch(/\bLIVE\b|100,000|0 USDT|fallback:default|▲2\.00%/);
+  expect(screen.getAllByText((_, node) => node?.tagName === "SPAN" && node.textContent === "Price unavailable")).toHaveLength(2);
+});
 
 it("shows the final micro-USDT remaining below a rank threshold", () => {
   const summary = { lifetimeCompletedVolumeUsdt: 14999.999999, amountToNextLevelUsdt: 0.000001,

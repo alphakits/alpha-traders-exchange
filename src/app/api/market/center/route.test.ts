@@ -5,6 +5,7 @@ import type { MarketSnapshot } from "@/types/market";
 const mocks = vi.hoisted(() => ({ snapshot: vi.fn() }));
 vi.mock("@/lib/market-service", () => ({ getMarketSnapshot: mocks.snapshot }));
 import { GET } from "./route";
+import { GET as getRate } from "@/app/api/alpha-exchange/market-rate/route";
 
 const liveSnapshot: MarketSnapshot = {
   status: "live",
@@ -70,5 +71,40 @@ describe("market center timing diagnostics", () => {
 
     await expect(GET()).rejects.toBe(failure);
     expect(mocks.snapshot).toHaveBeenCalledExactlyOnceWith();
+  });
+});
+
+describe("Exchange reference rate", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it("does not advertise a cached reference as current after expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(liveSnapshot.updatedAt));
+    mocks.snapshot.mockResolvedValue(liveSnapshot);
+    const valid = await getRate();
+    expect(valid.status).toBe(200);
+    expect(valid.headers.get("cache-control")).toContain("no-store");
+    expect(await valid.json()).toEqual({ rate: liveSnapshot.pairs.usdtIls.price, market: liveSnapshot });
+    vi.advanceTimersByTime(120_000);
+    const expired = await getRate();
+    expect(expired.status).toBe(503);
+    expect(expired.headers.get("cache-control")).toContain("no-store");
+    expect(expired.headers.get("retry-after")).toBeTruthy();
+    expect(await expired.json()).toMatchObject({ rate: null, code: "MARKET_REFERENCE_UNAVAILABLE" });
+  });
+
+  it("still serves a valid closed-market reference when only a crypto feed is unavailable", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(liveSnapshot.updatedAt));
+    const closed = {
+      ...liveSnapshot, status: "degraded", stale: true, unavailablePairs: ["btcUsdt"],
+      pairs: { ...liveSnapshot.pairs, usdtIls: { ...liveSnapshot.pairs.usdtIls, quoteStatus: "closed" } },
+    };
+    mocks.snapshot.mockResolvedValue(closed);
+    const valid = await getRate();
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toEqual({ rate: closed.pairs.usdtIls.price, market: closed });
+    mocks.snapshot.mockResolvedValue({ ...closed, unavailablePairs: ["usdtIls"] });
+    expect((await getRate()).status).toBe(503);
   });
 });

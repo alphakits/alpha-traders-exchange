@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDisplayableMarketPrice } from "@alpha-traders/contracts";
 import { marketFeedStatus } from "@/lib/market-feed-status";
 import { currencyText, moneyText } from "@/components/ui/currency-text";
 import type { AppLocale } from "@/i18n/routing";
@@ -46,11 +47,12 @@ export function FooterMarketOverview({ locale }: { locale: AppLocale }) {
 
   const pairs = PAIR_ORDER.map(({ key, label }) => {
     const pair: MarketPair | null = snapshot?.pairs[key] ?? null;
+    const quote = pair && hasDisplayableMarketPrice(pair) ? pair : null;
     return {
       key,
       label: pair?.label ?? label,
-      price: pair?.price ?? null,
-      changePercent: pair?.changePercent ?? null,
+      price: quote?.price ?? null,
+      changePercent: quote?.changePercent ?? null,
     };
   });
 

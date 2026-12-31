@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDisplayableMarketPrice } from "@alpha-traders/contracts";
 import { marketFeedStatus } from "@/lib/market-feed-status";
 import { currencyText, moneyText } from "@/components/ui/currency-text";
 import dynamic from "next/dynamic";
@@ -41,6 +42,8 @@ function ageLabel(updatedAt: string, now: number, isAr: boolean) {
 }
 
 function marketSourceLabel(value: string, isAr: boolean) {
+  if (value.startsWith("env:")) return isAr ? "مرجع ثابت" : "Configured reference";
+  if (value === "unavailable") return isAr ? "السعر غير متاح" : "Price unavailable";
   if (!isAr) return value;
   const normalized = value.trim().toLowerCase();
   if (normalized === "marketplace reference") return "مرجع السوق";
@@ -99,7 +102,7 @@ export function AlphaMarketCenterView({
     );
   }
 
-  if (!snapshot) return null;
+  if (!snapshot) return <p role="status" className="text-sm text-amber-200">{isAr ? "السوق غير متاح مؤقتًا" : "Market temporarily unavailable."}</p>;
   const feedStatus = marketFeedStatus(snapshot, error, now);
   const isLive = feedStatus === "live";
   const isClosed = feedStatus === "closed";
@@ -115,7 +118,7 @@ export function AlphaMarketCenterView({
           <div>
             <CardTitle className="text-2xl">{isAr ? "مركز ألفا للسوق" : "Alpha Market Center"}</CardTitle>
             <CardDescription className="mt-1">
-              {isAr ? "بيانات السوق المباشرة لحركة التداول في Alpha Exchange." : "Live market data powering Alpha Exchange pricing."}
+              {isAr ? "الأسعار المرجعية لسوق Alpha Exchange." : "Market references for Alpha Exchange."}
             </CardDescription>
           </div>
           <div className={cn("inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium", statusClass)}>
@@ -156,6 +159,12 @@ export function AlphaMarketCenterView({
 
           <div className="grid gap-3">
             {supportingPairs.map((pair) => {
+              if (!hasDisplayableMarketPrice(pair)) return (
+                <div key={pair.key} className="rounded-[1.5rem] border border-white/10 bg-black/25 p-4 md:p-5">
+                  <p className="text-xs text-[#9CA3AF]"><bdi dir="ltr">{currencyText(pair.label)}</bdi></p>
+                  <p className="mt-3 text-sm text-amber-200">{isAr ? "السعر غير متاح" : "Price unavailable"}</p>
+                </div>
+              );
               const positive = pair.changePercent !== null && pair.changePercent >= 0;
               return (
                 <div key={pair.key} className="rounded-[1.5rem] border border-white/10 bg-black/25 p-4 md:p-5">
@@ -197,7 +206,7 @@ export function AlphaMarketCenterView({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
                 <p className="font-medium">{isAr ? "السوق غير متاح مؤقتًا" : "Market temporarily unavailable."}</p>
-                <p className="text-xs text-amber-100/90">{currencyText(isAr ? "يتم استخدام آخر سعر معروف حاليًا." : "Using last known price.")}</p>
+                <p className="text-xs text-amber-100/90">{currencyText(isAr ? "قد تتأخر بعض الأسعار أو لا تتوفر." : "Some prices may be delayed or unavailable.")}</p>
               </div>
             </div>
           </div>

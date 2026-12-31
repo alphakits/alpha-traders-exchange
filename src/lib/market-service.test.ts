@@ -34,8 +34,42 @@ describe("market provider reliability", () => {
   it("does not block a valid FX quote just because crypto is unavailable", async () => {
     vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.includes("fx.example") ? healthyResponse(input) : { ok: false } as Response)));
     const { getMarketSnapshot, getUsdtIlsReferenceRate } = await import("@/lib/market-service");
-    expect((await getMarketSnapshot()).stale).toBe(true);
+    const snapshot = await getMarketSnapshot();
+    expect(snapshot.stale).toBe(true);
+    expect(snapshot.unavailablePairs).toEqual(["btcUsdt", "ethUsdt"]);
+    for (const pair of [snapshot.pairs.btcUsdt, snapshot.pairs.ethUsdt]) {
+      expect(pair).toMatchObject({ price: 0, changePercent: null, source: "unavailable", quoteStatus: "unavailable" });
+    }
     expect(await getUsdtIlsReferenceRate()).toBe(3.25);
+  });
+
+  it("does not turn an upstream error string into a price or a move from the previous quote", async () => {
+    const provider = vi.fn((url: string) => Promise.resolve(healthyResponse(url)));
+    vi.stubGlobal("fetch", provider);
+    const { getMarketSnapshot } = await import("@/lib/market-service");
+    const ok = await getMarketSnapshot();
+    expect(ok.status).toBe("live");
+    provider.mockImplementation(url => Promise.resolve(url.includes("ETH")
+      ? { ok: true, json: async () => ({ price: "HTTP 503", data: { amount: "HTTP 503" } }) } as Response
+      : healthyResponse(url)));
+    const degraded = await getMarketSnapshot({ forceRefresh: true });
+    expect(degraded).toMatchObject({ status: "degraded", stale: true, unavailablePairs: ["ethUsdt"] });
+    expect(degraded.pairs.ethUsdt).toMatchObject({ price: 0, quoteStatus: "unavailable", changePercent: null });
+    expect(degraded.pairs.btcUsdt.price).toBe(ok.pairs.btcUsdt.price);
+    provider.mockImplementation(url => Promise.resolve(healthyResponse(url)));
+    const recovered = await getMarketSnapshot({ forceRefresh: true });
+    expect(recovered.status).toBe("live");
+    expect(recovered.pairs.ethUsdt).toMatchObject({ price: ok.pairs.ethUsdt.price, changePercent: 0 });
+  });
+
+  it("distinguishes an explicitly configured reference from a live provider feed", async () => {
+    vi.stubEnv("ALPHA_MARKET_BTC_USDT_RATE", "81000");
+    vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(healthyResponse(url))));
+    const { getMarketSnapshot } = await import("@/lib/market-service");
+    expect(await getMarketSnapshot()).toMatchObject({
+      status: "degraded", stale: true,
+      pairs: { btcUsdt: { price: 81000, changePercent: null, quoteStatus: "stale" } },
+    });
   });
 
   it("does not label FX live after it expires while waiting for crypto", async () => {

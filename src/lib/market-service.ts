@@ -1,10 +1,9 @@
+import { parseMarketNumber } from "@/lib/crypto-market-data";
 import { fetchFxReference } from "@/lib/fx-reference-provider";
 import { FxReferenceUnavailableError, isFxPairUsable, isFxReferenceUsable } from "@/lib/fx-reference-policy";
-import type { MarketPairKey, MarketSnapshot } from "@/types/market";
+import type { MarketPair, MarketPairKey, MarketSnapshot } from "@/types/market";
 
 const DEFAULT_USD_ILS_RATE = 3.05;
-const DEFAULT_BTC_USDT_RATE = 118200;
-const DEFAULT_ETH_USDT_RATE = 3800;
 const MIN_BTC_USDT_RATE = 1000;
 const MAX_BTC_USDT_RATE = 1_000_000;
 const MIN_ETH_USDT_RATE = 100;
@@ -69,72 +68,54 @@ async function fetchMarketProviderJson<T>(url: string): Promise<T> {
   }
 }
 
-async function fetchBtcUsdtRate() {
-  const configured = toNumber(process.env.ALPHA_MARKET_BTC_USDT_RATE);
-  if (configured > 0) {
-    return { value: configured, source: "env:ALPHA_MARKET_BTC_USDT_RATE", success: true as const };
-  }
+type CryptoKey = "btcUsdt" | "ethUsdt";
 
-  const endpoints = [
-    {
-      name: "binance",
-      url: "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT",
-      parse: (payload: { price?: unknown }) => toNumber(payload.price),
-    },
-    {
-      name: "coinbase-spot",
-      url: "https://api.coinbase.com/v2/prices/BTC-USD/spot",
-      parse: (payload: { data?: { amount?: unknown } }) => toNumber(payload.data?.amount),
-    },
-  ];
-
-  for (const endpoint of endpoints) {
-    try {
-      const payload = await fetchMarketProviderJson<{ price?: unknown; data?: { amount?: unknown } }>(endpoint.url);
-      const value = endpoint.parse(payload);
-      if (isInRange(value, MIN_BTC_USDT_RATE, MAX_BTC_USDT_RATE)) {
-        return { value, source: endpoint.name, success: true as const };
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  return { value: DEFAULT_BTC_USDT_RATE, source: "fallback:default", success: false as const };
+function unavailableCryptoPair(key: CryptoKey): MarketPair {
+  // The existing public contract uses zero only as the missing-value sentinel, as for FX.
+  return {
+    key, label: key === "btcUsdt" ? "BTC / USDT" : "ETH / USDT",
+    price: 0, changePercent: null, source: "unavailable", quoteStatus: "unavailable",
+  };
 }
 
-async function fetchEthUsdtRate() {
-  const configured = toNumber(process.env.ALPHA_MARKET_ETH_USDT_RATE);
-  if (configured > 0) {
-    return { value: configured, source: "env:ALPHA_MARKET_ETH_USDT_RATE", success: true as const };
+async function fetchCryptoPair(key: CryptoKey): Promise<MarketPair> {
+  const btc = key === "btcUsdt";
+  const asset = btc ? "BTC" : "ETH";
+  const label = `${asset} / USDT`;
+  const min = btc ? MIN_BTC_USDT_RATE : MIN_ETH_USDT_RATE;
+  const max = btc ? MAX_BTC_USDT_RATE : MAX_ETH_USDT_RATE;
+  const setting = `ALPHA_MARKET_${asset}_USDT_RATE`;
+  const configured = parseMarketNumber(process.env[setting]);
+  if (configured !== null && isInRange(configured, min, max)) {
+    return { key, label, price: configured, changePercent: null, source: `env:${setting}`, quoteStatus: "stale" };
   }
 
   const endpoints = [
     {
       name: "binance",
-      url: "https://api.binance.com/api/v3/ticker/price?symbol=ETHUSDT",
-      parse: (payload: { price?: unknown }) => toNumber(payload.price),
+      url: `https://api.binance.com/api/v3/ticker/price?symbol=${asset}USDT`,
+      parse: (payload: { price?: unknown }) => parseMarketNumber(payload.price),
     },
     {
       name: "coinbase-spot",
-      url: "https://api.coinbase.com/v2/prices/ETH-USD/spot",
-      parse: (payload: { data?: { amount?: unknown } }) => toNumber(payload.data?.amount),
+      url: `https://api.coinbase.com/v2/prices/${asset}-USD/spot`,
+      parse: (payload: { data?: { amount?: unknown } }) => parseMarketNumber(payload.data?.amount),
     },
   ];
 
   for (const endpoint of endpoints) {
     try {
       const payload = await fetchMarketProviderJson<{ price?: unknown; data?: { amount?: unknown } }>(endpoint.url);
-      const value = endpoint.parse(payload);
-      if (isInRange(value, MIN_ETH_USDT_RATE, MAX_ETH_USDT_RATE)) {
-        return { value, source: endpoint.name, success: true as const };
+      const price = endpoint.parse(payload);
+      if (price !== null && isInRange(price, min, max)) {
+        return { key, label, price, source: endpoint.name, changePercent: calculateChangePercent(price, lastLiveSnapshot?.pairs[key].price ?? null) };
       }
     } catch {
       continue;
     }
   }
 
-  return { value: DEFAULT_ETH_USDT_RATE, source: "fallback:default", success: false as const };
+  return unavailableCryptoPair(key);
 }
 
 function calculateChangePercent(current: number, previous: number | null) {
@@ -144,38 +125,24 @@ function calculateChangePercent(current: number, previous: number | null) {
 }
 
 async function refreshMarketSnapshot() {
-  const [usdIlsResult, btcUsdtResult, ethUsdtResult] = await Promise.all([fetchFxReference(), fetchBtcUsdtRate(), fetchEthUsdtRate()]);
+  const [usdIlsResult, btcUsdt, ethUsdt] = await Promise.all([fetchFxReference(), fetchCryptoPair("btcUsdt"), fetchCryptoPair("ethUsdt")]);
   // A quote can expire while another provider is still responding.
   const usableFxResult = usdIlsResult && isFxPairUsable(usdIlsResult) ? usdIlsResult : null;
   const nowIso = new Date().toISOString();
   const unavailablePairs: MarketPairKey[] = [];
   if (!usableFxResult) unavailablePairs.push("usdtIls");
-  if (!btcUsdtResult.success) unavailablePairs.push("btcUsdt");
-  if (!ethUsdtResult.success) unavailablePairs.push("ethUsdt");
+  if (btcUsdt.quoteStatus === "unavailable") unavailablePairs.push("btcUsdt");
+  if (ethUsdt.quoteStatus === "unavailable") unavailablePairs.push("ethUsdt");
 
-  const btcUsdtPrice = btcUsdtResult.value;
-  const ethUsdtPrice = ethUsdtResult.value;
-  const previous = lastLiveSnapshot?.pairs;
+  const stale = unavailablePairs.length > 0 || btcUsdt.quoteStatus === "stale" || ethUsdt.quoteStatus === "stale";
   const snapshot: MarketSnapshot = {
-    status: unavailablePairs.length === 0 && usableFxResult?.quoteStatus === "live" ? "live" : "degraded",
+    status: !stale && usableFxResult?.quoteStatus === "live" ? "live" : "degraded",
     updatedAt: nowIso,
-    stale: unavailablePairs.length > 0,
+    stale,
     unavailablePairs,
     pairs: {
-      ethUsdt: {
-        key: "ethUsdt",
-        label: "ETH / USDT",
-        price: ethUsdtPrice,
-        changePercent: calculateChangePercent(ethUsdtPrice, previous?.ethUsdt?.price ?? null),
-        source: ethUsdtResult.source,
-      },
-      btcUsdt: {
-        key: "btcUsdt",
-        label: "BTC / USDT",
-        price: btcUsdtPrice,
-        changePercent: calculateChangePercent(btcUsdtPrice, previous?.btcUsdt?.price ?? null),
-        source: btcUsdtResult.source,
-      },
+      ethUsdt,
+      btcUsdt,
       usdtIls: usableFxResult ?? unavailableFxPair(),
     },
   };
@@ -203,8 +170,8 @@ function getFallbackSnapshot(): MarketSnapshot {
     status: "degraded", updatedAt: cachedSnapshot?.updatedAt ?? new Date().toISOString(),
     stale: true, unavailablePairs: ["ethUsdt", "btcUsdt", "usdtIls"],
     pairs: {
-      ethUsdt: cachedSnapshot?.pairs.ethUsdt ?? { key: "ethUsdt", label: "ETH / USDT", price: DEFAULT_ETH_USDT_RATE, changePercent: null, source: "fallback:default" },
-      btcUsdt: cachedSnapshot?.pairs.btcUsdt ?? { key: "btcUsdt", label: "BTC / USDT", price: DEFAULT_BTC_USDT_RATE, changePercent: null, source: "fallback:default" },
+      ethUsdt: cachedSnapshot?.pairs.ethUsdt ?? unavailableCryptoPair("ethUsdt"),
+      btcUsdt: cachedSnapshot?.pairs.btcUsdt ?? unavailableCryptoPair("btcUsdt"),
       usdtIls: unavailableFxPair(),
     },
   };

@@ -24,6 +24,12 @@ GitHub. This procedure does not authorize a payment, a deployment or a data chan
    last known good, first bad, last bad and first independently confirmed
    recovery. Do not infer continuity across gaps. A working home page or
    `/health/live` does not establish that account or financial operations work.
+   Inspect the individual market pairs, not just the HTTP status. Missing
+   crypto prices are unavailable, not zero-valued trades. Fixed references
+   are not live data. A valid USD/ILS benchmark can still be used when a
+   separate crypto feed fails. `/api/alpha-exchange/market-rate` returns a
+   non-cacheable 503 with `rate: null` if that benchmark is unusable. Do not
+   use the historical market snapshot in its place.
 3. Do not restart a warm instance until a replacement can start. The warm
    liveness latch survives loss of a dependency. Confirmed failures route safe
    HTML navigations to the screened, non-cacheable service notice. The browser
