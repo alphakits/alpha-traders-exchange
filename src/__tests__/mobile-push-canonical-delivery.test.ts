@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import type { AlphaExchangeNotification } from "@/types/alpha-exchange";
 const state = vi.hoisted(() => ({ pool: null as unknown, after: vi.fn<(deliver: () => Promise<void>) => void>() }));
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => state.pool }));
@@ -14,6 +15,9 @@ describe("canonical push delivery under publication bursts", () => {
   let receiptFailure: Error | undefined;
   let afterClaim: (() => Promise<void>) | undefined;
   let clock = 0;
+  const pool = Object.assign(new EventEmitter(), { waitingCount: 0, totalCount: 5, idleCount: 5 });
+  let activeQueries = 0;
+  let peakQueries = 0;
   const queries: string[] = [];
   const notification: AlphaExchangeNotification = { id: "notice", userId: "buyer", category: "trade",
     title: "Trade completed", message: "PRIVATE_BANK_DETAIL", isRead: false,
@@ -36,13 +40,14 @@ describe("canonical push delivery under publication bursts", () => {
           throw error;
         }
       }
-      const result = await db.query(sql, args);
+      peakQueries = Math.max(peakQueries, ++activeQueries);
+      const result = await db.query(sql, args).finally(() => { activeQueries--; });
       if (sql.includes("insert into alpha_exchange.mobile_push_deliveries") && afterClaim) {
         const action = afterClaim; afterClaim = undefined; await action();
       }
       return { ...result, rowCount: result.affectedRows ?? result.rows.length };
     };
-    state.pool = { query, connect: async () => ({ query, release: () => undefined }) };
+    state.pool = Object.assign(pool, { query, connect: async () => ({ query, release: () => undefined }) });
     // Warm-up writes the receipt cache timestamp too. Keep it on the same
     // monotonic clock as each case instead of switching backwards afterward.
     vi.spyOn(performance, "now").mockImplementation(() => clock);
@@ -51,6 +56,9 @@ describe("canonical push delivery under publication bursts", () => {
   afterAll(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await db.close(); });
   beforeEach(async () => {
     clock += 2_000;
+    pool.waitingCount = 0;
+    pool.idleCount = pool.totalCount;
+    peakQueries = 0;
     receiptGate = undefined;
     receiptFailure = undefined;
     afterClaim = undefined;
@@ -100,6 +108,78 @@ describe("canonical push delivery under publication bursts", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect((await db.query("select subscription_id from alpha_exchange.mobile_push_deliveries where status='sent'")).rows)
       .toEqual([{ subscription_id: "current" }]);
+  });
+
+  it("lets queued work drain before scheduled delivery and rechecks consent after the wait", async () => {
+    await subscribe("device");
+    pool.waitingCount = 3;
+    pool.idleCount = 0;
+    state.after.mockClear();
+    scheduleMobilePushDelivery(notification);
+    scheduleMobilePushDelivery(notification);
+    const burst = Promise.all(state.after.mock.calls.map(([deliver]) => deliver()));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(queries).toHaveLength(0);
+    pool.waitingCount = 0;
+    pool.idleCount = 3;
+    pool.emit("release");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(queries).toHaveLength(0);
+    await db.exec("update alpha_exchange.notifications set is_read=true");
+    pool.emit("release");
+    pool.idleCount = pool.totalCount;
+    await burst;
+    expect(pool.listenerCount("release")).toBe(0);
+    expect(queries.some(sql => sql.includes("from alpha_exchange.notifications notification"))).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not starve a scheduled alert during sustained pool pressure", async () => {
+    await subscribe("device");
+    pool.waitingCount = 1;
+    pool.idleCount = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const delivery = publishScheduled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queries).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await delivery;
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(pool.listenerCount("release")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds simultaneous ticket writes without losing a device in the batch", async () => {
+    for (let i = 0; i < 8; i++) await subscribe(`device-${i}`);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      data: Array.from({ length: 8 }, (_, i) => ({ status: "ok", id: `ticket-${i}` })),
+    }));
+    await publishScheduled();
+    expect(peakQueries).toBeLessThanOrEqual(2);
+    expect(fetch).toHaveBeenCalledOnce();
+    const sent = await db.query(`select count(distinct ticket_id)::int as tickets
+      from alpha_exchange.mobile_push_deliveries where status='sent' and attempt_count=1`);
+    expect(sent.rows).toEqual([{ tickets: 8 }]);
+  });
+
+  it("records a returned ticket ahead of fresh work queued during transport", async () => {
+    await subscribe("device");
+    const backlog: Promise<void>[] = [];
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      for (let i = 0; i < 12; i++) {
+        backlog.push(deliverMobilePushNotification({ ...notification, id: `unrelated-${i}` }, { reconcileReceipts: false }));
+      }
+      return Response.json({ data: [{ status: "ok", id: "ticket" }] });
+    });
+    await publishScheduled();
+    await Promise.all(backlog);
+    const saved = queries.findIndex(sql => sql.includes("set status = 'sent'"));
+    expect(saved).toBeGreaterThan(-1);
+    expect(queries.slice(saved + 1).some(sql => sql.includes("from alpha_exchange.notifications notification"))).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("rechecks the room read receipt between claim and Expo transport", async () => {

@@ -134,11 +134,14 @@ sign-off and the normal audited workflow for any subsequent action.
   listing, read-only trade history and worker freshness checks. No live transfers.
   Confirm a single job owner, delivery deduplication and no outstanding unknown
   commits before resuming affected processing.
-- Measure the strict trade latency gate on isolated data. Also exercise push
-  delivery with enrolled devices: scheduled work checks for active registrations
-  before the full eligibility read, so a device-free run cannot predict that
-  workload. Verify session and notification rechecks, one delivery per eligible
-  revision and receipt recovery even when the recipient has no active device.
+- Measure the strict trade latency gate on isolated data both without devices
+  and with active synthetic registrations and a simulated transport. Keep the
+  same workload, concurrency and action timings. Check that scheduled pushes
+  yield to a queued database burst without holding a connection, resume on
+  drain or after at most two seconds of yielding, and recheck eligibility.
+  Verify one delivery per eligible revision and device, including sweep
+  recovery after worker restarts, and reconcile receipts even for inactive
+  devices. A device-free result alone cannot establish enrolled performance.
 - On regression stop promotion, retain evidence and route back to the last
   known-good **compatible** image and configuration through the host's approved
   rollback. Verify pre-deploy behavior again first. Do not reverse database
