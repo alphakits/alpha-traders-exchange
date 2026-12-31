@@ -43,6 +43,9 @@ export async function POST(request: NextRequest) {
   ]);
   const blocked = [ipRate, deviceRate].find((rate) => !rate.allowed);
   if (blocked) {
+    if (blocked.reason === "limiter_unavailable") {
+      return mobileError("SERVICE_UNAVAILABLE", requestId, locale, 503, { retryAfterSeconds: blocked.retryAfterSeconds });
+    }
     return mobileError("RATE_LIMITED", requestId, locale, 429, {
       retryAfterSeconds: blocked.retryAfterSeconds,
     });

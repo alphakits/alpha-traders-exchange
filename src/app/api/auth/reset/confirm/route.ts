@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkSharedRateLimit, resolveClientIp } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
 import { createSupabaseAuthClient } from "@/lib/supabase-auth-provider";
 import { AUTH_WEAK_PASSWORD_COPY, isWeakPasswordError } from "@/lib/auth-provider-errors";
 import { deleteSessionsForUser, findUserByEmail, updateUserPassword } from "@/lib/alpha-exchange-store";
@@ -49,6 +50,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!rate.allowed) {
+      if (rate.reason === "limiter_unavailable") return authLimiterUnavailable("reset_confirm", locale, rate.retryAfterSeconds);
       return NextResponse.json({ error: "Too many reset attempts. Please try again shortly." }, { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": String(rate.retryAfterSeconds) } });
     }
 

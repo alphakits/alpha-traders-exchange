@@ -10,6 +10,7 @@ import { Link } from "@/i18n/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useOptionalCanonicalSession } from "@/components/auth/canonical-session-provider";
+import { EMAIL_VERIFICATION_UNCONFIRMED_COPY } from "@/lib/auth-provider-errors";
 
 export default function VerifyEmailPage() {
   const locale = useLocale();
@@ -50,6 +51,14 @@ export default function VerifyEmailPage() {
         }, 30_000);
         if (attemptedVerificationRef.current !== attemptKey) return;
         if (!response.ok || payload?.ok !== true) {
+          if (response.status >= 500 || response.ok) {
+            setErrorMessage(EMAIL_VERIFICATION_UNCONFIRMED_COPY[isAr ? "ar" : "en"]);
+            return;
+          }
+          if (response.status === 429) {
+            setErrorMessage(isAr ? "انتظر قليلًا قبل المحاولة مجددًا." : "Please wait before trying again.");
+            return;
+          }
           setErrorMessage(isAr ? "فشل التحقق من البريد." : "We couldn’t verify this link.");
           return;
         }
@@ -57,7 +66,7 @@ export default function VerifyEmailPage() {
         setStatusMessage(isAr ? "تم التحقق من البريد الإلكتروني بنجاح." : "Email verified successfully.");
       } catch {
         if (attemptedVerificationRef.current !== attemptKey) return;
-        setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
+        setErrorMessage(EMAIL_VERIFICATION_UNCONFIRMED_COPY[isAr ? "ar" : "en"]);
       } finally {
         if (attemptedVerificationRef.current === attemptKey) setIsVerifying(false);
       }

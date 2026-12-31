@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { normalizeRegistrationWhatsApp } from "@alpha-traders/contracts";
 import { assertRegistrationPhoneAvailable, findUserByEmail, upsertUserProfileForAuth } from "@/lib/alpha-exchange-store";
 import { checkSharedRateLimit, resolveClientIp } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
 import { createSupabaseAuthClient, getSupabaseEmailRedirectUrl, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { logEvent } from "@/lib/structured-logging";
 import { assertNoDirectContactContent } from "@/lib/privacy-redaction";
@@ -134,6 +135,7 @@ export async function POST(request: NextRequest) {
     windowMs: 10 * 60_000,
   });
   if (!ipRate.allowed) {
+    if (ipRate.reason === "limiter_unavailable") return authLimiterUnavailable("register", locale, ipRate.retryAfterSeconds);
     logRegistrationRateLimit("ip_limit_reached", {
       retryAfterSeconds: ipRate.retryAfterSeconds,
     });
@@ -191,6 +193,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!ipEmailRate.allowed) {
+      if (ipEmailRate.reason === "limiter_unavailable") return authLimiterUnavailable("register", locale, ipEmailRate.retryAfterSeconds);
       logRegistrationRateLimit("email_limit_reached", {
         ip: clientIp,
         email,

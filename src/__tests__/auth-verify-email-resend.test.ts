@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
+import { createSupabaseAuthClient } from "@/lib/supabase-auth-provider";
 
 const mocks = vi.hoisted(() => ({
   checkSharedRateLimit: vi.fn(),
@@ -140,6 +141,26 @@ describe("verify email resend route", () => {
       expect(await response.json()).toStrictEqual({ error: "Too many requests. Please try again shortly." });
     },
   );
+
+  it("does not dispatch a verification email or report user throttling when the shared limiter is down", async () => {
+    mocks.checkSharedRateLimit.mockResolvedValueOnce({ allowed: false, reason: "limiter_unavailable", retryAfterSeconds: 30 });
+    const response = await POST(new NextRequest("http://localhost/api/auth/verify-email/resend", {
+      method: "POST", body: JSON.stringify({ email: "learner@example.test" }),
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(mocks.resend).not.toHaveBeenCalled();
+  });
+
+  it("treats unavailable provider setup as a service failure, not an invalid address", async () => {
+    vi.mocked(createSupabaseAuthClient).mockImplementationOnce(() => { throw new Error("private provider configuration"); });
+    const response = await POST(new NextRequest("http://localhost/api/auth/verify-email/resend", {
+      method: "POST", body: JSON.stringify({ email: "learner@example.test" }),
+    }));
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private provider");
+    expect(mocks.resend).not.toHaveBeenCalled();
+  });
 
   it("returns 503 when provider resend fails", async () => {
     mocks.resend.mockResolvedValue({ error: { status: 500, message: "upstream unavailable" } });

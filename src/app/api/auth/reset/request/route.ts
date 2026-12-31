@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkSharedRateLimit, resolveClientIp } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
 import { getSiteUrl } from "@/lib/site-url";
 import { createSupabaseAdminClient, createSupabaseAuthClient, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { buildAuthEmail, sendAuthEmailViaResend } from "@/lib/auth-email-delivery";
@@ -66,6 +67,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!ipRate.allowed) {
+      if (ipRate.reason === "limiter_unavailable") return authLimiterUnavailable("reset_request", locale, ipRate.retryAfterSeconds);
       logResetRequest("ip_limit_reached", {
         ip: clientIp,
         retryAfterSeconds: ipRate.retryAfterSeconds,
@@ -81,6 +83,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!ipEmailRate.allowed) {
+      if (ipEmailRate.reason === "limiter_unavailable") return authLimiterUnavailable("reset_request", locale, ipEmailRate.retryAfterSeconds);
       logResetRequest("email_limit_reached", {
         ip: clientIp,
         email,

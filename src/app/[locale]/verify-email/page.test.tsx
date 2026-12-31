@@ -113,6 +113,19 @@ describe("VerifyEmailPage localization", () => {
     expect(screen.getByRole("link").getAttribute("href")).toBe(`/login?redirectTo=%2F${locale}%2Flearn-with-mark`);
   });
 
+  it.each(["en", "ar"])("offers a sign-in check rather than replaying an unconfirmed %s verification", async locale => {
+    mocks.locale = locale;
+    mocks.search = "token_hash=test-link";
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: "private detail" }, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerender } = render(<VerifyEmailPage />);
+    const message = await screen.findByRole("status");
+    expect(message.textContent).toContain(locale === "ar" ? "تسجيل الدخول" : "signing in");
+    expect(message.textContent).not.toContain("private detail");
+    rerender(<VerifyEmailPage />);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not repeatedly submit an invalid verification link", async () => {
     mocks.search = "token=invalid-token";
     const fetchMock = vi.fn().mockResolvedValue({

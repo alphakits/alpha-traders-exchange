@@ -28,6 +28,11 @@ GitHub. This procedure does not authorize a payment, a deployment or a data chan
    probe is a financial write freeze or clearance. Keep affected processing
    on hold using the approved operational controls; if no such controls are
    available, escalate rather than changing user roles, credentials or data.
+4. During account recovery, distinguish an actual quota response (429) from
+   an unavailable login, registration, verification or reset limiter (503).
+   Both deny the operation. Do not bypass a limiter, retry a submission
+   automatically or assume an unconfirmed verification link was rejected.
+   After recovery, check account status before requesting another email.
 
 ## Preserve the recovery point
 

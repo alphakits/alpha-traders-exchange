@@ -83,6 +83,25 @@ describe("local legacy email verification route", () => {
     expect(mocks.verifyOtp).toHaveBeenCalledWith({ token_hash: "supabase-token-hash", type: "signup" });
   });
 
+  it.each(["limiter", "local", "provider", "throttled"])("does not label a %s failure an invalid link or replay it", async failure => {
+    if (failure === "limiter") mocks.checkSharedRateLimit.mockResolvedValueOnce({
+      allowed: false, reason: "limiter_unavailable", retryAfterSeconds: 30,
+    });
+    mocks.consumeEmailVerificationToken.mockRejectedValueOnce(new Error("private storage detail"));
+    mocks.verifyOtp.mockResolvedValueOnce({ error: { status: failure === "throttled" ? 429 : 503, message: "private provider detail" } });
+    const response = await POST(new NextRequest("http://localhost/api/auth/verify-email", {
+      method: "POST", headers: { "X-Locale": "ar" },
+      body: JSON.stringify(failure === "local" ? { token: "a".repeat(64) } : { tokenHash: "test-link" }),
+    }));
+    expect(response.status).toBe(failure === "throttled" ? 429 : 503);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    const payload = await response.json();
+    expect(payload.error).toMatch(/[\u0600-\u06ff]/);
+    expect(payload.error).not.toContain("private");
+    expect(mocks.consumeEmailVerificationToken).toHaveBeenCalledTimes(failure === "local" ? 1 : 0);
+    expect(mocks.verifyOtp).toHaveBeenCalledTimes(failure === "provider" || failure === "throttled" ? 1 : 0);
+  });
+
   it("returns Arabic verification copy for direct Arabic API clients", async () => {
     mocks.consumeEmailVerificationToken.mockResolvedValueOnce({ status: "expired" });
     const expired = await POST(new NextRequest("http://localhost/api/auth/verify-email", {

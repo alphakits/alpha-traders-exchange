@@ -61,6 +61,9 @@ export async function POST(request: NextRequest) {
   ]);
   const blocked = limits.find((limit) => !limit.allowed);
   if (blocked) {
+    if (blocked.reason === "limiter_unavailable") {
+      return mobileError("SERVICE_UNAVAILABLE", requestId, locale, 503, { retryAfterSeconds: blocked.retryAfterSeconds });
+    }
     return mobileError("RATE_LIMITED", requestId, locale, 429, {
       retryAfterSeconds: blocked.retryAfterSeconds,
     });

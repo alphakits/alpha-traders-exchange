@@ -116,6 +116,22 @@ afterEach(() => {
 });
 
 describe("mobile v1 authentication routes", () => {
+  it.each(["login", "refresh"])("keeps mobile %s closed without blaming the user when a limiter is unavailable", async action => {
+    mocks.checkSharedRateLimit.mockResolvedValueOnce({ allowed: true })
+      .mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30, reason: "limiter_unavailable" });
+    const post = action === "login" ? login : refresh;
+    const response = await post(new NextRequest(`https://example.test/api/mobile/v1/auth/${action}`, {
+      method: "POST", headers: headers(),
+      body: JSON.stringify(action === "login" ? { email: user.email, password: "test-password" } : { refreshToken: tokens.refreshToken }),
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(await response.json()).toMatchObject({ error: { code: "SERVICE_UNAVAILABLE" } });
+    expect(mocks.authenticateMobileCredentials).not.toHaveBeenCalled();
+    expect(mocks.issueSession).not.toHaveBeenCalled();
+    expect(mocks.rotateRefreshToken).not.toHaveBeenCalled();
+  });
+
   it.each([
     { providerStatus: 503, expectedStatus: 503, expectedCode: "SERVICE_UNAVAILABLE" },
     { providerStatus: 429, expectedStatus: 429, expectedCode: "RATE_LIMITED" },

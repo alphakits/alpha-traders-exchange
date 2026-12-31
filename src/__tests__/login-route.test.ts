@@ -333,6 +333,23 @@ describe("POST /api/auth/login", () => {
     expect(mockCheckSharedRateLimit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["limit_reached", 429],
+    ["limiter_unavailable", 503],
+  ] as const)("stops before authentication without changing cookies for %s", async (reason, status) => {
+    mockCheckRateLimit.mockReturnValueOnce({ allowed: true, retryAfterSeconds: 0, reason: null })
+      .mockReturnValueOnce({ allowed: false, retryAfterSeconds: 30, reason });
+    const response = await POST(new Request("https://example.com/api/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "buyer@example.test", password: "test-password" }),
+    }) as NextRequest);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(mockAuthenticateLocalUser).not.toHaveBeenCalled();
+    expect(supabaseAuthMocks.signInWithPassword).not.toHaveBeenCalled();
+    expect(setCookie).not.toHaveBeenCalled();
+  });
+
   it("keeps login independent from the shared database limiter", async () => {
     mockAuthenticateLocalUser.mockResolvedValue(verifiedLocalUser as never);
     const request = new Request("https://example.com/api/auth/login", {
