@@ -1,6 +1,7 @@
 "use client";
 
 import { formatMoneyNumber } from "@/lib/accent-text";
+import { fetchClientJson } from "@/lib/client-request-deadline";
 import { createQueuedAutosave } from "@/lib/queued-autosave";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -74,6 +75,23 @@ function adminError(isAr: boolean, englishFallback: string, arabicFallback: stri
   return isAr ? arabicFallback : apiError || englishFallback;
 }
 
+function unconfirmedChange(isAr: boolean) {
+  return isAr ? "تعذّر تأكيد التغيير. راجع الدروس والوسائط قبل إعادة المحاولة." : "The change could not be confirmed. Check lessons and media before retrying.";
+}
+
+type LessonChangeResponse = { lesson?: Lesson; lessons?: Lesson[]; currentLesson?: Lesson; ok?: boolean; error?: string };
+
+async function requestLessonChange(path: string, init: RequestInit, isAr: boolean) {
+  const result = await fetchClientJson<LessonChangeResponse>(path, init).catch(() => null);
+  if (!result?.payload || result.response.status >= 500) throw new Error(unconfirmedChange(isAr));
+  const { response, payload } = result;
+  if (response.status === 409 && payload.currentLesson) throw new EditorSaveConflict(payload.currentLesson);
+  if (!response.ok) {
+    throw new Error(adminError(isAr, "The lesson change was rejected.", "تعذّر تطبيق تغيير الدرس.", payload.error));
+  }
+  return payload;
+}
+
 function roleLabel(role: UserRole, isAr: boolean) {
   const labels: Record<UserRole, { en: string; ar: string }> = {
     admin: { en: "Admin", ar: "مدير" },
@@ -142,6 +160,8 @@ export function LessonManagementDashboard() {
   const [loadState, setLoadState] = useState<"loading" | "ready" | "denied" | "unavailable">("loading");
   const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
+  const libraryPending = useRef(false);
+  const [changingLibrary, setChangingLibrary] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [saveConflicts, setSaveConflicts] = useState<Record<string, Lesson>>({});
   const [dirty, setDirty] = useState(false);
@@ -199,11 +219,9 @@ export function LessonManagementDashboard() {
     const queue = createQueuedAutosave<Lesson>({
       save: async (lesson, signal) => {
         const config = autosaveConfigRef.current;
-        const response = await fetch(`/api/admin/lessons/${lesson.id}`, { method: "PUT", signal,
-          headers: { ...config.authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ lesson }) });
-        const payload = await response.json() as { lesson?: Lesson; currentLesson?: Lesson; error?: string };
-        if (response.status === 409 && payload.currentLesson) throw new EditorSaveConflict(payload.currentLesson);
-        if (!response.ok || !payload.lesson) throw new Error(adminError(config.isAr, "Failed to save lesson. Your changes are still here.", "تعذّر حفظ الدرس. ما زالت تغييراتك محفوظة هنا.", payload.error));
+        const payload = await requestLessonChange(`/api/admin/lessons/${lesson.id}`, { method: "PUT", signal,
+          headers: { ...config.authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ lesson }) }, config.isAr);
+        if (payload.lesson?.id !== lesson.id) throw new Error(unconfirmedChange(config.isAr));
         return payload.lesson;
       },
       rebase: (pending, saved) => ({ ...pending, updatedAt: saved.updatedAt }),
@@ -220,8 +238,13 @@ export function LessonManagementDashboard() {
       },
       onError: error => {
         const config = autosaveConfigRef.current;
-        if (error instanceof EditorSaveConflict) setSaveConflicts(current => ({ ...current, [error.currentLesson.id]: error.currentLesson }));
-        config.setToast(config.isAr ? "تعذّر الحفظ. ما زالت تغييراتك هنا. أعد المحاولة." : error instanceof Error ? error.message : "Save failed. Your changes are still here; retry saving.");
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        if (error instanceof EditorSaveConflict) {
+          setSaveConflicts(current => ({ ...current, [error.currentLesson.id]: error.currentLesson }));
+          config.setToast("");
+        } else {
+          config.setToast(error instanceof Error && !config.isAr ? error.message : unconfirmedChange(config.isAr));
+        }
       },
       onState: state => { setSaving(state.saving); setDirty(state.dirty); setSaveFailed(state.failed); },
     });
@@ -320,9 +343,26 @@ export function LessonManagementDashboard() {
     setLessons(values => values.map(value => value.id === next.id ? autosaveRef.current?.getDraft(next.id) ?? newestLessonVersion(value, autosaveRef.current?.getAcknowledged(next.id) ?? next) : value));
   }
 
+  async function changeLibrary<T>(path: string, init: RequestInit, read: (payload: LessonChangeResponse) => T | undefined) {
+    if (libraryPending.current) return;
+    libraryPending.current = true;
+    setChangingLibrary(true);
+    try {
+      const value = read(await requestLessonChange(path, init, isAr));
+      if (!value) throw new Error(unconfirmedChange(isAr));
+      return value;
+    } catch (error) {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast(error instanceof Error ? error.message : unconfirmedChange(isAr));
+    } finally {
+      libraryPending.current = false;
+      setChangingLibrary(false);
+    }
+  }
+
   async function createNewLesson() {
     const category: LessonCategory = "beginner";
-    const response = await fetch("/api/admin/lessons", {
+    const lesson = await changeLibrary("/api/admin/lessons", {
       method: "POST",
       headers: {
         ...authHeaders(),
@@ -343,28 +383,20 @@ export function LessonManagementDashboard() {
           durationMinutes: 20,
         },
       }),
-    });
-    const payload = (await response.json()) as { lesson?: Lesson; error?: string };
-    if (!response.ok || !payload.lesson) {
-      setToast(adminError(isAr, "Failed to create lesson.", "تعذّر إنشاء الدرس.", payload.error));
-      return;
-    }
-    setLessons((current) => [...current, payload.lesson!]);
-    setSelectedLessonId(payload.lesson.id);
+    }, payload => payload.lesson?.id ? payload.lesson : undefined);
+    if (!lesson) return;
+    setLessons((current) => [...current, lesson]);
+    setSelectedLessonId(lesson.id);
     setToast(isAr ? "تم إنشاء الدرس." : "Lesson created.");
   }
 
   async function handleDeleteLesson(lessonId: string) {
     if (!confirm(isAr ? "حذف هذا الدرس؟" : "Delete this lesson?")) return;
-    const response = await fetch(`/api/admin/lessons/${lessonId}`, {
+    const deleted = await changeLibrary(`/api/admin/lessons/${lessonId}`, {
       method: "DELETE",
       headers: authHeaders(),
-    });
-    const payload = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      setToast(adminError(isAr, "Delete failed.", "تعذّر حذف الدرس.", payload.error));
-      return;
-    }
+    }, payload => payload.ok === true);
+    if (!deleted) return;
     autosaveRef.current?.remove(lessonId);
     setLessons((current) => current.filter((lesson) => lesson.id !== lessonId));
     if (selectedLessonId === lessonId) {
@@ -374,17 +406,13 @@ export function LessonManagementDashboard() {
 
   async function duplicateSelectedLesson() {
     if (!selectedLesson) return;
-    const response = await fetch(`/api/admin/lessons/${selectedLesson.id}/duplicate`, {
+    const lesson = await changeLibrary(`/api/admin/lessons/${selectedLesson.id}/duplicate`, {
       method: "POST",
       headers: authHeaders(),
-    });
-    const payload = (await response.json()) as { lesson?: Lesson; error?: string };
-    if (!response.ok || !payload.lesson) {
-      setToast(adminError(isAr, "Duplicate failed.", "تعذّر نسخ الدرس.", payload.error));
-      return;
-    }
-    setLessons((current) => [...current, payload.lesson!]);
-    setSelectedLessonId(payload.lesson.id);
+    }, payload => payload.lesson?.id ? payload.lesson : undefined);
+    if (!lesson) return;
+    setLessons((current) => [...current, lesson]);
+    setSelectedLessonId(lesson.id);
   }
 
   function setPublishState(status: LessonStatus) {
@@ -415,8 +443,7 @@ export function LessonManagementDashboard() {
   }
 
   async function saveReorder(nextLessons: Lesson[]) {
-    setLessons(nextLessons);
-    const response = await fetch("/api/admin/lessons/reorder", {
+    const reordered = await changeLibrary("/api/admin/lessons/reorder", {
       method: "POST",
       headers: {
         ...authHeaders(),
@@ -430,13 +457,17 @@ export function LessonManagementDashboard() {
           courseId: lesson.courseId,
         })),
       }),
+    }, payload => {
+      if (!Array.isArray(payload.lessons)) return;
+      const received = new Set(payload.lessons.map(lesson => lesson?.id));
+      if (nextLessons.every(lesson => received.has(lesson.id))) return payload.lessons;
     });
-    const payload = (await response.json()) as { lessons?: Lesson[]; error?: string };
-    if (!response.ok || !payload.lessons) {
-      setToast(adminError(isAr, "Reorder failed.", "تعذّر حفظ ترتيب الدروس.", payload.error));
-      return;
-    }
-    setLessons(payload.lessons);
+    if (!reordered) return;
+    setLessons(() => {
+      const queue = autosaveRef.current;
+      if (!queue) return reordered;
+      return queue.merge(reordered.map(value => newestLessonVersion(value, queue.getAcknowledged(value.id))));
+    });
   }
 
   function handleDropOnLesson(targetLesson: Lesson) {
@@ -472,14 +503,19 @@ export function LessonManagementDashboard() {
   async function submitFiles(path: "media" | "import", body: FormData) {
     try {
       const response = await fetch(`/api/admin/${path}`, { method: "POST", headers: authHeaders(), body });
+      const payload = await response.json() as { media?: MediaItem; lessons?: Lesson[]; created?: number; code?: string; error?: string };
+      if (!payload) throw new Error("Missing media response");
+      if (response.status === 503 && payload.code === "LIMITER_UNAVAILABLE") {
+        setToast(isAr ? "رفع الملفات غير متاح مؤقتاً." : "Uploads are temporarily unavailable.");
+        return;
+      }
       if (response.status >= 500) throw new Error("Unconfirmed media change");
-      const payload = await response.json() as { media?: MediaItem; lessons?: Lesson[]; created?: number; error?: string };
       if (response.ok) return payload;
       setToast(path === "media"
         ? adminError(isAr, "Upload failed.", "تعذّر رفع الملف.", payload.error)
         : adminError(isAr, "Import failed.", "تعذّر استيراد الدروس.", payload.error));
     } catch {
-      setToast(isAr ? "تعذّر تأكيد التغيير. راجع الدروس والوسائط قبل إعادة المحاولة." : "The change could not be confirmed. Check lessons and media before retrying.");
+      setToast(unconfirmedChange(isAr));
     }
   }
 
@@ -491,7 +527,7 @@ export function LessonManagementDashboard() {
     const payload = await submitFiles("media", formData);
     if (!payload) return;
     if (!payload.media) {
-      setToast(isAr ? "تعذّر رفع الملف." : "Upload failed.");
+      setToast(unconfirmedChange(isAr));
       return;
     }
 
@@ -520,14 +556,14 @@ export function LessonManagementDashboard() {
     }
   }
 
-  async function runImport(files: FileList) {
+  async function runImport(files: File[]) {
     const formData = new FormData();
-    Array.from(files).forEach((file) => formData.append("files", file));
+    files.forEach((file) => formData.append("files", file));
     formData.set("contentLocale", importContentLocale);
     const payload = await submitFiles("import", formData);
     if (!payload) return;
-    if (!payload.lessons) {
-      setToast(isAr ? "تعذّر استيراد الدروس." : "Import failed.");
+    if (!Array.isArray(payload.lessons) || payload.lessons.length !== files.length) {
+      setToast(unconfirmedChange(isAr));
       return;
     }
     setLessons((current) => [...current, ...payload.lessons!]);
@@ -633,15 +669,15 @@ export function LessonManagementDashboard() {
               </select>
             </div>
             <div className="flex gap-2">
-              <Button size="sm" onClick={createNewLesson}><Plus className="h-4 w-4" />{isAr ? "درس جديد" : "Create"}</Button>
-              <Button size="sm" variant="secondary" onClick={duplicateSelectedLesson}>{isAr ? "نسخ" : "Duplicate"}</Button>
+              <Button size="sm" disabled={changingLibrary} onClick={createNewLesson}><Plus className="h-4 w-4" />{isAr ? "درس جديد" : "Create"}</Button>
+              <Button size="sm" variant="secondary" disabled={changingLibrary || !selectedLesson} onClick={duplicateSelectedLesson}>{isAr ? "نسخ" : "Duplicate"}</Button>
             </div>
 
             <div className="space-y-2">
               {paginatedLessons.map((lesson) => (
                 <div
                   key={lesson.id}
-                  draggable
+                  draggable={!changingLibrary}
                   onDragStart={() => setDragLessonId(lesson.id)}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={() => handleDropOnLesson(lesson)}
@@ -654,7 +690,7 @@ export function LessonManagementDashboard() {
                     <p className="truncate">{lesson.lessonNumber || lesson.order}. {isAr ? lesson.titleAr : lesson.title}</p>
                     <p className="text-xs text-[#9CA3AF]">{categoryLabel(lesson.category || "beginner", isAr)} · {statusLabel(lesson.status || "published", isAr)}</p>
                   </button>
-                  <button type="button" onClick={() => handleDeleteLesson(lesson.id)} aria-label={isAr ? "حذف الدرس" : "Delete lesson"}>
+                  <button type="button" disabled={changingLibrary} onClick={() => handleDeleteLesson(lesson.id)} aria-label={isAr ? "حذف الدرس" : "Delete lesson"}>
                     <Trash2 className="h-4 w-4 text-[#9CA3AF] hover:text-red-300" />
                   </button>
                 </div>
@@ -1018,7 +1054,7 @@ export function LessonManagementDashboard() {
                         multiple
                         onChange={(event) => {
                           if (event.target.files?.length) {
-                            void runImport(event.target.files);
+                            void runImport(Array.from(event.target.files));
                             event.currentTarget.value = "";
                           }
                         }}

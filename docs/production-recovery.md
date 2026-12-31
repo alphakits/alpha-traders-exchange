@@ -55,8 +55,12 @@ arrived after the cutoff.
 
 The Academy dashboard's Backup action exports the current lesson list only.
 It is not a database or media backup. A failed content read is not an empty
-library; retry the read after service recovers. If an upload, removal or import
-is unconfirmed, check both the library and stored objects before acting again.
+library; retry the read after service recovers. Keep unsaved edits open. If a
+change is unconfirmed, check the saved revision, history and any stored objects
+in a separate view before acting again. Import validates files before uploading,
+but storage and lesson changes are not one transaction: a service interruption
+can leave part of a batch committed. Never upload the entire folder again
+without comparing individual items.
 The editor's publication status is separate from the packaged student catalog
 in `src/lib/content.ts`. Verify the approved lesson list and access rules on web
 and mobile independently. Do not copy historical editor records into student

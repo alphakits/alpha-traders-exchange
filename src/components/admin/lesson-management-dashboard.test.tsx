@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Lesson } from "@/types/academy";
+import draftLessons from "@/data/lessons.json";
 import { LessonManagementDashboard } from "./lesson-management-dashboard";
 
 vi.mock("next-intl", () => ({ useLocale: () => "en" }));
@@ -46,6 +47,84 @@ it("uses the same admin headers for a backup and never downloads an unavailable 
     headers: expect.objectContaining({ "x-admin-key": "synthetic-editor" }), cache: "no-store",
   }));
   expect(screen.getByText(/could not download/i)).toBeTruthy();
+});
+
+it("does not submit Create twice or show provider details when the outcome is uncertain", async () => {
+  const result = Promise.withResolvers<Response>();
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ lessons: [], courses: [], media: [], versions: [], analytics: null }))
+    .mockReturnValue(result.promise);
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<LessonManagementDashboard />); });
+  const create = screen.getByRole("button", { name: "Create" });
+  act(() => { create.click(); create.click(); });
+  await act(async () => { result.resolve(Response.json({ error: "private provider failure" }, { status: 503 })); });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(/private provider/)).toBeNull();
+  expect(screen.getByText(/could not be confirmed/i)).toBeTruthy();
+});
+
+it("keeps the last confirmed lesson order and in-progress edits after a failed reorder", async () => {
+  vi.useFakeTimers();
+  const lessons = draftLessons.slice(0, 2).map((lesson, index) => ({
+    ...lesson, lessonNumber: index + 1, title: index ? "Second lesson" : "First lesson",
+  }));
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ lessons, courses: [], media: [], versions: [], analytics: null }))
+    .mockResolvedValueOnce(Response.json({ error: "private provider failure" }, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<LessonManagementDashboard />); });
+  fireEvent.change(screen.getByLabelText("English title"), { target: { value: "Edited title" } });
+  fireEvent.dragStart(screen.getByText("1. Edited title").closest("[draggable]")!);
+  await act(async () => { fireEvent.drop(screen.getByText("2. Second lesson").closest("[draggable]")!); });
+  expect(fetch).toHaveBeenLastCalledWith("/api/admin/lessons/reorder", expect.objectContaining({ method: "POST" }));
+  expect(screen.getByText("1. Edited title")).toBeTruthy();
+  expect(screen.getByText("2. Second lesson")).toBeTruthy();
+  expect(screen.getByText(/could not be confirmed/i)).toBeTruthy();
+});
+
+it("retains unsaved edits when an acknowledged reorder arrives after typing", async () => {
+  vi.useFakeTimers();
+  const lessons = draftLessons.slice(0, 2).map((lesson, index) => ({ ...lesson, title: `Draft ${index}` }));
+  const result = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ lessons, courses: [], media: [], versions: [], analytics: null }))
+    .mockReturnValueOnce(result.promise));
+  await act(async () => { render(<LessonManagementDashboard />); });
+  fireEvent.dragStart(screen.getByText(/\. Draft 0$/).closest("[draggable]")!);
+  fireEvent.drop(screen.getByText(/\. Draft 1$/).closest("[draggable]")!);
+  fireEvent.change(screen.getByLabelText("English title"), { target: { value: "Edit after drop" } });
+  await act(async () => { result.resolve(Response.json({ lessons: lessons.toReversed() })); });
+  expect(screen.getByDisplayValue("Edit after drop")).toBeTruthy();
+  expect(screen.getByText(/\. Draft 1$/).compareDocumentPosition(screen.getByText(/\. Edit after drop$/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("bounds a stalled deletion without replaying or clearing the lesson", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("confirm", () => true);
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ lessons: draftLessons.slice(0, 1), courses: [], media: [], versions: [], analytics: null }))
+    .mockReturnValueOnce(new Promise(() => {}));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<LessonManagementDashboard />); });
+  fireEvent.click(screen.getByRole("button", { name: "Delete lesson" }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(screen.getByText(/could not be confirmed/i)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Delete lesson" }).hasAttribute("disabled")).toBe(false);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("checks the import count against the original selection after the file input resets", async () => {
+  const result = Promise.withResolvers<Response>();
+  const files = [new File(["%PDF-1.7"], "first.pdf"), new File(["%PDF-1.7"], "second.pdf")];
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ lessons: draftLessons.slice(0, 1), courses: [], media: [], versions: [], analytics: null }))
+    .mockReturnValueOnce(result.promise));
+  await act(async () => { render(<LessonManagementDashboard />); });
+  fireEvent.change(screen.getByLabelText("Bulk Import Folder"), { target: { files } });
+  files.length = 0;
+  await act(async () => { result.resolve(Response.json({ lessons: draftLessons.slice(1, 3), created: 2 })); });
+  expect(screen.getByText("Imported 2 lessons.")).toBeTruthy();
 });
 
 it("publishes with the acknowledged version before its saved display catches up", async () => {

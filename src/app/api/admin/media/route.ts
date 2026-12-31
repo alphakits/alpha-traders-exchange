@@ -1,9 +1,9 @@
-import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, adminContentLimitFailure, privateAdminResponse } from "@/lib/admin-response";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminIdentity } from "@/lib/admin-auth";
 import { addMediaItem, inferMediaType, InvalidMediaUpload, readMediaLibrary, removeMediaItem, saveUploadedFile, validateUpload } from "@/lib/admin-store";
-import { checkSharedRateLimit, createRateLimitResponse } from "@/lib/rate-limit";
+import { checkSharedRateLimit } from "@/lib/rate-limit";
 import type { MediaProvider } from "@/types/admin";
 
 export async function GET(request: NextRequest) {
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
   try {
     const identity = await resolveAdminIdentity(request);
     const rate = await checkSharedRateLimit({ headers: request.headers, key: "admin:media-upload", identifier: identity.actor, maxRequests: 20, windowMs: 60 * 60_000 });
-    if (!rate.allowed) return privateAdminResponse(createRateLimitResponse(rate.retryAfterSeconds));
+    if (!rate.allowed) return adminContentLimitFailure(rate);
     const formData = await request.formData();
     const file = formData.get("file");
     if (!(file instanceof File)) {

@@ -1,6 +1,6 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
 import { deleteLesson, LessonConflictError, setLessonStatus, updateLesson } from "@/lib/admin-store";
 import type { LessonStatus } from "@/types/academy";
 
@@ -8,7 +8,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   try {
     const identity = await resolveAdminIdentity(request);
     const { id } = await params;
-    const body = (await request.json()) as { lesson?: unknown };
+    const body: { lesson?: unknown } | null = await request.json().catch(() => null);
     if (!body || !body.lesson || typeof body.lesson !== "object" || Array.isArray(body.lesson)) {
       return privateAdminResponse(NextResponse.json({ error: "Lesson changes must be an object." }, { status: 400 }));
     }
@@ -27,7 +27,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return privateAdminResponse(NextResponse.json({ lesson }));
   } catch (error) {
     if (error instanceof LessonConflictError) return privateAdminResponse(NextResponse.json({ error: error.message, currentLesson: error.currentLesson }, { status: 409 }));
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to update lesson." }, { status: adminErrorStatus(error) }));
+    return adminContentFailure(error, "update");
   }
 }
 
@@ -38,6 +38,6 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     await deleteLesson(id, identity.role);
     return privateAdminResponse(NextResponse.json({ ok: true }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to delete lesson." }, { status: adminErrorStatus(error) }));
+    return adminContentFailure(error, "delete");
   }
 }

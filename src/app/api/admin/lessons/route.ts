@@ -1,6 +1,6 @@
 import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
 import { createLesson, readLessons, searchLessons } from "@/lib/admin-store";
 import type { LessonCategory, LessonStatus } from "@/types/academy";
 
@@ -24,10 +24,16 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const identity = await resolveAdminIdentity(request);
-    const body = (await request.json()) as { lesson: Record<string, unknown> };
-    const lesson = await createLesson((body.lesson || {}) as never, identity.role);
+    const body: { lesson?: unknown } | null = await request.json().catch(() => null);
+    if (!body?.lesson || typeof body.lesson !== "object" || Array.isArray(body.lesson)) {
+      return privateAdminResponse(NextResponse.json({ error: "Lesson changes must be an object." }, { status: 400 }));
+    }
+    if ("status" in body.lesson && body.lesson.status !== "draft" && body.lesson.status !== "published") {
+      return privateAdminResponse(NextResponse.json({ error: "Invalid lesson status." }, { status: 400 }));
+    }
+    const lesson = await createLesson(body.lesson, identity.role);
     return privateAdminResponse(NextResponse.json({ lesson }, { status: 201 }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to create lesson." }, { status: adminErrorStatus(error) }));
+    return adminContentFailure(error, "create");
   }
 }
