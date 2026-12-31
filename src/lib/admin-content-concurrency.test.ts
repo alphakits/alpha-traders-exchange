@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/postgres-runtime", () => ({ getRuntimePostgresPool: () => null }));
-import { addMediaItem, createLesson, duplicateLesson, readLessons, readMediaLibrary, readVersions, setLessonStatus, updateLesson } from "./admin-store";
+const storage = vi.hoisted(() => ({ remove: vi.fn() }));
+vi.mock("@/lib/supabase-admin", () => ({
+  createSupabaseAdminClient: () => ({ storage: { from: () => storage } }),
+  getAdminMediaBucket: () => "fixture",
+}));
+import { addMediaItem, createLesson, duplicateLesson, readLessons, readMediaLibrary, readVersions, removeMediaItem, setLessonStatus, updateLesson } from "./admin-store";
 import { getAdminContentRepository } from "./admin-content-repository";
 
 beforeEach(() => {
@@ -58,5 +63,21 @@ describe("owner content concurrent edits", () => {
     const media = await readMediaLibrary();
     expect(media).toHaveLength(1);
     expect(media[0].usedByLessonIds.sort()).toEqual(["first", "second"]);
+  });
+  it("retains uploads committed while storage confirms removal of another item", async () => {
+    const base = { type: "pdf" as const, provider: "supabase" as const, name: "Fixture" };
+    const first = await addMediaItem({ ...base, url: "/first.pdf", storageKey: "first.pdf" });
+    storage.remove.mockImplementationOnce(async () => {
+      await addMediaItem({ ...base, url: "/second.pdf", storageKey: "second.pdf" });
+      return { error: null };
+    });
+    await removeMediaItem(first.id);
+    expect((await readMediaLibrary()).map(item => item.url)).toEqual(["/second.pdf"]);
+  });
+  it("retains the media record if storage does not confirm removal", async () => {
+    const first = await addMediaItem({ type: "pdf", provider: "supabase", name: "Fixture", url: "/first.pdf", storageKey: "first.pdf" });
+    storage.remove.mockResolvedValueOnce({ error: { message: "controlled outage" } });
+    await expect(removeMediaItem(first.id)).rejects.toThrow();
+    expect(await readMediaLibrary()).toEqual([first]);
   });
 });

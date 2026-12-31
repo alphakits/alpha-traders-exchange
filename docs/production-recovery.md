@@ -48,6 +48,11 @@ it simulates corruption and must never target a real backup or customer database
 Do not overwrite production with an old snapshot or replace transactions that
 arrived after the cutoff.
 
+The Academy dashboard's Backup action exports the current lesson list only.
+It is not a database or media backup. A failed content read is not an empty
+library; retry the read after service recovers. If an upload, removal or import
+is unconfirmed, check both the library and stored objects before acting again.
+
 ## Owner reconciliation
 
 Run `docs/sql/exchange-recovery-review.sql` in a **fresh**, authorized read-only
@@ -95,8 +100,10 @@ sign-off and the normal audited workflow for any subsequent action.
 
 - Review every required CI job and approval against the actual release head.
   Verify all five version, name and statement digests against
-  `scripts/production-fee-operator/expected.json` and separately check installed
-  schema compatibility. Do **not** run the pre-deploy operator as a diagnostic:
+  `scripts/production-fee-operator/expected.json` (the embedded statements, not
+  the enclosing source files). Separately verify the three later carry-ledger
+  receipts and installed schema checks in `scripts/production-fee-operator/installed-checks.sql`.
+  Do **not** run the pre-deploy operator as a diagnostic:
   absent receipts can trigger writes. Stop on absent, partial or conflicting
   history until the backup, restore, migration and rollback plan are approved.
 - Promote only through the approved hosting workflow. Preserve authentication,

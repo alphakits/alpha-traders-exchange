@@ -18,6 +18,36 @@ vi.mock("@/lib/queued-autosave", async importOriginal => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); capture.enqueue.mockClear(); capture.deferSavedDisplay = false; capture.savedDisplay = []; });
 
+it("retries unavailable content in place without presenting an empty editor or raw provider error", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response("controlled provider failure", { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ lessons: [], courses: [], media: [], versions: [], analytics: null }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<LessonManagementDashboard />); });
+  expect(screen.getByRole("alert").textContent).toMatch(/temporarily unavailable/i);
+  expect(screen.queryByText(/controlled provider/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Create" })).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("uses the same admin headers for a backup and never downloads an unavailable response", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ error: "Unauthorized admin access." }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ lessons: [], courses: [], media: [], versions: [], analytics: null }))
+    .mockResolvedValueOnce(new Response("controlled provider failure", { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<LessonManagementDashboard />); });
+  await act(async () => { fireEvent.change(screen.getByPlaceholderText("ADMIN_ACCESS_KEY"), { target: { value: "synthetic-editor" } }); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Backup" })); });
+  expect(fetch).toHaveBeenLastCalledWith("/api/admin/export?format=backup", expect.objectContaining({
+    headers: expect.objectContaining({ "x-admin-key": "synthetic-editor" }), cache: "no-store",
+  }));
+  expect(screen.getByText(/could not download/i)).toBeTruthy();
+});
+
 it("publishes with the acknowledged version before its saved display catches up", async () => {
   vi.useFakeTimers();
   capture.deferSavedDisplay = true;

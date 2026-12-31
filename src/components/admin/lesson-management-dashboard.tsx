@@ -9,7 +9,7 @@ import { AlertCircle, CheckCircle2, Download, FileUp, GripVertical, Loader2, Plu
 import { useLocale } from "next-intl";
 import type { Lesson, LessonCategory, LessonStatus, QuizQuestion, UserRole, VideoProvider } from "@/types/academy";
 import type { AdminAnalytics, LessonVersion, MediaItem } from "@/types/admin";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -139,7 +139,8 @@ export function LessonManagementDashboard() {
   const isAr = locale === "ar";
   const [role, setRole] = useState<UserRole>("admin");
   const [adminKey, setAdminKey] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "denied" | "unavailable">("loading");
+  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [saveConflicts, setSaveConflicts] = useState<Record<string, Lesson>>({});
@@ -228,31 +229,38 @@ export function LessonManagementDashboard() {
     return () => { queue.dispose(); if (autosaveRef.current === queue) autosaveRef.current = null; };
   }, []);
 
-  const fetchBootstrap = useCallback(async () => {
-    setLoading(true);
-    const response = await fetch("/api/admin/bootstrap", {
-      headers: authHeaders(),
-      cache: "no-store",
-    });
-    const payload = (await response.json()) as BootstrapPayload & { error?: string };
-    if (!response.ok) {
-      throw new Error(adminError(isAr, "Failed to load admin data.", "تعذّر تحميل بيانات لوحة الإدارة.", payload.error));
-    }
-    setLessons(() => autosaveRef.current?.merge(payload.lessons) ?? payload.lessons);
-    setMedia(payload.media);
-    setVersions(payload.versions);
-    setAnalytics(payload.analytics);
-    setCourses(payload.courses);
-    setSelectedLessonId((current) => current || payload.lessons[0]?.id || null);
-    setLoading(false);
-  }, [authHeaders, isAr]);
-
   useEffect(() => {
-    void fetchBootstrap().catch((error) => {
-      setToast(isAr ? "تعذّر تحميل بيانات لوحة الإدارة." : error instanceof Error ? error.message : "Failed to load.");
-      setLoading(false);
-    });
-  }, [fetchBootstrap, isAr, setToast]);
+    const controller = new AbortController();
+    let current = true;
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    setLoadState("loading");
+    async function load() {
+      const response = await fetch("/api/admin/bootstrap", {
+        headers: authHeaders(), cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) {
+        if (current) setLoadState(response.status === 401 || response.status === 403 ? "denied" : "unavailable");
+        return;
+      }
+      const payload = (await response.json()) as BootstrapPayload;
+      if (!current) return;
+      if (![payload.lessons, payload.media, payload.versions, payload.courses].every(Array.isArray)) {
+        setLoadState("unavailable");
+        return;
+      }
+      setLessons(() => autosaveRef.current?.merge(payload.lessons) ?? payload.lessons);
+      setMedia(payload.media);
+      setVersions(payload.versions);
+      setAnalytics(payload.analytics);
+      setCourses(payload.courses);
+      setSelectedLessonId(id => id || payload.lessons[0]?.id || null);
+      setLoadState("ready");
+    }
+    void load().catch(() => {
+      if (current) setLoadState("unavailable");
+    }).finally(() => window.clearTimeout(timeout));
+    return () => { current = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [authHeaders, reload]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -268,7 +276,31 @@ export function LessonManagementDashboard() {
     if (!importInputRef.current) return;
     importInputRef.current.setAttribute("webkitdirectory", "");
     importInputRef.current.setAttribute("directory", "");
-  }, []);
+  }, [loadState]);
+
+  async function downloadLessons(format: "json" | "csv" | "backup") {
+    try {
+      const response = await fetch(`/api/admin/export?format=${format}`, {
+        headers: authHeaders(), cache: "no-store", redirect: "error",
+      });
+      const type = format === "csv" ? "text/csv" : "application/json";
+      if (!response.ok || !response.headers.get("content-type")?.startsWith(type)
+        || !response.headers.get("content-disposition")?.startsWith("attachment;")) {
+        throw new Error("Export unavailable");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `alpha-traders-${format === "backup" ? "backup" : "lessons"}-${Date.now()}.${format === "csv" ? "csv" : "json"}`;
+        link.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      setToast(isAr ? "تعذّر تنزيل الدروس. تحقّق من صلاحياتك وأعد المحاولة." : "Could not download lessons. Check your access and try again.");
+    }
+  }
 
   function getCurrentSelectedLesson() {
     if (!selectedLesson) return null;
@@ -437,19 +469,29 @@ export function LessonManagementDashboard() {
     void saveReorder(normalized);
   }
 
+  async function submitFiles(path: "media" | "import", body: FormData) {
+    try {
+      const response = await fetch(`/api/admin/${path}`, { method: "POST", headers: authHeaders(), body });
+      if (response.status >= 500) throw new Error("Unconfirmed media change");
+      const payload = await response.json() as { media?: MediaItem; lessons?: Lesson[]; created?: number; error?: string };
+      if (response.ok) return payload;
+      setToast(path === "media"
+        ? adminError(isAr, "Upload failed.", "تعذّر رفع الملف.", payload.error)
+        : adminError(isAr, "Import failed.", "تعذّر استيراد الدروس.", payload.error));
+    } catch {
+      setToast(isAr ? "تعذّر تأكيد التغيير. راجع الدروس والوسائط قبل إعادة المحاولة." : "The change could not be confirmed. Check lessons and media before retrying.");
+    }
+  }
+
   async function uploadMedia(file: File, lessonId: string, target: "thumbnail" | "video" | "pdf") {
     const formData = new FormData();
     formData.set("file", file);
     formData.set("lessonId", lessonId);
     formData.set("provider", "supabase");
-    const response = await fetch("/api/admin/media", {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const payload = (await response.json()) as { media?: MediaItem; error?: string };
-    if (!response.ok || !payload.media) {
-      setToast(adminError(isAr, "Upload failed.", "تعذّر رفع الملف.", payload.error));
+    const payload = await submitFiles("media", formData);
+    if (!payload) return;
+    if (!payload.media) {
+      setToast(isAr ? "تعذّر رفع الملف." : "Upload failed.");
       return;
     }
 
@@ -482,14 +524,10 @@ export function LessonManagementDashboard() {
     const formData = new FormData();
     Array.from(files).forEach((file) => formData.append("files", file));
     formData.set("contentLocale", importContentLocale);
-    const response = await fetch("/api/admin/import", {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const payload = (await response.json()) as { created?: number; lessons?: Lesson[]; error?: string };
-    if (!response.ok || !payload.lessons) {
-      setToast(adminError(isAr, "Import failed.", "تعذّر استيراد الدروس.", payload.error));
+    const payload = await submitFiles("import", formData);
+    if (!payload) return;
+    if (!payload.lessons) {
+      setToast(isAr ? "تعذّر استيراد الدروس." : "Import failed.");
       return;
     }
     setLessons((current) => [...current, ...payload.lessons!]);
@@ -513,19 +551,8 @@ export function LessonManagementDashboard() {
     patchSelectedLesson({ quiz: [...selectedLesson.quiz, newQuestion] });
   }
 
-  if (loading) {
-    return (
-      <section className="section-container page-shell">
-        <div className="flex items-center gap-2 text-sm text-[#9CA3AF]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {isAr ? "جاري تحميل لوحة الإدارة..." : "Loading admin dashboard..."}
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <section className="section-container page-shell">
+  const header = (
+    <>
       <h1 className="page-title">{isAr ? "لوحة الإدارة" : "Admin Dashboard"}</h1>
       <p className="page-subtitle">{isAr ? "إدارة كاملة للدروس والوسائط والاختبارات بدون تعديل ملفات JSON يدوياً." : "Full lesson/media/quiz management without manual JSON editing."}</p>
 
@@ -540,12 +567,38 @@ export function LessonManagementDashboard() {
             </div>
             <div className="md:col-span-2">
               <label className="mb-1 block text-xs text-[#9CA3AF]">{isAr ? "مفتاح الإدارة (اختياري)" : "Admin key (optional)"}</label>
-              <Input value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder={isAr ? "ADMIN_ACCESS_KEY" : "ADMIN_ACCESS_KEY"} />
+              <Input type="password" value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder="ADMIN_ACCESS_KEY" />
             </div>
           </div>
         </CardContent>
       </Card>
+    </>
+  );
 
+  if (loadState !== "ready") {
+    return (
+      <section className="section-container page-shell">
+        {header}
+        {loadState === "loading" ? (
+          <div role="status" className="mt-4 flex items-center gap-2 text-sm text-[#9CA3AF]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {isAr ? "جاري تحميل لوحة الإدارة..." : "Loading admin dashboard..."}
+          </div>
+        ) : (
+          <div role="alert" className="mt-4 space-y-3 rounded-xl border border-amber-400/40 p-4 text-sm">
+            <p>{loadState === "denied"
+              ? (isAr ? "تحقّق من تسجيل الدخول ومفتاح الإدارة." : "Check your sign-in and admin key.")
+              : (isAr ? "بيانات الأكاديمية غير متاحة مؤقتاً." : "Academy data is temporarily unavailable.")}</p>
+            <Button type="button" size="sm" onClick={() => setReload(value => value + 1)}>{isAr ? "إعادة المحاولة" : "Retry"}</Button>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section className="section-container page-shell">
+      {header}
       {analytics ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Card><CardContent className="pt-6"><p className="text-xs text-[#9CA3AF]">{isAr ? "إجمالي الدروس" : "Total Lessons"}</p><p className="mt-2 text-2xl font-semibold">{analytics.totalLessons}</p></CardContent></Card>
@@ -1028,15 +1081,15 @@ export function LessonManagementDashboard() {
               <CardTitle className="text-lg">{isAr ? "التصدير والنسخ الاحتياطي" : "Export & Backup"}</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
-              <a href="/api/admin/export?format=json" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm", variant: "secondary" })}>
+              <Button size="sm" variant="secondary" onClick={() => downloadLessons("json")}>
                 <Download className="h-4 w-4" />JSON
-              </a>
-              <a href="/api/admin/export?format=csv" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm", variant: "secondary" })}>
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => downloadLessons("csv")}>
                 <Download className="h-4 w-4" />CSV
-              </a>
-              <a href="/api/admin/export?format=backup" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })}>
+              </Button>
+              <Button size="sm" onClick={() => downloadLessons("backup")}>
                 <Download className="h-4 w-4" />{isAr ? "نسخة احتياطية" : "Backup"}
-              </a>
+              </Button>
             </CardContent>
           </Card>
 

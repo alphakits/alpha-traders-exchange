@@ -1,4 +1,4 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import { NextRequest, NextResponse } from "next/server";
 import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
 import { createLesson, readLessons, searchLessons } from "@/lib/admin-store";
@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
     });
     return privateAdminResponse(NextResponse.json({ lessons: filtered }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to read lessons." }, { status: 401 }));
+    return adminContentFailure(error, "lessons");
   }
 }
 

@@ -4,10 +4,14 @@ import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(), readLessons: vi.fn(), readMedia: vi.fn(), readVersions: vi.fn(),
+  upload: vi.fn(), addMedia: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ getCurrentSessionUser: mocks.session }));
-vi.mock("@/lib/admin-store", () => ({
+vi.mock("@/lib/rate-limit", () => ({ checkSharedRateLimit: async () => ({ allowed: true }) }));
+vi.mock("@/lib/admin-store", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/admin-store")>(),
   readLessons: mocks.readLessons, readMediaLibrary: mocks.readMedia, readVersions: mocks.readVersions,
+  saveUploadedFile: mocks.upload, addMediaItem: mocks.addMedia,
   buildAnalytics: () => ({ totalLessons: 1 }),
   searchLessons: (lessons: unknown[]) => lessons,
   toCsv: () => "id,title\nprivate-lesson,Private draft\n",
@@ -15,7 +19,8 @@ vi.mock("@/lib/admin-store", () => ({
 
 import { GET as bootstrap } from "@/app/api/admin/bootstrap/route";
 import { GET as lessons } from "@/app/api/admin/lessons/route";
-import { GET as media } from "@/app/api/admin/media/route";
+import { GET as media, POST as upload } from "@/app/api/admin/media/route";
+import { POST as importLessons } from "@/app/api/admin/import/route";
 import { GET as versions } from "@/app/api/admin/versions/route";
 import { GET as exportLessons } from "@/app/api/admin/export/route";
 
@@ -58,6 +63,53 @@ describe("academy admin response privacy", () => {
     expectPrivate(response);
     expect(await response.json()).toBeTruthy();
   });
+
+  it.each(reads)("distinguishes a session outage from denied %s access", async (path, get) => {
+    mocks.session.mockRejectedValueOnce(new Error("controlled provider failure"));
+    const response = await get(new NextRequest(`https://example.test/api/admin/${path}`));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBeTruthy();
+    expectPrivate(response);
+    expect(await response.text()).not.toContain("controlled provider");
+    expect(mocks.readLessons).not.toHaveBeenCalled();
+    expect(mocks.readMedia).not.toHaveBeenCalled();
+    expect(mocks.readVersions).not.toHaveBeenCalled();
+  });
+
+  it.each(reads)("reports a failed %s read without exporting an error or returning a false empty result", async (path, get) => {
+    const read = path === "versions" ? mocks.readVersions : path === "media" ? mocks.readMedia : mocks.readLessons;
+    read.mockRejectedValueOnce(new Error("controlled database failure"));
+    const request = new NextRequest(`https://example.test/api/admin/${path}`);
+    const response = await get(request);
+    expect(response.status).toBe(503);
+    expectPrivate(response);
+    expect(response.headers.has("content-disposition")).toBe(false);
+    expect(await response.json()).toEqual({ error: "Academy data is temporarily unavailable." });
+    expect((await get(request)).status).toBe(200);
+  });
+
+  it.each([["media", upload, "file"], ["import", importLessons, "files"]] as const)(
+    "distinguishes invalid %s content from an unconfirmed storage write without replaying it",
+    async (path, post, field) => {
+      const request = (content: string) => {
+        const body = new FormData();
+        body.append(field, new File([content], "lesson.pdf"));
+        return new NextRequest(`https://example.test/api/admin/${path}`, { method: "POST", body });
+      };
+      const invalid = await post(request("not a PDF"));
+      expect(invalid.status).toBe(400);
+      expectPrivate(invalid);
+      expect(mocks.upload).not.toHaveBeenCalled();
+      mocks.upload.mockRejectedValueOnce(new Error("controlled storage failure"));
+      const outage = await post(request("%PDF-1.7"));
+      expect(outage.status).toBe(503);
+      expectPrivate(outage);
+      expect(outage.headers.has("retry-after")).toBe(false);
+      expect(await outage.json()).toEqual({ error: "The change could not be confirmed. Check lessons and media before retrying." });
+      expect(mocks.upload).toHaveBeenCalledTimes(1);
+      expect(mocks.addMedia).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["csv", "backup", "json"])("preserves the %s export while preventing cached copies", async format => {
     const response = await exportLessons(new NextRequest(`https://example.test/api/admin/export?format=${format}`));

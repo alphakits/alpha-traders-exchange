@@ -437,7 +437,14 @@ export async function removeMediaItem(mediaId: string) {
     }
   }
 
-  await writeMediaLibrary(items.filter((item) => item.id !== mediaId));
+  // Storage I/O must not hold the content lock or overwrite uploads made while it was pending.
+  await mutateAdminContent(async () => {
+    const current = await readMediaLibrary();
+    const match = current.find(item => item.id === mediaId);
+    if (!match) return;
+    if (!isDeepStrictEqual(match, target)) throw new Error("Media changed during removal.");
+    await writeMediaLibrary(current.filter(item => item.id !== mediaId));
+  });
 }
 
 export function inferMediaType(fileName: string): MediaType {
@@ -470,9 +477,11 @@ export async function saveUploadedFile(bytes: Buffer, fileName: string, mimeType
   };
 }
 
+export class InvalidMediaUpload extends Error {}
+
 export function validateUpload(fileName: string, size: number, bytes: Buffer) {
   if (size > 150 * 1024 * 1024) {
-    throw new Error("Upload exceeds maximum allowed size (150MB).");
+    throw new InvalidMediaUpload("Upload exceeds maximum allowed size (150MB).");
   }
   const ext = path.extname(fileName).toLowerCase();
   const types: Record<string, ValidatedUploadType | "application/json" | "text/csv"> = {
@@ -483,12 +492,12 @@ export function validateUpload(fileName: string, size: number, bytes: Buffer) {
   };
   const mimeType = types[ext];
   if (!mimeType) {
-    throw new Error("Unsupported file type.");
+    throw new InvalidMediaUpload("Unsupported file type.");
   }
   const valid = mimeType === "application/json" || mimeType === "text/csv"
     ? validateTextUploadContent(bytes, mimeType)
     : validateUploadContent(bytes, mimeType);
-  if (!valid) throw new Error("File content does not match the allowed format.");
+  if (!valid) throw new InvalidMediaUpload("File content does not match the allowed format.");
   return mimeType;
 }
 

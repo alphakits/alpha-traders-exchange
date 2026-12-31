@@ -1,8 +1,8 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
-import { addMediaItem, appendVersion, createLesson, inferMediaType, saveUploadedFile, validateUpload } from "@/lib/admin-store";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
+import { addMediaItem, appendVersion, createLesson, inferMediaType, InvalidMediaUpload, saveUploadedFile, validateUpload } from "@/lib/admin-store";
 import { checkSharedRateLimit, createRateLimitResponse } from "@/lib/rate-limit";
 import type { Lesson } from "@/types/academy";
 
@@ -95,6 +95,7 @@ export async function POST(request: NextRequest) {
       lessons: createdLessons,
     }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to import lessons." }, { status: adminErrorStatus(error) }));
+    if (error instanceof InvalidMediaUpload) return privateAdminResponse(NextResponse.json({ error: error.message }, { status: 400 }));
+    return adminContentFailure(error, "import");
   }
 }

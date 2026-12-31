@@ -1,8 +1,8 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
-import { addMediaItem, inferMediaType, readMediaLibrary, removeMediaItem, saveUploadedFile, validateUpload } from "@/lib/admin-store";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
+import { addMediaItem, inferMediaType, InvalidMediaUpload, readMediaLibrary, removeMediaItem, saveUploadedFile, validateUpload } from "@/lib/admin-store";
 import { checkSharedRateLimit, createRateLimitResponse } from "@/lib/rate-limit";
 import type { MediaProvider } from "@/types/admin";
 
@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
     const items = await readMediaLibrary();
     return privateAdminResponse(NextResponse.json({ items }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to load media library." }, { status: 401 }));
+    return adminContentFailure(error, "media");
   }
 }
 
@@ -44,7 +44,8 @@ export async function POST(request: NextRequest) {
     });
     return privateAdminResponse(NextResponse.json({ media }, { status: 201 }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to upload media." }, { status: adminErrorStatus(error) }));
+    if (error instanceof InvalidMediaUpload) return privateAdminResponse(NextResponse.json({ error: error.message }, { status: 400 }));
+    return adminContentFailure(error, "upload");
   }
 }
 
@@ -59,6 +60,6 @@ export async function DELETE(request: NextRequest) {
     await removeMediaItem(mediaId);
     return privateAdminResponse(NextResponse.json({ ok: true }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to remove media." }, { status: adminErrorStatus(error) }));
+    return adminContentFailure(error, "remove");
   }
 }

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { Lesson } from "../src/types/academy";
 
@@ -20,6 +21,26 @@ async function saved(page: Page, id: string) {
 for (const locale of ["en", "ar"] as const) for (const width of [390, 1440]) test.describe(`${locale} at ${width}px`, () => {
   const isAr = locale === "ar";
   test.beforeEach(async ({ page }) => { await owner(page); await page.setViewportSize({ width, height: width < 600 ? 844 : 936 }); });
+
+  test(`owner recovers from a content outage and downloads the saved lessons (${locale})`, async ({ page }, info) => {
+    const lesson = await create(page, `audit-editor-export-${locale}-${width}-${info.retry}`);
+    await page.route("**/api/admin/bootstrap", route => route.fulfill({ status: 503, body: "Controlled outage" }), { times: 1 });
+    await page.goto(`/${locale}/admin`);
+    const retry = page.getByRole("button", { name: isAr ? "إعادة المحاولة" : "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("Controlled outage")).toHaveCount(0);
+    const backup = page.getByRole("button", { name: isAr ? "نسخة احتياطية" : "Backup", exact: true });
+    await expect(backup).toHaveCount(0);
+    await retry.click();
+    await expect(backup).toBeVisible();
+    const downloading = page.waitForEvent("download");
+    await backup.click();
+    const download = await downloading;
+    expect(await download.failure()).toBeNull();
+    const data = JSON.parse(await readFile(await download.path(), "utf8"));
+    expect(data.version).toBe(1);
+    expect(data.lessons).toContainEqual(expect.objectContaining({ id: lesson.id, title: lesson.title, status: "draft" }));
+  });
 
   test(`owner preserves edits across selection changes and publishes the edited draft (${locale})`, async ({ page }, info) => {
     const prefix = `audit-editor-switch-${locale}-${width}-${info.retry}`;
