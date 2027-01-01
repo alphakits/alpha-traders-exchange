@@ -35,9 +35,9 @@ function schedule(source: string, country: string, url: string, title: string, a
   return { id, source, country, url, title: title.slice(0, 256), at, major };
 }
 
-function snapshot(rows: Scheduled[]) {
+function snapshot(rows: Scheduled[], horizonDays = 35) {
   const now = Date.now();
-  const recent = rows.filter(r => Date.parse(r.at) >= now - 7 * day && Date.parse(r.at) < now + 35 * day);
+  const recent = rows.filter(r => Date.parse(r.at) >= now - 7 * day && Date.parse(r.at) < now + horizonDays * day);
   if (!recent.length) throw new Error("Missing or stale calendar");
   return Array.from(new Map(recent.map(row => [row.id, row])).values());
 }
@@ -131,7 +131,8 @@ function rbaEvents(html: string) {
     const major = /speech|monetary policy|conference|interview|cash rate/i.test(title + " " + article[1]);
     rows.push(schedule(rba, "AU", id ? rbaUrl + "#" + id : rbaUrl, title.slice(0, 230) + " · Source: RBA " + stamp.slice(0, 4), new Date(stamp).toISOString(), major));
   }
-  return snapshot(rows);
+  // The RBA can go more than five weeks without a timed release over the summer break.
+  return snapshot(rows, 42);
 }
 
 function bojEvents(html: string) {
