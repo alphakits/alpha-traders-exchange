@@ -12,14 +12,24 @@ export function PageSectionNavigation() {
 
   useEffect(() => {
     let frame: number | undefined;
+    let requestTimer: number | undefined;
     const interactionEvents = ["pointerdown", "keydown", "wheel", "touchmove", "focusin"] as const;
     const cancelInitialRestore = (event?: Event) => {
       // A router may refocus the initiating header or focus the requested
       // section before this frame. Neither cancels that explicit request.
       if (event?.type === "focusin" && isPageSectionNavigationFocus(event.target)) return;
       if (frame !== undefined) window.cancelAnimationFrame(frame);
+      if (requestTimer !== undefined) window.clearTimeout(requestTimer);
       frame = undefined;
+      requestTimer = undefined;
       for (const event of interactionEvents) document.removeEventListener(event, cancelInitialRestore, true);
+    };
+    const restoreRequest = () => {
+      const id = consumePageSectionNavigationRequest();
+      if (!id) return false;
+      cancelInitialRestore();
+      revealPageSection(id);
+      return true;
     };
     const revealHash = () => {
       cancelInitialRestore();
@@ -31,18 +41,19 @@ export function PageSectionNavigation() {
     // a workspace action while its dynamically loaded target is mounting.
     // Actual hash/history changes still cancel an obsolete pending section.
     frame = window.requestAnimationFrame(() => {
+      if (restoreRequest()) return;
       cancelInitialRestore();
-      const requestedSection = consumePageSectionNavigationRequest();
-      if (requestedSection) {
-        revealPageSection(requestedSection);
-        return;
-      }
       // Hydration can finish after the user has already focused a tab or field.
       // Initial URL restoration must yield; explicit links/history still work.
       const active = document.activeElement;
       if (active && active !== document.body && active !== document.documentElement) return;
       if (pageSectionId(window.location.hash)) revealHash();
     });
+    // WebKit can defer the first frame for seconds after the form mounts.
+    // Only an explicit request may proceed without that frame, never a passive hash.
+    if (window.location.hash && isPageSectionNavigationFocus(document.activeElement)) {
+      requestTimer = window.setTimeout(restoreRequest, 100);
+    }
     for (const event of interactionEvents) document.addEventListener(event, cancelInitialRestore, { capture: true, passive: true });
     window.addEventListener("hashchange", revealHash);
     window.addEventListener("popstate", revealHash);

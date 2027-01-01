@@ -67,10 +67,10 @@ test("production aliases redirect pages but never broaden API origins", () => {
   assert.equal(containerCanonicalRedirect(request({ url: "/api/health" }), prod), null);
   assert.equal(validateContainerRequest(request({ headers: { host: "another.up.railway.app", "x-forwarded-proto": "https" } }), prod), 421);
 });
-test("liveness bypasses Next and database handlers only after app preparation, then drains on stop", async () => {
+async function startTestContainer(readiness) {
   const events = [];
   let handler;
-  const nextHandler = () => { events.push("next-handler"); };
+  const nextHandler = req => { events.push(req.url); };
   const app = { prepare: async () => events.push("prepared"), getRequestHandler: () => nextHandler,
     close: async () => events.push("after-drained") };
   const server = { once() {}, listen(_port, _host, ready) { events.push("listening"); ready(); },
@@ -83,6 +83,12 @@ test("liveness bypasses Next and database handlers only after app preparation, t
   const mockedRequire = name => {
     if (name === "node:http") return { createServer(fn) { handler = fn; return server; } };
     if (name === "node:path") return require(name);
+    if (name === "./container-origin.cjs" && readiness) return {
+      ...originModule.exports, resolveContainerOrigin: () => ({ ...expected, privateWorkerIngress: true }),
+    };
+    if (name === "./production-readiness.cjs" && readiness) return {
+      startReadiness: () => readiness, startCertificateWatch: () => () => {},
+    };
     if (name === "./container-origin.cjs") return originModule.exports;
     if (name === "next") return () => app;
     if (name.endsWith("next.config.js")) return {};
@@ -92,14 +98,53 @@ test("liveness bypasses Next and database handlers only after app preparation, t
     { module: loaded, require: mockedRequire, __dirname: "/fixture/scripts", process: fakeProcess,
       console: { log() {}, error() {} }, setTimeout, clearTimeout });
   const running = await loaded.exports.startContainerServer();
+  return { running, events, handler };
+}
+
+test("liveness bypasses Next and database handlers only after app preparation, then drains on stop", async () => {
+  const { running, events, handler } = await startTestContainer();
   assert.deepEqual(events, ["prepared", "listening"]);
   let status, body;
   handler(request({ url: "/health/live", headers: { host: "healthcheck.railway.app" } }),
     { writeHead(value) { status = value; }, end(value) { body = value; } });
   assert.equal(status, 200); assert.deepEqual(JSON.parse(body), { status: "ok" });
-  assert.equal(events.includes("next-handler"), false);
+  assert.deepEqual(events, ["prepared", "listening"]);
   await running.stop();
   assert.deepEqual(events, ["prepared", "listening", "closed", "after-drained"]);
+});
+
+test("only a database health failure advances the local check, then Next screens the temporary destination", async () => {
+  const { startReadiness } = require("./production-readiness.cjs");
+  let check, delay;
+  const results = [true, false, true];
+  const gate = startReadiness(expected.hostname, async () => results.shift(), (fn, ms) => {
+    check = fn;
+    delay = ms;
+    return { unref() {} };
+  });
+  const { running, events, handler } = await startTestContainer(gate);
+  try {
+    function healthResponse(statusCode, withTiming) {
+      let finish;
+      handler(request({ url: "/api/health" }), {
+        once(event, callback) { assert.equal(event, "finish"); finish = callback; },
+        statusCode, hasHeader: name => withTiming && name === "X-Health-Route-Ms",
+      });
+      finish();
+    }
+    healthResponse(503, false);
+    healthResponse(200, true);
+    assert.equal(delay, 300_000);
+    healthResponse(503, true);
+    assert.equal(delay, 5_000);
+    await check();
+    const page = () => request({ url: "/ar/profile?tab=fixture", headers: { ...request().headers, accept: "text/html" } });
+    handler(page(), {});
+    assert.equal(events.at(-1), "/maintenance?lang=ar");
+    await check();
+    handler(page(), {});
+    assert.equal(events.at(-1), "/ar/profile?tab=fixture");
+  } finally { await running.stop(); }
 });
 
 test("Railway config selects the web image and a numeric graceful drain", () => {

@@ -137,6 +137,20 @@ describe("auth register route", () => {
     expect(payload.error).toBe("تم تقييد التسجيل مؤقتًا. يُرجى المحاولة مرة أخرى خلال بضع دقائق.");
   });
 
+  it.each(["ip", "ip-email"])("stops before account lookup when the %s limiter is unavailable", async scope => {
+    mocks.checkRateLimit.mockReset();
+    if (scope === "ip-email") mocks.checkRateLimit.mockResolvedValueOnce({ allowed: true });
+    mocks.checkRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30, reason: "limiter_unavailable" });
+    const response = await POST(makeRequest("learner@example.test"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({ code: "REGISTRATION_FAILED" });
+    expect(mocks.findUserByEmail).not.toHaveBeenCalled();
+    expect(mocks.signUp).not.toHaveBeenCalled();
+    expect(mocks.upsertUserProfileForAuth).not.toHaveBeenCalled();
+  });
+
   it("returns stable codes and Arabic validation copy", async () => {
     mocks.inferLocaleFromRequest.mockReturnValue("ar");
     const response = await POST(makeRequest("invalid-email", "ar"));

@@ -36,7 +36,9 @@ describe("locale layout during a session-storage outage", () => {
     const page = await LocaleLayout({ params: Promise.resolve({ locale }), children: <p>Private trade contents</p> });
     const html = renderToStaticMarkup(page);
     expect(html).not.toContain("Private trade contents");
-    expect(html).toContain(locale === "ar" ? "تعذّر تحميل حسابك مؤقتًا" : "Your account could not be loaded");
+    expect(html).toContain("ALPHA TRADERS");
+    expect(html).toContain(locale === "ar" ? "الخدمة غير متاحة مؤقتًا" : "Service temporarily unavailable");
+    expect(html).toContain(locale === "ar" ? "لا تُنشئ صفقة بديلة" : "do not create a replacement trade or resend payment");
   });
 
   it("continues rendering public children for a verified anonymous session", async () => {

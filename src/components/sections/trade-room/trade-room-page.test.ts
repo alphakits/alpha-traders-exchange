@@ -178,6 +178,28 @@ describe("Trade Room client stability helpers", () => {
     expect(getPrimaryAction(acceptedFaceToFace, "admin-not-in-trade", false, true)).toBeNull();
   });
 
+  it.each([
+    ["en", /wait for the withdrawal details.*immediately if.*only after collecting the full cash amount/],
+    ["ar", /انتظر ظهور بيانات السحب.*فورًا إذا.*إلا بعد سحب المبلغ كاملًا/],
+    ["he", /המתינו עד שפרטי המשיכה.*יופיעו מיד.*רק לאחר משיכת מלוא המזומן/],
+  ] as const)("explains immediate and delayed ATM details before acceptance in %s", (locale, guidance) => {
+    const request: PurchaseRequest = {
+      ...room({ status: "pending" }).request,
+      paymentMethod: "Cardless ATM Withdrawal",
+      sellerId: "seller-1",
+      buyerId: "buyer-1",
+      usdtAmount: "412.345678",
+      network: "TRC20",
+    };
+    const action = getPrimaryAction(request, request.sellerId, locale === "ar", false, locale);
+    expect(action).toMatchObject({
+      nextStatus: "accepted",
+      confirmationMessage: expect.stringMatching(guidance),
+    });
+    expect(action).toMatchObject({ confirmationMessage: expect.stringMatching(/412\.345678 USDT .*TRC20/) });
+    expect(getPrimaryAction(request, request.buyerId, locale === "ar", false, locale)).toBeNull();
+  });
+
   it("keeps the no-photo Cardless ATM sequence explicit in both languages", () => {
     const cardless = {
       ...room({ status: "accepted" }).request,

@@ -697,10 +697,13 @@ async function wheelAndSettle(page: Page, target: Locator, deltaY: number, obser
 async function expectChatScrollIsolation(page: Page, messagePanel: Locator, locale: "en" | "ar", outsideList: Locator) {
   await expect.poll(() => messagePanel.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(300);
   await messagePanel.hover();
-  // Both boundary probes need room for the document to move, otherwise
-  // an unconstrained scroller could appear to pass at a page boundary.
+  // Focusing the composer can leave the document at either boundary. Both
+  // probes need room to expose scroll chaining, even on short desktop pages.
   await page.evaluate(() => {
-    if (window.scrollY < 100) window.scrollTo({ top: 100, behavior: "instant" });
+    const maxTop = document.documentElement.scrollHeight - window.innerHeight;
+    const margin = Math.min(100, maxTop / 2);
+    const top = Math.min(Math.max(window.scrollY, margin), maxTop - margin);
+    window.scrollTo({ top, behavior: "instant" });
   });
   await messagePanel.hover();
   const documentTop = await page.evaluate(() => window.scrollY);

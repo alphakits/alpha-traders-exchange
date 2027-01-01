@@ -151,6 +151,12 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
         body: JSON.stringify({ ...form, whatsappNumber, intent }),
       }, 30_000);
       if (!response.ok || payload?.ok !== true) {
+        if (response.status >= 500 || response.ok) {
+          setErrorMessage(isAr
+            ? "Alpha Traders: تعذر تأكيد التسجيل الآن. تحقّق من بريدك الإلكتروني قبل المحاولة لاحقًا."
+            : "Alpha Traders: We could not confirm registration. Check your email before trying again later.");
+          return;
+        }
         setErrorMessage(localizeRegistrationError(payload?.error, payload?.code));
         return;
       }
@@ -165,7 +171,9 @@ export function RegisterForm({ locale, learningIntent = false, mentorshipIntent 
         ageConfirmed: false,
       });
     } catch {
-      setErrorMessage(isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Unable to reach the server. Please try again.");
+      setErrorMessage(isAr
+        ? "تعذر الاتصال بالخادم. تحقّق من بريدك الإلكتروني قبل المحاولة لاحقًا."
+        : "Unable to reach the server. Check your email before trying again later.");
     } finally {
       registrationPending.current = false;
       setIsSubmitting(false);

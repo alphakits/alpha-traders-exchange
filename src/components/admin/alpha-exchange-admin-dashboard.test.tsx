@@ -1298,6 +1298,42 @@ describe("AlphaExchangeAdminDashboard admin destinations", () => {
     expect(screen.queryByText("Website health could not be loaded. Try again.")).toBeNull();
   });
 
+  it.each(["en", "ar"] as const)("limits healthy claims to measured checks and marks a stale owner snapshot (%s)", async locale => {
+    navigationState.search = "section=system-health";
+    const first = systemHealthPayload();
+    const payload = {
+      ...first, status: "healthy",
+      checks: [{ key: "email", status: "healthy", label: "Email configuration", detail: "Configuration present." }],
+      operations: { ...first.operations, incidents: [], stalePriceOffers: 0, status: "healthy" },
+    };
+    let healthRead = Promise.resolve(Response.json(payload));
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).includes("sms-deliveries")) return Response.json({ deliveries: [] });
+      if (String(input).includes("/api/admin/system-health")) return healthRead;
+      return Response.json(adminPayload());
+    });
+    render(<AlphaExchangeAdminDashboard isOwner locale={locale} />);
+    const check = locale === "ar" ? "فحص الآن" : "Check Now";
+    const configured = locale === "ar" ? "الإعدادات متوفرة" : "Configured";
+    const previous = locale === "ar" ? "نتائج سابقة فقط" : "Previous results only";
+    expect(await screen.findByText(first.release)).toBeTruthy();
+    expect(screen.queryByText(/All systems healthy|جميع الأنظمة تعمل/)).toBeNull();
+    expect(screen.getByText(configured)).toBeTruthy();
+    healthRead = Promise.resolve(new Response(null, { status: 503 }));
+    fireEvent.click(screen.getByRole("button", { name: check }));
+    expect(await screen.findByText(previous)).toBeTruthy();
+    expect(screen.getByText(first.release)).toBeTruthy();
+    expect(screen.queryByText(configured)).toBeNull();
+    expect(screen.queryByText(/No issues detected|لم تُرصد مشاكل|Readiness checks passed|اجتازت فحوصات الجاهزية/)).toBeNull();
+    let respond!: (value: Response) => void;
+    healthRead = new Promise(resolve => { respond = resolve; });
+    fireEvent.click(screen.getByRole("button", { name: check }));
+    expect(screen.getByText(previous)).toBeTruthy();
+    await act(async () => respond(Response.json(payload)));
+    expect(await screen.findByText(configured)).toBeTruthy();
+    expect(screen.queryByText(previous)).toBeNull();
+  });
+
   it("preserves owner data through a temporary health error and recovers with a read", async () => {
     navigationState.search = "section=system-health";
     let unavailable = false;

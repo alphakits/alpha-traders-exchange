@@ -1,6 +1,7 @@
 // Read only the isolated audit's numeric timings and fixed category names. Never
 // forward payloads, SQL, parameters, identifiers, paths, or error messages to CI.
 const phases = new Set(["initial-before-fixtures", "acceptance-before-process-restart",
+  "before-acceptance-batch", "after-acceptance-batch", "before-completion-batch", "after-completion-batch",
   "all-payment-methods-and-before-lost-follow-up-restart", "trust-recovery-before-transaction-kill", "final"]);
 const statuses = new Set(["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", "completed", "declined", "cancelled"]);
 const queryKinds = new Set(["advisory_lock", "snapshot_aggregate", "runtime_version", "begin", "commit", "rollback"]);

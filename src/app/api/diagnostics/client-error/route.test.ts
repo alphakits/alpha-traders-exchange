@@ -21,14 +21,16 @@ describe("client crash ingestion", () => {
     vi.setSystemTime(testWindow);
     mocks.logEvent.mockClear();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
   it("accepts a whitelisted report without authentication or database access and omits all request credentials", async () => {
+    vi.stubEnv("RAILWAY_PROJECT_ID", "fixture");
+    vi.stubEnv("RAILWAY_GIT_COMMIT_SHA", "a1B2c3d4".repeat(5));
     const response = await POST(request({ ...report, digest: 1234567890 }, { cookie: "private-session", authorization: "Bearer private-token", "x-forwarded-for": "198.51.100.12" }));
     expect(response.status).toBe(204);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(mocks.logEvent).toHaveBeenCalledWith("error", expect.objectContaining({
-      event: "client_render_error", metadata: expect.objectContaining({ ...report, digest: 1234567890, frames: ["page-abc123.js:1:220"] }),
+      event: "client_render_error", metadata: expect.objectContaining({ ...report, digest: 1234567890, release: "a1b2c3d4a1b2", frames: ["page-abc123.js:1:220"] }),
     }));
     const logged = JSON.stringify(mocks.logEvent.mock.calls);
     for (const value of ["private-session", "private-token", "198.51.100.12", "authorization", "cookie"]) expect(logged).not.toContain(value);

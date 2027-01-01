@@ -34,7 +34,7 @@ test("startup reads only the local no-credential health route and rejects incomp
 });
 
 test("only promotes after a good check, does not kill a warm instance on dependency outage, and stops cleanly", async () => {
-  const results = [new Error(),false,true,false,true];
+  const results = [new Error(),false,true,false,false,true];
   let next, delay;
   const state = startReadiness("example.org",async () => {
     const value = results.shift();
@@ -46,9 +46,43 @@ test("only promotes after a good check, does not kill a warm instance on depende
   assert.equal(delay,5000);
   await next(); assert.equal(state.ready(),false);
   await next(); assert.equal(state.ready(),true); assert.equal(delay,300000);
+  await next(); assert.equal(state.ready(),true); assert.equal(delay,5000);
   await next(); assert.equal(state.ready(),true); assert.equal(delay,30000);
   await next(); assert.equal(state.ready(),true);
   state.stop(); assert.equal(state.ready(),false);
+});
+
+test("confirms outages once, rewrites only documents and resumes the same warm service", async () => {
+  const results = [true, true, false, true];
+  const scheduled = [];
+  const gate = startReadiness("example.org", async () => results.shift(), (fn, ms) => {
+    scheduled.push({fn, ms});
+    return {unref(){}};
+  });
+  const request = {method:"GET", url:"/ar/trade-room/fixture?state=private", headers:{accept:"text/html"}};
+  await setImmediate();
+  gate.databaseFailed();
+  gate.databaseFailed();
+  assert.deepEqual(scheduled.map(item => item.ms), [300000, 5000]);
+  assert.equal(gate.maintenanceTarget(request), null);
+  await scheduled.at(-1).fn();
+  assert.equal(gate.maintenanceTarget(request), null);
+  gate.databaseFailed();
+  await scheduled.at(-1).fn();
+  assert.equal(gate.ready(), true);
+  assert.equal(gate.maintenanceTarget(request), "/maintenance?lang=ar");
+  assert.equal(gate.maintenanceTarget({...request, url:"/he/start"}), "/maintenance?lang=he");
+  assert.equal(gate.maintenanceTarget({...request, url:"/en/login"}), "/maintenance?lang=en");
+  assert.equal(gate.maintenanceTarget({...request, url:"/"}), "/maintenance");
+  for (const change of [{method:"POST"}, {method:"PATCH"}, {headers:{accept:"application/json"}},
+    {headers:{accept:"text/html",rsc:"1"}}, {url:"/api/health"}, {url:"/api/auth/me"},
+    {url:"/api/cron/trade-action-reminders"}, {url:"/offline"}, {url:"/_next/static/app.js"}]) {
+    assert.equal(gate.maintenanceTarget({...request, ...change}), null);
+  }
+  await scheduled.at(-1).fn();
+  assert.equal(gate.maintenanceTarget(request), null);
+  assert.equal(scheduled.at(-1).ms, 300000);
+  gate.stop();
 });
 
 test("certificate warning starts two weeks before expiry and rejects invalid timestamps", () => {

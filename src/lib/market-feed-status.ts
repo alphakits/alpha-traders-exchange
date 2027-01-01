@@ -1,3 +1,4 @@
+import { hasDisplayableMarketPrice } from "@alpha-traders/contracts";
 import { isFxReferenceUsable } from "@/lib/fx-reference-policy";
 import type { MarketSnapshot } from "@/types/market";
 
@@ -9,7 +10,7 @@ export function marketFeedStatus(
 ): "live" | "closed" | "degraded" {
   if (!snapshot || error || snapshot.stale || snapshot.unavailablePairs.length > 0
     || !isFxReferenceUsable(snapshot, now)
-    || ![snapshot.pairs.btcUsdt, snapshot.pairs.ethUsdt].every((pair) => Number.isFinite(pair.price) && pair.price > 0)) {
+    || ![snapshot.pairs.btcUsdt, snapshot.pairs.ethUsdt].every(pair => hasDisplayableMarketPrice(pair) && pair.quoteStatus !== "stale")) {
     return "degraded";
   }
   if (snapshot.pairs.usdtIls.quoteStatus === "closed") return "closed";

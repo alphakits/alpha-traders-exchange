@@ -4,6 +4,7 @@ import { createEmailVerificationTokenForUser, upsertUserProfileForAuth } from "@
 import { AUTH_COOKIE_NAME, AUTH_PHONE_VERIFIED_COOKIE_NAME, AUTH_VERIFIED_COOKIE_NAME, authenticateLocalUser, createUserSession } from "@/lib/auth";
 import { shouldUseSecureAuthCookie } from "@/lib/auth-cookie";
 import { checkRateLimit, checkSharedRateLimit, resolveClientIp } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
 import { withAuthProviderDeadline } from "@/lib/auth-request-deadline";
 import { createSupabaseAuthClient, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { isMarketplacePhoneVerificationDisabled } from "@/lib/phone-verification";
@@ -170,6 +171,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!ipRate.allowed) {
+      if (ipRate.reason === "limiter_unavailable") return authLimiterUnavailable("login", locale, ipRate.retryAfterSeconds);
       return NextResponse.json(
         { error: loginRateLimitMessage(locale) },
         { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": String(ipRate.retryAfterSeconds) } },
@@ -183,6 +185,7 @@ export async function POST(request: NextRequest) {
       windowMs: 10 * 60_000,
     });
     if (!ipEmailRate.allowed) {
+      if (ipEmailRate.reason === "limiter_unavailable") return authLimiterUnavailable("login", locale, ipEmailRate.retryAfterSeconds);
       return NextResponse.json(
         { error: loginRateLimitMessage(locale) },
         { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": String(ipEmailRate.retryAfterSeconds) } },
@@ -321,7 +324,6 @@ export async function POST(request: NextRequest) {
     const supabaseAuthMs = supabaseAuthEndedAt - supabaseAuthStartedAt;
     pushTimelineStep(timeline, "Password hashing / verification", supabaseAuthStartedAt, supabaseAuthEndedAt, { provider: "supabase" });
     if (error) {
-      clearAuthCookies(cookieStore, secureCookies);
       if (isAuthProviderRateLimitError(error) || isAuthProviderUnavailableError(error)) {
         const rateLimited = isAuthProviderRateLimitError(error);
         logEvent("warn", {
@@ -334,9 +336,10 @@ export async function POST(request: NextRequest) {
           ? "Too many login attempts. Please try again shortly."
           : "Unable to sign in. Please try again." }, {
           status: rateLimited ? 429 : 503,
-          headers: { ...AUTH_RESPONSE_HEADERS, ...(rateLimited ? { "Retry-After": "60" } : {}) },
+          headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": rateLimited ? "60" : "10" },
         });
       }
+      clearAuthCookies(cookieStore, secureCookies);
       if (isUnconfirmedEmailError(error)) {
         return NextResponse.json(
           {
@@ -439,7 +442,7 @@ export async function POST(request: NextRequest) {
     // receive a stable, non-enumerating failure message.
     return NextResponse.json(
       { error: "Unable to sign in. Please try again." },
-      { status: 503, headers: AUTH_RESPONSE_HEADERS },
+      { status: 503, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": "10" } },
     );
   }
 }

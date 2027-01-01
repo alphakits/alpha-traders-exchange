@@ -14,6 +14,12 @@ type FxReferenceQuote = {
   quoteStatus?: string;
 };
 
+/** Historical provider values may be shown as delayed. Legacy fixed fallbacks are not quotes. */
+export function hasDisplayableMarketPrice(pair: Pick<FxReferenceQuote, "price" | "source" | "quoteStatus">) {
+  return Number.isFinite(pair.price) && pair.price > 0 && pair.quoteStatus !== "unavailable"
+    && pair.source !== "unavailable" && pair.source !== "fallback:default";
+}
+
 /** Web, native and server must agree on source, age and the listing ceiling. */
 export function isFxPairUsable(pair: FxReferenceQuote | undefined, now = Date.now()) {
   if (!pair || pair.source !== USD_ILS_REFERENCE_SYMBOL || !Number.isFinite(pair.price) || pair.price < 2 || pair.price > 10) return false;

@@ -1,6 +1,7 @@
 "use client";
 
 import { formatMoneyNumber } from "@/lib/accent-text";
+import { fetchClientJson } from "@/lib/client-request-deadline";
 import { createQueuedAutosave } from "@/lib/queued-autosave";
 import { ActionFeedback, useActionFeedbackState } from "@/components/ui/action-feedback";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import { AlertCircle, CheckCircle2, Download, FileUp, GripVertical, Loader2, Plu
 import { useLocale } from "next-intl";
 import type { Lesson, LessonCategory, LessonStatus, QuizQuestion, UserRole, VideoProvider } from "@/types/academy";
 import type { AdminAnalytics, LessonVersion, MediaItem } from "@/types/admin";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -72,6 +73,23 @@ function lessonPublishReadinessError(lesson: Lesson, isAr: boolean) {
 
 function adminError(isAr: boolean, englishFallback: string, arabicFallback: string, apiError?: string) {
   return isAr ? arabicFallback : apiError || englishFallback;
+}
+
+function unconfirmedChange(isAr: boolean) {
+  return isAr ? "تعذّر تأكيد التغيير. راجع الدروس والوسائط قبل إعادة المحاولة." : "The change could not be confirmed. Check lessons and media before retrying.";
+}
+
+type LessonChangeResponse = { lesson?: Lesson; lessons?: Lesson[]; currentLesson?: Lesson; ok?: boolean; error?: string };
+
+async function requestLessonChange(path: string, init: RequestInit, isAr: boolean) {
+  const result = await fetchClientJson<LessonChangeResponse>(path, init).catch(() => null);
+  if (!result?.payload || result.response.status >= 500) throw new Error(unconfirmedChange(isAr));
+  const { response, payload } = result;
+  if (response.status === 409 && payload.currentLesson) throw new EditorSaveConflict(payload.currentLesson);
+  if (!response.ok) {
+    throw new Error(adminError(isAr, "The lesson change was rejected.", "تعذّر تطبيق تغيير الدرس.", payload.error));
+  }
+  return payload;
 }
 
 function roleLabel(role: UserRole, isAr: boolean) {
@@ -139,8 +157,11 @@ export function LessonManagementDashboard() {
   const isAr = locale === "ar";
   const [role, setRole] = useState<UserRole>("admin");
   const [adminKey, setAdminKey] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "denied" | "unavailable">("loading");
+  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
+  const libraryPending = useRef(false);
+  const [changingLibrary, setChangingLibrary] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [saveConflicts, setSaveConflicts] = useState<Record<string, Lesson>>({});
   const [dirty, setDirty] = useState(false);
@@ -198,11 +219,9 @@ export function LessonManagementDashboard() {
     const queue = createQueuedAutosave<Lesson>({
       save: async (lesson, signal) => {
         const config = autosaveConfigRef.current;
-        const response = await fetch(`/api/admin/lessons/${lesson.id}`, { method: "PUT", signal,
-          headers: { ...config.authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ lesson }) });
-        const payload = await response.json() as { lesson?: Lesson; currentLesson?: Lesson; error?: string };
-        if (response.status === 409 && payload.currentLesson) throw new EditorSaveConflict(payload.currentLesson);
-        if (!response.ok || !payload.lesson) throw new Error(adminError(config.isAr, "Failed to save lesson. Your changes are still here.", "تعذّر حفظ الدرس. ما زالت تغييراتك محفوظة هنا.", payload.error));
+        const payload = await requestLessonChange(`/api/admin/lessons/${lesson.id}`, { method: "PUT", signal,
+          headers: { ...config.authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ lesson }) }, config.isAr);
+        if (payload.lesson?.id !== lesson.id) throw new Error(unconfirmedChange(config.isAr));
         return payload.lesson;
       },
       rebase: (pending, saved) => ({ ...pending, updatedAt: saved.updatedAt }),
@@ -219,8 +238,13 @@ export function LessonManagementDashboard() {
       },
       onError: error => {
         const config = autosaveConfigRef.current;
-        if (error instanceof EditorSaveConflict) setSaveConflicts(current => ({ ...current, [error.currentLesson.id]: error.currentLesson }));
-        config.setToast(config.isAr ? "تعذّر الحفظ. ما زالت تغييراتك هنا. أعد المحاولة." : error instanceof Error ? error.message : "Save failed. Your changes are still here; retry saving.");
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        if (error instanceof EditorSaveConflict) {
+          setSaveConflicts(current => ({ ...current, [error.currentLesson.id]: error.currentLesson }));
+          config.setToast("");
+        } else {
+          config.setToast(error instanceof Error && !config.isAr ? error.message : unconfirmedChange(config.isAr));
+        }
       },
       onState: state => { setSaving(state.saving); setDirty(state.dirty); setSaveFailed(state.failed); },
     });
@@ -228,31 +252,38 @@ export function LessonManagementDashboard() {
     return () => { queue.dispose(); if (autosaveRef.current === queue) autosaveRef.current = null; };
   }, []);
 
-  const fetchBootstrap = useCallback(async () => {
-    setLoading(true);
-    const response = await fetch("/api/admin/bootstrap", {
-      headers: authHeaders(),
-      cache: "no-store",
-    });
-    const payload = (await response.json()) as BootstrapPayload & { error?: string };
-    if (!response.ok) {
-      throw new Error(adminError(isAr, "Failed to load admin data.", "تعذّر تحميل بيانات لوحة الإدارة.", payload.error));
-    }
-    setLessons(() => autosaveRef.current?.merge(payload.lessons) ?? payload.lessons);
-    setMedia(payload.media);
-    setVersions(payload.versions);
-    setAnalytics(payload.analytics);
-    setCourses(payload.courses);
-    setSelectedLessonId((current) => current || payload.lessons[0]?.id || null);
-    setLoading(false);
-  }, [authHeaders, isAr]);
-
   useEffect(() => {
-    void fetchBootstrap().catch((error) => {
-      setToast(isAr ? "تعذّر تحميل بيانات لوحة الإدارة." : error instanceof Error ? error.message : "Failed to load.");
-      setLoading(false);
-    });
-  }, [fetchBootstrap, isAr, setToast]);
+    const controller = new AbortController();
+    let current = true;
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    setLoadState("loading");
+    async function load() {
+      const response = await fetch("/api/admin/bootstrap", {
+        headers: authHeaders(), cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) {
+        if (current) setLoadState(response.status === 401 || response.status === 403 ? "denied" : "unavailable");
+        return;
+      }
+      const payload = (await response.json()) as BootstrapPayload;
+      if (!current) return;
+      if (![payload.lessons, payload.media, payload.versions, payload.courses].every(Array.isArray)) {
+        setLoadState("unavailable");
+        return;
+      }
+      setLessons(() => autosaveRef.current?.merge(payload.lessons) ?? payload.lessons);
+      setMedia(payload.media);
+      setVersions(payload.versions);
+      setAnalytics(payload.analytics);
+      setCourses(payload.courses);
+      setSelectedLessonId(id => id || payload.lessons[0]?.id || null);
+      setLoadState("ready");
+    }
+    void load().catch(() => {
+      if (current) setLoadState("unavailable");
+    }).finally(() => window.clearTimeout(timeout));
+    return () => { current = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [authHeaders, reload]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -268,7 +299,31 @@ export function LessonManagementDashboard() {
     if (!importInputRef.current) return;
     importInputRef.current.setAttribute("webkitdirectory", "");
     importInputRef.current.setAttribute("directory", "");
-  }, []);
+  }, [loadState]);
+
+  async function downloadLessons(format: "json" | "csv" | "backup") {
+    try {
+      const response = await fetch(`/api/admin/export?format=${format}`, {
+        headers: authHeaders(), cache: "no-store", redirect: "error",
+      });
+      const type = format === "csv" ? "text/csv" : "application/json";
+      if (!response.ok || !response.headers.get("content-type")?.startsWith(type)
+        || !response.headers.get("content-disposition")?.startsWith("attachment;")) {
+        throw new Error("Export unavailable");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `alpha-traders-${format === "backup" ? "backup" : "lessons"}-${Date.now()}.${format === "csv" ? "csv" : "json"}`;
+        link.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      setToast(isAr ? "تعذّر تنزيل الدروس. تحقّق من صلاحياتك وأعد المحاولة." : "Could not download lessons. Check your access and try again.");
+    }
+  }
 
   function getCurrentSelectedLesson() {
     if (!selectedLesson) return null;
@@ -288,9 +343,26 @@ export function LessonManagementDashboard() {
     setLessons(values => values.map(value => value.id === next.id ? autosaveRef.current?.getDraft(next.id) ?? newestLessonVersion(value, autosaveRef.current?.getAcknowledged(next.id) ?? next) : value));
   }
 
+  async function changeLibrary<T>(path: string, init: RequestInit, read: (payload: LessonChangeResponse) => T | undefined) {
+    if (libraryPending.current) return;
+    libraryPending.current = true;
+    setChangingLibrary(true);
+    try {
+      const value = read(await requestLessonChange(path, init, isAr));
+      if (!value) throw new Error(unconfirmedChange(isAr));
+      return value;
+    } catch (error) {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast(error instanceof Error ? error.message : unconfirmedChange(isAr));
+    } finally {
+      libraryPending.current = false;
+      setChangingLibrary(false);
+    }
+  }
+
   async function createNewLesson() {
     const category: LessonCategory = "beginner";
-    const response = await fetch("/api/admin/lessons", {
+    const lesson = await changeLibrary("/api/admin/lessons", {
       method: "POST",
       headers: {
         ...authHeaders(),
@@ -311,28 +383,20 @@ export function LessonManagementDashboard() {
           durationMinutes: 20,
         },
       }),
-    });
-    const payload = (await response.json()) as { lesson?: Lesson; error?: string };
-    if (!response.ok || !payload.lesson) {
-      setToast(adminError(isAr, "Failed to create lesson.", "تعذّر إنشاء الدرس.", payload.error));
-      return;
-    }
-    setLessons((current) => [...current, payload.lesson!]);
-    setSelectedLessonId(payload.lesson.id);
+    }, payload => payload.lesson?.id ? payload.lesson : undefined);
+    if (!lesson) return;
+    setLessons((current) => [...current, lesson]);
+    setSelectedLessonId(lesson.id);
     setToast(isAr ? "تم إنشاء الدرس." : "Lesson created.");
   }
 
   async function handleDeleteLesson(lessonId: string) {
     if (!confirm(isAr ? "حذف هذا الدرس؟" : "Delete this lesson?")) return;
-    const response = await fetch(`/api/admin/lessons/${lessonId}`, {
+    const deleted = await changeLibrary(`/api/admin/lessons/${lessonId}`, {
       method: "DELETE",
       headers: authHeaders(),
-    });
-    const payload = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      setToast(adminError(isAr, "Delete failed.", "تعذّر حذف الدرس.", payload.error));
-      return;
-    }
+    }, payload => payload.ok === true);
+    if (!deleted) return;
     autosaveRef.current?.remove(lessonId);
     setLessons((current) => current.filter((lesson) => lesson.id !== lessonId));
     if (selectedLessonId === lessonId) {
@@ -342,17 +406,13 @@ export function LessonManagementDashboard() {
 
   async function duplicateSelectedLesson() {
     if (!selectedLesson) return;
-    const response = await fetch(`/api/admin/lessons/${selectedLesson.id}/duplicate`, {
+    const lesson = await changeLibrary(`/api/admin/lessons/${selectedLesson.id}/duplicate`, {
       method: "POST",
       headers: authHeaders(),
-    });
-    const payload = (await response.json()) as { lesson?: Lesson; error?: string };
-    if (!response.ok || !payload.lesson) {
-      setToast(adminError(isAr, "Duplicate failed.", "تعذّر نسخ الدرس.", payload.error));
-      return;
-    }
-    setLessons((current) => [...current, payload.lesson!]);
-    setSelectedLessonId(payload.lesson.id);
+    }, payload => payload.lesson?.id ? payload.lesson : undefined);
+    if (!lesson) return;
+    setLessons((current) => [...current, lesson]);
+    setSelectedLessonId(lesson.id);
   }
 
   function setPublishState(status: LessonStatus) {
@@ -383,8 +443,7 @@ export function LessonManagementDashboard() {
   }
 
   async function saveReorder(nextLessons: Lesson[]) {
-    setLessons(nextLessons);
-    const response = await fetch("/api/admin/lessons/reorder", {
+    const reordered = await changeLibrary("/api/admin/lessons/reorder", {
       method: "POST",
       headers: {
         ...authHeaders(),
@@ -398,13 +457,17 @@ export function LessonManagementDashboard() {
           courseId: lesson.courseId,
         })),
       }),
+    }, payload => {
+      if (!Array.isArray(payload.lessons)) return;
+      const received = new Set(payload.lessons.map(lesson => lesson?.id));
+      if (nextLessons.every(lesson => received.has(lesson.id))) return payload.lessons;
     });
-    const payload = (await response.json()) as { lessons?: Lesson[]; error?: string };
-    if (!response.ok || !payload.lessons) {
-      setToast(adminError(isAr, "Reorder failed.", "تعذّر حفظ ترتيب الدروس.", payload.error));
-      return;
-    }
-    setLessons(payload.lessons);
+    if (!reordered) return;
+    setLessons(() => {
+      const queue = autosaveRef.current;
+      if (!queue) return reordered;
+      return queue.merge(reordered.map(value => newestLessonVersion(value, queue.getAcknowledged(value.id))));
+    });
   }
 
   function handleDropOnLesson(targetLesson: Lesson) {
@@ -437,19 +500,34 @@ export function LessonManagementDashboard() {
     void saveReorder(normalized);
   }
 
+  async function submitFiles(path: "media" | "import", body: FormData) {
+    try {
+      const response = await fetch(`/api/admin/${path}`, { method: "POST", headers: authHeaders(), body });
+      const payload = await response.json() as { media?: MediaItem; lessons?: Lesson[]; created?: number; code?: string; error?: string };
+      if (!payload) throw new Error("Missing media response");
+      if (response.status === 503 && payload.code === "LIMITER_UNAVAILABLE") {
+        setToast(isAr ? "رفع الملفات غير متاح مؤقتاً." : "Uploads are temporarily unavailable.");
+        return;
+      }
+      if (response.status >= 500) throw new Error("Unconfirmed media change");
+      if (response.ok) return payload;
+      setToast(path === "media"
+        ? adminError(isAr, "Upload failed.", "تعذّر رفع الملف.", payload.error)
+        : adminError(isAr, "Import failed.", "تعذّر استيراد الدروس.", payload.error));
+    } catch {
+      setToast(unconfirmedChange(isAr));
+    }
+  }
+
   async function uploadMedia(file: File, lessonId: string, target: "thumbnail" | "video" | "pdf") {
     const formData = new FormData();
     formData.set("file", file);
     formData.set("lessonId", lessonId);
     formData.set("provider", "supabase");
-    const response = await fetch("/api/admin/media", {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const payload = (await response.json()) as { media?: MediaItem; error?: string };
-    if (!response.ok || !payload.media) {
-      setToast(adminError(isAr, "Upload failed.", "تعذّر رفع الملف.", payload.error));
+    const payload = await submitFiles("media", formData);
+    if (!payload) return;
+    if (!payload.media) {
+      setToast(unconfirmedChange(isAr));
       return;
     }
 
@@ -478,18 +556,14 @@ export function LessonManagementDashboard() {
     }
   }
 
-  async function runImport(files: FileList) {
+  async function runImport(files: File[]) {
     const formData = new FormData();
-    Array.from(files).forEach((file) => formData.append("files", file));
+    files.forEach((file) => formData.append("files", file));
     formData.set("contentLocale", importContentLocale);
-    const response = await fetch("/api/admin/import", {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const payload = (await response.json()) as { created?: number; lessons?: Lesson[]; error?: string };
-    if (!response.ok || !payload.lessons) {
-      setToast(adminError(isAr, "Import failed.", "تعذّر استيراد الدروس.", payload.error));
+    const payload = await submitFiles("import", formData);
+    if (!payload) return;
+    if (!Array.isArray(payload.lessons) || payload.lessons.length !== files.length) {
+      setToast(unconfirmedChange(isAr));
       return;
     }
     setLessons((current) => [...current, ...payload.lessons!]);
@@ -513,21 +587,12 @@ export function LessonManagementDashboard() {
     patchSelectedLesson({ quiz: [...selectedLesson.quiz, newQuestion] });
   }
 
-  if (loading) {
-    return (
-      <section className="section-container page-shell">
-        <div className="flex items-center gap-2 text-sm text-[#9CA3AF]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {isAr ? "جاري تحميل لوحة الإدارة..." : "Loading admin dashboard..."}
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <section className="section-container page-shell">
+  const header = (
+    <>
       <h1 className="page-title">{isAr ? "لوحة الإدارة" : "Admin Dashboard"}</h1>
-      <p className="page-subtitle">{isAr ? "إدارة كاملة للدروس والوسائط والاختبارات بدون تعديل ملفات JSON يدوياً." : "Full lesson/media/quiz management without manual JSON editing."}</p>
+      <p className="page-subtitle">{isAr
+        ? "تُطبّق حالة النشر هنا على مكتبة التحرير فقط. يتطلب تحديث دليل الطلاب على الموقع والتطبيق إصدارًا منفصلًا."
+        : "Publishing here updates the editor library only. The student catalog on the web and in the app requires a separate release."}</p>
 
       <Card className="mt-6">
         <CardContent className="pt-6">
@@ -540,12 +605,38 @@ export function LessonManagementDashboard() {
             </div>
             <div className="md:col-span-2">
               <label className="mb-1 block text-xs text-[#9CA3AF]">{isAr ? "مفتاح الإدارة (اختياري)" : "Admin key (optional)"}</label>
-              <Input value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder={isAr ? "ADMIN_ACCESS_KEY" : "ADMIN_ACCESS_KEY"} />
+              <Input type="password" value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder="ADMIN_ACCESS_KEY" />
             </div>
           </div>
         </CardContent>
       </Card>
+    </>
+  );
 
+  if (loadState !== "ready") {
+    return (
+      <section className="section-container page-shell">
+        {header}
+        {loadState === "loading" ? (
+          <div role="status" className="mt-4 flex items-center gap-2 text-sm text-[#9CA3AF]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {isAr ? "جاري تحميل لوحة الإدارة..." : "Loading admin dashboard..."}
+          </div>
+        ) : (
+          <div role="alert" className="mt-4 space-y-3 rounded-xl border border-amber-400/40 p-4 text-sm">
+            <p>{loadState === "denied"
+              ? (isAr ? "تحقّق من تسجيل الدخول ومفتاح الإدارة." : "Check your sign-in and admin key.")
+              : (isAr ? "بيانات الأكاديمية غير متاحة مؤقتاً." : "Academy data is temporarily unavailable.")}</p>
+            <Button type="button" size="sm" onClick={() => setReload(value => value + 1)}>{isAr ? "إعادة المحاولة" : "Retry"}</Button>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section className="section-container page-shell">
+      {header}
       {analytics ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Card><CardContent className="pt-6"><p className="text-xs text-[#9CA3AF]">{isAr ? "إجمالي الدروس" : "Total Lessons"}</p><p className="mt-2 text-2xl font-semibold">{analytics.totalLessons}</p></CardContent></Card>
@@ -578,15 +669,15 @@ export function LessonManagementDashboard() {
               </select>
             </div>
             <div className="flex gap-2">
-              <Button size="sm" onClick={createNewLesson}><Plus className="h-4 w-4" />{isAr ? "درس جديد" : "Create"}</Button>
-              <Button size="sm" variant="secondary" onClick={duplicateSelectedLesson}>{isAr ? "نسخ" : "Duplicate"}</Button>
+              <Button size="sm" disabled={changingLibrary} onClick={createNewLesson}><Plus className="h-4 w-4" />{isAr ? "درس جديد" : "Create"}</Button>
+              <Button size="sm" variant="secondary" disabled={changingLibrary || !selectedLesson} onClick={duplicateSelectedLesson}>{isAr ? "نسخ" : "Duplicate"}</Button>
             </div>
 
             <div className="space-y-2">
               {paginatedLessons.map((lesson) => (
                 <div
                   key={lesson.id}
-                  draggable
+                  draggable={!changingLibrary}
                   onDragStart={() => setDragLessonId(lesson.id)}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={() => handleDropOnLesson(lesson)}
@@ -599,7 +690,7 @@ export function LessonManagementDashboard() {
                     <p className="truncate">{lesson.lessonNumber || lesson.order}. {isAr ? lesson.titleAr : lesson.title}</p>
                     <p className="text-xs text-[#9CA3AF]">{categoryLabel(lesson.category || "beginner", isAr)} · {statusLabel(lesson.status || "published", isAr)}</p>
                   </button>
-                  <button type="button" onClick={() => handleDeleteLesson(lesson.id)} aria-label={isAr ? "حذف الدرس" : "Delete lesson"}>
+                  <button type="button" disabled={changingLibrary} onClick={() => handleDeleteLesson(lesson.id)} aria-label={isAr ? "حذف الدرس" : "Delete lesson"}>
                     <Trash2 className="h-4 w-4 text-[#9CA3AF] hover:text-red-300" />
                   </button>
                 </div>
@@ -963,7 +1054,7 @@ export function LessonManagementDashboard() {
                         multiple
                         onChange={(event) => {
                           if (event.target.files?.length) {
-                            void runImport(event.target.files);
+                            void runImport(Array.from(event.target.files));
                             event.currentTarget.value = "";
                           }
                         }}
@@ -1028,15 +1119,15 @@ export function LessonManagementDashboard() {
               <CardTitle className="text-lg">{isAr ? "التصدير والنسخ الاحتياطي" : "Export & Backup"}</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
-              <a href="/api/admin/export?format=json" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm", variant: "secondary" })}>
+              <Button size="sm" variant="secondary" onClick={() => downloadLessons("json")}>
                 <Download className="h-4 w-4" />JSON
-              </a>
-              <a href="/api/admin/export?format=csv" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm", variant: "secondary" })}>
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => downloadLessons("csv")}>
                 <Download className="h-4 w-4" />CSV
-              </a>
-              <a href="/api/admin/export?format=backup" target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })}>
+              </Button>
+              <Button size="sm" onClick={() => downloadLessons("backup")}>
                 <Download className="h-4 w-4" />{isAr ? "نسخة احتياطية" : "Backup"}
-              </a>
+              </Button>
             </CardContent>
           </Card>
 

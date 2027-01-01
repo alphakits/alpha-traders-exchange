@@ -213,6 +213,104 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(Page(body).scripts, {BASE + "/_next/static/a.js?dpl=x&v=1"})
 
 
+class ScheduledHistoryTests(unittest.TestCase):
+    missing = "monitoring:scheduler:previous_observation_unavailable"
+
+    def setUp(self):
+        self.failures = healthy_report()
+        for observation in self.failures["observations"]:
+            if observation["path"] in (HEALTH, LISTINGS):
+                observation["issues"] = ["http_error"]
+        self.baseline = copy.deepcopy(self.failures)
+        self.baseline.update(assess(self.baseline), schemaVersion=1, maxObservationGapSeconds=900,
+                             startedUtc=(NOW - dt.timedelta(seconds=830)).isoformat(),
+                             finishedUtc=(NOW - dt.timedelta(seconds=810)).isoformat())
+        self.failures.update(startedUtc=NOW.isoformat(), maxObservationGapSeconds=900)
+
+    def test_missing_predecessor_can_compare_failures_but_not_establish_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prior, output = Path(folder) / "baseline.json", Path(folder) / "report.json"
+            prior.write_text(json.dumps(self.baseline))
+
+            def fake_batch(monitor, paths, phase, method="GET"):
+                if not monitor.report["observations"]:
+                    monitor.report["observations"] = self.failures["observations"]
+                return []
+
+            args = ["production_health.py", "--output", str(output), "--max-observation-gap-seconds", "900",
+                    "--incident-baseline", str(prior)]
+            with patch.object(sys, "argv", args), patch.object(Monitor, "batch", fake_batch), \
+                    patch("production_health.utcnow", return_value=NOW), patch("sys.stdout", io.StringIO()):
+                self.assertEqual(main(), 1)
+            report = json.loads(output.read_text())
+        self.assertEqual(report["status"], "component_degraded")
+        self.assertNotIn("observationGapSeconds", report)
+        self.assertEqual(report["incidentBaselineFinishedUtc"], self.baseline["finishedUtc"])
+        self.assertEqual(report["notification"], {"required": False, "new": [self.missing], "resolved": []})
+        continuing = assess(self.failures, report)
+        self.assertEqual(continuing["notification"], {"required": False, "new": [], "resolved": [self.missing]})
+
+    def test_comparison_never_suppresses_a_new_failure_or_changed_code(self):
+        for path in (MARKET, HEALTH):
+            report = copy.deepcopy(self.failures)
+            for sample_row in report["observations"]:
+                if sample_row["path"] == path:
+                    sample_row["issues"] = ["malformed_response_contract"]
+            result = assess(report, {**self.baseline, "previousStateUnavailable": True})
+            self.assertTrue(result["notification"]["required"])
+            self.assertIn(f"component:{path}:malformed_response_contract", result["notification"]["new"])
+            self.assertEqual(result["notification"]["resolved"], [])
+
+    def test_unknown_interval_does_not_announce_recovery(self):
+        current = dict(healthy_report(), startedUtc=NOW.isoformat(), maxObservationGapSeconds=900)
+        prior = {**self.baseline, "previousStateUnavailable": True}
+        result = assess(current, prior)
+        self.assertEqual(result["status"], "verification_limited")
+        self.assertEqual(result["notification"]["resolved"], [])
+        self.assertTrue(result["notification"]["required"])
+        current["observations"].append(sample(HEALTH, issues=["http_error"]))
+        continuing = assess(current, prior)
+        self.assertIn(f"component:{HEALTH}:http_error", continuing["activeIncidents"])
+        self.assertFalse(continuing["notification"]["required"])
+        self.assertEqual(continuing["notification"]["resolved"], [])
+
+    def test_absent_expired_or_future_comparison_does_not_silence_confirmed_failures(self):
+        for age in (None, -1, 901):
+            prior = {"previousStateUnavailable": True}
+            if age is not None:
+                prior.update(self.baseline, finishedUtc=(NOW - dt.timedelta(seconds=age)).isoformat())
+            report = copy.deepcopy(self.failures)
+            result = assess(report, prior)
+            self.assertNotIn("incidentBaselineFinishedUtc", report)
+            self.assertNotIn("observationGapSeconds", report)
+            self.assertTrue(result["notification"]["required"])
+            self.assertCountEqual(result["notification"]["new"], [self.missing, *self.baseline["activeIncidents"]])
+
+    def test_new_coverage_problem_still_alerts_and_keeps_prior_unresolved_incidents(self):
+        partial = dict(self.failures, complete=False, observations=[])
+        for prior in ({**self.baseline, "previousStateUnavailable": True},
+                      {**self.baseline, "finishedUtc": (NOW - dt.timedelta(seconds=901)).isoformat()}):
+            result = assess(copy.deepcopy(partial), prior)
+            self.assertTrue(result["notification"]["required"])
+            self.assertIn("monitoring:coverage:production_partially_unverified", result["notification"]["new"])
+            self.assertEqual(result["notification"]["resolved"], [])
+            self.assertTrue(self.baseline["activeIncidents"].keys() <= result["activeIncidents"].keys())
+
+    def test_invalid_artifacts_cannot_establish_previous_state(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            path.write_text(json.dumps(self.baseline))
+            self.assertEqual(load_previous(path, scheduled=True), self.baseline)
+            for change in ({"complete": False}, {"schemaVersion": 2}, {"activeIncidents": None},
+                           {"runnerErrors": ["curl_batch_incomplete"]}, {"coverageGaps": [MARKET]},
+                           {"startedUtc": NOW.isoformat()}, {"finishedUtc": "not a date"},
+                           {"status": "healthy"}, {"observations": []}, {"status": "healthy", "activeIncidents": {}},
+                           {"observations": healthy_report()["observations"]},
+                           {"activeIncidents": {"wrong": next(iter(self.baseline["activeIncidents"].values()))}}):
+                path.write_text(json.dumps({**self.baseline, **change}))
+                self.assertEqual(load_previous(path, scheduled=True), {"previousStateUnavailable": True})
+
+
 class IncidentTests(unittest.TestCase):
     def test_damaged_previous_file_does_not_stop_fresh_observations(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -295,6 +393,51 @@ class IncidentTests(unittest.TestCase):
         result = assess(healthy_report())
         self.assertEqual(result["status"], "healthy")
         self.assertFalse(result["notification"]["required"])
+
+    def test_gap_resolution_does_not_realert_on_an_unchanged_outage(self):
+        report = healthy_report()
+        for observation in report["observations"]:
+            if observation["path"] in (HEALTH, LISTINGS):
+                observation["issues"] = ["http_error"]
+        first = assess(report)
+        self.assertTrue(first["notification"]["required"])
+        gap = "monitoring:scheduler:observation_gap_exceeded"
+        first["activeIncidents"][gap] = {
+            "kind": "monitoring", "component": "scheduler", "code": "observation_gap_exceeded"}
+        continuing = assess(report, first)
+        self.assertEqual(continuing["status"], "component_degraded")
+        self.assertEqual(continuing["notification"], {"required": False, "new": [], "resolved": [gap]})
+        for observation in report["observations"]:
+            if observation["path"] == MARKET:
+                observation["issues"] = ["market_degraded"]
+        worse = assess(report, continuing)
+        self.assertTrue(worse["notification"]["required"])
+        recovered = assess(healthy_report(), worse)
+        self.assertTrue(recovered["notification"]["required"])
+        self.assertFalse(assess(healthy_report(), recovered)["notification"]["required"])
+
+    def test_single_unconfirmed_sample_is_visible_but_does_not_page(self):
+        report = healthy_report()
+        report["observations"][-1]["issues"] = ["http_error"]
+        result = assess(report)
+        self.assertEqual(result["status"], "verification_limited")
+        self.assertTrue(result["notification"]["new"])
+        self.assertFalse(result["notification"]["required"])
+        self.assertFalse(assess(healthy_report(), result)["notification"]["required"])
+
+    def test_intermittent_observation_cannot_close_and_reopen_the_same_failure(self):
+        failed = healthy_report()
+        for observation in failed["observations"]:
+            if observation["path"] == HEALTH:
+                observation["issues"] = ["http_error"]
+        confirmed = assess(failed)
+        intermittent = healthy_report()
+        intermittent["observations"].append(sample(HEALTH, issues=["http_error"]))
+        continuing = assess(intermittent, confirmed)
+        self.assertEqual(continuing["activeIncidents"], confirmed["activeIncidents"])
+        self.assertEqual(continuing["notification"], {"required": False, "new": [], "resolved": []})
+        self.assertFalse(assess(failed, continuing)["notification"]["required"])
+        self.assertTrue(assess(healthy_report(), continuing)["notification"]["required"])
 
     def test_repeated_market_failure_is_component_degradation(self):
         report = healthy_report()

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
+import { EMAIL_VERIFICATION_UNCONFIRMED_COPY, isAuthProviderRateLimitError, isAuthProviderUnavailableError } from "@/lib/auth-provider-errors";
+import { logEvent } from "@/lib/structured-logging";
 import { createSupabaseAuthClient } from "@/lib/supabase-auth-provider";
 import { consumeEmailVerificationToken } from "@/lib/alpha-exchange-store";
 import { resolveSupportedRequestLocale } from "@/lib/request-locale";
@@ -33,14 +36,25 @@ export async function POST(request: NextRequest) {
     windowMs: 60_000,
   });
   if (!rate.allowed) {
+    if (rate.reason === "limiter_unavailable") return authLimiterUnavailable("verify_email", locale, rate.retryAfterSeconds);
     return NextResponse.json(
       { error: copy.rateLimited },
       { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": String(rate.retryAfterSeconds) } },
     );
   }
 
+  function unconfirmed() {
+    logEvent("error", { event: "auth_verify_email", outcome: "failed", reason: "verification_unconfirmed" });
+    return NextResponse.json({ error: EMAIL_VERIFICATION_UNCONFIRMED_COPY[locale] }, { status: 503, headers: AUTH_RESPONSE_HEADERS });
+  }
+
+  let body: Record<string, unknown> | null;
   try {
-    const body = await request.json();
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: copy.invalid }, { status: 400, headers: AUTH_RESPONSE_HEADERS });
+  }
+  try {
     const token = String(body?.token ?? "").trim();
     const tokenHash = String(body?.tokenHash ?? body?.token_hash ?? "").trim();
     // Local-password accounts use an opaque, store-backed raw token. Supabase
@@ -76,6 +90,12 @@ export async function POST(request: NextRequest) {
       type: verificationType,
     });
     if (error) {
+      if (isAuthProviderRateLimitError(error)) {
+        return NextResponse.json({ error: copy.rateLimited }, {
+          status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": "60" },
+        });
+      }
+      if (isAuthProviderUnavailableError(error)) return unconfirmed();
       return NextResponse.json({ error: copy.failed }, { status: 400, headers: AUTH_RESPONSE_HEADERS });
     }
     return NextResponse.json(
@@ -83,9 +103,6 @@ export async function POST(request: NextRequest) {
       { headers: AUTH_RESPONSE_HEADERS },
     );
   } catch {
-    return NextResponse.json(
-      { error: copy.failed },
-      { status: 400, headers: AUTH_RESPONSE_HEADERS },
-    );
+    return unconfirmed();
   }
 }

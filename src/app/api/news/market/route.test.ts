@@ -138,14 +138,22 @@ it("expires individual breaking stories during a shared read and on a hot cache 
 });
 
 it("never shares a cached Today supplement with an ordinary archive of the same dates",async()=>{
-  const db={query:vi.fn(async()=>({rows:[{current:true}]})),waitingCount:0,totalCount:1,idleCount:1};
+  const worker=vi.fn().mockResolvedValueOnce({rows:[{current:true}]}).mockResolvedValueOnce({rows:[{current:false}]});
+  const editorial=vi.fn().mockResolvedValue({rows:[]});
+  const query=vi.fn((sql:string)=>sql.includes("from alpha_intelligence.events")?worker():editorial(sql));
+  const db={query,waitingCount:0,totalCount:1,idleCount:1};
   mocks.auth.mockResolvedValue({user:{id:"member"}});mocks.pool.mockReturnValue(db);
   const now=Date.now();
   const url="week&start="+(now-420000)+"&end="+(now+85980000);
-  for(const view of [url+"&today=1",url,url+"&today=1"]){
-    expect((await GET(request(view))).status).toBe(200);
+  for(const [view,delayed] of [[url+"&today=1",false],[url,true],[url+"&today=1",false]] as const){
+    const result=await GET(request(view));
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({delayed});
   }
-  expect(db.query).toHaveBeenCalledTimes(2);
+  expect(worker).toHaveBeenCalledTimes(2);
+  expect(editorial).toHaveBeenCalledTimes(2);
+  for(const [sql] of editorial.mock.calls) expect(sql).toContain("from alpha_intelligence.bulletins");
+  expect(query).toHaveBeenCalledTimes(4);
   expect(mocks.auth).toHaveBeenCalledTimes(3);
 });
 
@@ -193,6 +201,7 @@ it("keeps the Today supplement, calendar health and gold filters consistent in P
       return res.json();
     };
     const first=await get(url);
+    expect(first.bulletins).toBeUndefined();
     expect(first.stories).toHaveLength(80);
     expect(first.reports).toMatchObject([{title:"Currency report"}]);
     expect(first.arrivals).toMatchObject([{title:"Late report",lateArrival:true}]);
@@ -206,6 +215,21 @@ it("keeps the Today supplement, calendar health and gold filters consistent in P
     expect(global.reports).toBeUndefined();
     const crypto=await get(url+"&topic=crypto");
     expect((await get(url+"&topic=crypto&cursor="+crypto.next)).stories).toMatchObject([{source:"Binance spot"}]);
+    // An editorial outage must not hide worker stories or require a process restart to recover.
+    await pg.exec(`create table alpha_intelligence.bulletins(
+      slug text primary key, severity text, en jsonb, ar jsonb, he jsonb, sources text[],
+      published_at timestamptz, updated_at timestamptz, withdrawn_at timestamptz)`);
+    const sample={summary:"Fixture",impact:"Test only",result:"Test only"};
+    await pg.query(`insert into alpha_intelligence.bulletins values
+      ('fixture-only','high',$1,$2,$3,array['https://example.org/fixture'],now(),now(),null)`,
+      ["Test notice","إشعار اختباري","הודעת בדיקה"].map(title=>JSON.stringify({...sample,title})));
+    const byTitle=await get(url+"&q="+encodeURIComponent("הודעת"));
+    expect(byTitle.bulletins).toEqual([{slug:"fixture-only",severity:"high",updatedAt:expect.any(String),
+      en:"Test notice",ar:"إشعار اختباري",he:"הודעת בדיקה"}]);
+    expect((await get(url+"&q=unrelated")).bulletins).toBeUndefined();
+    expect((await get(url+"&high=1")).bulletins).toEqual(byTitle.bulletins);
+    await pg.exec("update alpha_intelligence.bulletins set withdrawn_at=now()");
+    expect((await get(url+"&q="+encodeURIComponent("הודעת"))).bulletins).toBeUndefined();
     expect((await get("calendar")).delayed).toBe(false);
     expect((await get("context")).delayed).toBe(false);
     await pg.exec("update alpha_intelligence.health set payload=payload||'{\"failures\":1}'::jsonb where name='BLS calendar'");

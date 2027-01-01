@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import type { Pool } from "pg";
-import type { AlphaExchangeDb } from "@/types/alpha-exchange";
+import type { AlphaExchangeDb, PurchaseRequest } from "@/types/alpha-exchange";
 import { getSnapshotIdentityUsers } from "@/lib/alpha-exchange-identity-directory";
 import { offlineRecognitionAuditId, validatedOfflineTradeRecognitions } from "@/lib/offline-trade-recognition";
 import { historicalReconciliationHash } from "@/lib/historical-trade-reconciliation";
@@ -96,8 +96,13 @@ afterEach(() => {
   globalThis.__alphaExchangeMemorySnapshot = undefined as never;
   globalThis.__alphaExchangeMemoryEvidenceContent = undefined as never;
 });
-function repository(mode: "memory" | "postgres") {
-  const pool = { query: (sql: string, values?: unknown[]) => pg.query(sql, values), on: vi.fn(), connect: vi.fn() } as unknown as Pool;
+function repository(mode: "memory" | "postgres", inspectRows?: (rows: unknown[]) => void) {
+  const query = async (sql: string, values?: unknown[]) => {
+    const result = await pg.query(sql, values);
+    inspectRows?.(result.rows);
+    return result;
+  };
+  const pool = { query, on: vi.fn(), connect: vi.fn() } as unknown as Pool;
   const result = new AlphaExchangeRepository(mode === "memory" ? null : pool);
   vi.spyOn(result, "ensureReady").mockResolvedValue();
   return result;
@@ -143,6 +148,67 @@ describe.each(["memory", "postgres"] as const)("offline recognition read depende
     expect(getSnapshotIdentityUsers(scoped).find(row => row.id === "owner")?.role).toBe("owner");
     expect(JSON.stringify(scoped)).not.toContain("private-owner@example.test");
   });
+  it("excludes chat image bytes from marketplace reads while retaining history and protecting canonical rows", async () => {
+    const history: PurchaseRequest = {
+      id: "history", listingId: "past-listing", buyerId: "buyer", buyerName: "Buyer", sellerId: "seller",
+      status: "completed", createdAt: NOW, updatedAt: NOW, completedAt: NOW, usdtAmount: "1225",
+      fiatAmount: "3920", currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer",
+      buyerReview: { reviewerUserId: "buyer", rating: 4, comment: "Complete", createdAt: NOW },
+      timeline: [{ id: "event", type: "trade_completed", actorUserId: "buyer", actorRole: "buyer", message: "Paid", createdAt: NOW }],
+      messages: [
+        { id: "proposal", purchaseRequestId: "history", kind: "system", senderUserId: "seller", senderRole: "approved_seller",
+          message: "Seller proposed a new price", readByUserIds: [], createdAt: NOW },
+        { id: "proof", purchaseRequestId: "history", kind: "user", senderUserId: "buyer", senderRole: "buyer",
+          message: "Payment receipt", readByUserIds: ["seller"], createdAt: NOW },
+      ],
+    };
+    const original = structuredClone(history);
+    Object.assign(original.messages![1], { imageUrl: "data:image/png;base64," + "A".repeat(512 * 1024),
+      imageName: "private-receipt.png", imageMimeType: "image/png" });
+    const direct: PurchaseRequest = {
+      id: "direct", listingId: "other-listing", sellerId: "other-seller", buyerId: "buyer", buyerName: "Buyer",
+      status: "pending", createdAt: NOW, updatedAt: NOW, usdtAmount: "100", fiatAmount: "320",
+      currency: "ILS", network: "TRC20", paymentMethod: "Bank Transfer", timeline: [],
+    };
+    const canonical = [original, direct];
+    const wire: string[] = [];
+    const repo = repository(mode, rows => wire.push(JSON.stringify(rows)));
+    if (mode === "postgres") await pg.exec("begin");
+    try {
+      if (mode === "postgres") {
+        for (const [index, row] of canonical.entries()) {
+          await pg.query(`insert into alpha_exchange.purchase_requests(id,seller_id,buyer_id,status,sort_index,payload)
+            values ($1,$2,$3,$4,$5,$6::jsonb)`, [row.id, row.sellerId, row.buyerId, row.status, index, JSON.stringify(row)]);
+        }
+      } else {
+        globalThis.__alphaExchangeMemorySnapshot!.purchaseRequests = structuredClone(canonical);
+      }
+
+      const guest = await repo.loadMarketplaceListingSnapshotForViewer();
+      const member = await repo.loadMarketplaceListingSnapshotForViewer("buyer");
+      expect(guest.snapshot.purchaseRequests).toEqual([history]);
+      expect(member.snapshot.purchaseRequests).toEqual([history, direct]);
+      expect(member.snapshot.__marketplaceListingsReadOnly).toBe(true);
+      // @ts-expect-error A detached marketplace projection is not a writable snapshot.
+      await expect(repo.saveSnapshot(member.snapshot)).rejects.toThrow("cannot be saved as canonical snapshots");
+      await expect(repo.saveSnapshot(JSON.parse(JSON.stringify(guest.snapshot)))).rejects.toThrow("cannot be saved as canonical snapshots");
+      if (mode === "postgres") {
+        // Inspect the SQL result before the application can strip fields in JavaScript.
+        expect(wire).toHaveLength(2);
+        for (const rows of wire) {
+          expect(rows).not.toContain("private-receipt.png");
+          expect(Buffer.byteLength(rows)).toBeLessThan(32 * 1024);
+        }
+        const stored = await pg.query<{ payload: PurchaseRequest }>("select payload from alpha_exchange.purchase_requests order by sort_index");
+        expect(stored.rows.map(row => row.payload)).toEqual(canonical);
+      } else {
+        expect(globalThis.__alphaExchangeMemorySnapshot!.purchaseRequests).toEqual(canonical);
+      }
+    } finally {
+      if (mode === "postgres") await pg.exec("rollback");
+    }
+  });
+
   it("retains proof dependencies on marketplace reads without adding partial-history rank candidates", async () => {
     const { snapshot, unpaidCommissionSellerIds } = await repository(mode).loadMarketplaceListingSnapshotForViewer("buyer");
     expect(snapshot.users.map(row => row.id)).toEqual(["seller", "buyer"]);

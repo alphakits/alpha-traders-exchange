@@ -10,6 +10,11 @@ export const AUTH_WEAK_PASSWORD_COPY = {
   ar: "كلمة المرور ضعيفة أو ظهرت في تسريب بيانات. اختر كلمة مرور أقوى وفريدة.",
 };
 
+export const EMAIL_VERIFICATION_UNCONFIRMED_COPY = {
+  en: "We could not confirm email verification. When service returns, try signing in before requesting a new link.",
+  ar: "تعذر تأكيد توثيق البريد الإلكتروني. عند عودة الخدمة، حاول تسجيل الدخول قبل طلب رابط جديد.",
+};
+
 export function isUnconfirmedEmailError(error: AuthProviderError) {
   return error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message ?? "");
 }

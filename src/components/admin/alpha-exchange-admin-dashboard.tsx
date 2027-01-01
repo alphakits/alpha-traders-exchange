@@ -567,6 +567,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
   const [systemHealth, setSystemHealth] = useState<SystemHealthSnapshot | null>(null);
   const [systemHealthLoading, setSystemHealthLoading] = useState(false);
   const [systemHealthError, setSystemHealthError] = useState<string | null>(null);
+  const readinessPassed = !systemHealthError && systemHealth?.status === "healthy";
+  const operationsClear = !systemHealthError && systemHealth?.operations?.status === "healthy";
   const systemHealthReadEpoch = useRef(0);
 
   const [applicationsQuery, setApplicationsQuery] = useState("");
@@ -756,6 +758,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     setData(null);
     setSmsHistoryState("error");
     setSystemHealth(null);
+    setSystemHealthError(null);
     setSelectedSeller(null);
     setSelectedSellerProfile(null);
     setSelectedRequest(null);
@@ -904,7 +907,6 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
     const epoch = ++systemHealthReadEpoch.current;
     const current = () => dashboardMounted.current && epoch === systemHealthReadEpoch.current;
     setSystemHealthLoading(true);
-    setSystemHealthError(null);
     try {
       const response = await readOwnerDashboardJson("/api/admin/system-health");
       if (!current()) return;
@@ -918,6 +920,7 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
         throw new Error("health_check_failed");
       }
       setSystemHealth(payload);
+      setSystemHealthError(null);
     } catch {
       if (current()) setSystemHealthError(t("Website health could not be loaded. Try again.", "تعذر تحميل حالة الموقع. حاول مرة أخرى."));
     } finally {
@@ -4028,18 +4031,18 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
 
                   {activeSection === "system-health" ? (
                     <div className="space-y-5" aria-live="polite">
-                      <Card className={`bg-[#0B0B0B]/90 ${systemHealth?.status === "degraded" ? "border-amber-500/35" : "border-emerald-500/30"}`}>
+                      <Card className={`bg-[#0B0B0B]/90 ${readinessPassed ? "border-emerald-500/30" : "border-amber-500/35"}`}>
                         <CardHeader>
                           <div className="flex flex-wrap items-start justify-between gap-4">
                             <div>
                               <CardTitle className="flex items-center gap-2">
-                                <ShieldCheck className={`h-5 w-5 ${systemHealth?.status === "degraded" ? "text-amber-300" : "text-emerald-300"}`} aria-hidden="true" />
+                                <ShieldCheck className={`h-5 w-5 ${readinessPassed ? "text-emerald-300" : "text-amber-300"}`} aria-hidden="true" />
                                 {t("Website Health", "حالة الموقع")}
                               </CardTitle>
                               <CardDescription className="mt-2">
                                 {t(
-                                  "Live checks for the services required by buyers, sellers, chat, and notifications.",
-                                  "فحوصات مباشرة للخدمات التي يحتاجها المشترون والبائعون والمحادثة والإشعارات.",
+                                  "Checks the database, marketplace records and service settings. It does not test sign-in, live chat or message delivery.",
+                                  "يفحص قاعدة البيانات وسجلات السوق وإعدادات الخدمات. لا يختبر تسجيل الدخول أو المحادثة المباشرة أو تسليم الرسائل.",
                                 )}
                               </CardDescription>
                             </div>
@@ -4054,26 +4057,28 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                           ) : null}
                           {systemHealth ? (
                             <div className="flex flex-wrap items-center gap-3 text-sm text-[#D1D5DB]">
-                              <span className={`rounded-full border px-3 py-1 font-medium ${systemHealth.status === "healthy" ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" : "border-amber-500/35 bg-amber-500/10 text-amber-300"}`}>
-                                {systemHealth.status === "healthy" ? t("All systems healthy", "جميع الأنظمة تعمل") : t("Attention required", "تحتاج إلى مراجعة")}
+                              <span className={`rounded-full border px-3 py-1 font-medium ${readinessPassed ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" : "border-amber-500/35 bg-amber-500/10 text-amber-300"}`}>
+                                {systemHealthError ? t("Previous results only", "نتائج سابقة فقط")
+                                  : readinessPassed ? t("Readiness checks passed", "اجتازت فحوصات الجاهزية") : t("Attention required", "تحتاج إلى مراجعة")}
                               </span>
                               <span>{t("Last checked", "آخر فحص")}: {currencyText(formatDate(systemHealth.checkedAt))}</span>
+                              <span>{t("Environment", "البيئة")}: <bdi dir="ltr">{systemHealth.environment}</bdi></span>
                               <span>{t("Release", "الإصدار")}: <bdi dir="ltr">{currencyText(systemHealth.release)}</bdi></span>
                               <span>{t("Check time", "مدة الفحص")}: {systemHealth.durationMs} ms</span>
                             </div>
                           ) : systemHealthLoading ? (
-                            <p className="text-sm text-[#D1D5DB]">{t("Running live service checks...", "جارٍ فحص الخدمات مباشرة...")}</p>
+                            <p className="text-sm text-[#D1D5DB]">{t("Checking readiness...", "جارٍ فحص الجاهزية...")}</p>
                           ) : null}
                         </CardContent>
                       </Card>
 
                       {systemHealth?.operations ? (
-                        <Card className={`bg-[#0B0B0B]/90 ${systemHealth.operations.status === "critical" ? "border-red-500/40" : systemHealth.operations.status === "attention" ? "border-amber-500/35" : "border-emerald-500/25"}`}>
+                        <Card className={`bg-[#0B0B0B]/90 ${systemHealth.operations.status === "critical" ? "border-red-500/40" : operationsClear ? "border-emerald-500/25" : "border-amber-500/35"}`}>
                           <CardHeader>
                             <div className="flex flex-wrap items-start justify-between gap-3">
                               <div>
                                 <CardTitle className="flex items-center gap-2">
-                                  {systemHealth.operations.status === "healthy" ? <CheckCircle2 className="h-5 w-5 text-emerald-300" aria-hidden="true" /> : <AlertTriangle className={`h-5 w-5 ${systemHealth.operations.status === "critical" ? "text-red-300" : "text-amber-300"}`} aria-hidden="true" />}
+                                  {operationsClear ? <CheckCircle2 className="h-5 w-5 text-emerald-300" aria-hidden="true" /> : <AlertTriangle className={`h-5 w-5 ${systemHealth.operations.status === "critical" ? "text-red-300" : "text-amber-300"}`} aria-hidden="true" />}
                                   {t("Marketplace Operational Guard", "مراقبة عمليات السوق")}
                                 </CardTitle>
                                 <CardDescription className="mt-2">
@@ -4083,12 +4088,11 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                   ))}
                                 </CardDescription>
                               </div>
-                              <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${systemHealth.operations.status === "critical" ? "border-red-500/40 bg-red-500/10 text-red-200" : systemHealth.operations.status === "attention" ? "border-amber-500/40 bg-amber-500/10 text-amber-200" : "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"}`}>
+                              <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${systemHealth.operations.status === "critical" ? "border-red-500/40 bg-red-500/10 text-red-200" : operationsClear ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200" : "border-amber-500/40 bg-amber-500/10 text-amber-200"}`}>
                                 {systemHealth.operations.status === "critical"
                                   ? t("Immediate review", "مراجعة فورية")
-                                  : systemHealth.operations.status === "attention"
-                                    ? t("Attention needed", "تحتاج إلى متابعة")
-                                    : t("No operational issues", "لا توجد مشاكل تشغيلية")}
+                                  : operationsClear ? t("No issues detected", "لم تُرصد مشاكل")
+                                    : systemHealthError ? t("Not current", "غير محدّث") : t("Attention needed", "تحتاج إلى متابعة")}
                               </span>
                             </div>
                           </CardHeader>
@@ -4127,11 +4131,11 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                                   </div>
                                 ))}
                               </div>
-                            ) : (
+                            ) : operationsClear ? (
                               <p className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-200">
-                                {t("All marketplace workflows are consistent and no intervention is required.", "جميع مسارات السوق سليمة ولا تحتاج إلى تدخل.")}
+                                {t("No flags in this snapshot. Financial reconciliation is a separate review.", "لم تُرصد مشاكل في هذه اللقطة. تتطلب المطابقة المالية مراجعة منفصلة.")}
                               </p>
-                            )}
+                            ) : null}
                           </CardContent>
                         </Card>
                       ) : null}
@@ -4142,25 +4146,30 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
                             const arabicLabels: Record<SystemHealthSnapshot["checks"][number]["key"], string> = {
                               application: "تطبيق الموقع",
                               database: "قاعدة البيانات",
-                              authentication: "تسجيل الدخول والمصادقة",
-                              trade_room: "التحديثات المباشرة لغرفة الصفقة",
-                              notifications: "الإشعارات داخل الموقع",
-                              email: "البريد الإلكتروني للمعاملات",
+                              authentication: "إعدادات المصادقة",
+                              trade_room: "اتصال غرفة الصفقة بقاعدة البيانات",
+                              notifications: "اتصال الإشعارات بقاعدة البيانات",
+                              email: "إعدادات البريد الإلكتروني",
                               marketplace_operations: "عمليات السوق",
                             };
-                            const healthy = check.status === "healthy";
+                            const healthy = !systemHealthError && check.status === "healthy";
+                            const settings = check.key === "authentication" || check.key === "email";
+                            const dependency = check.key === "trade_room" || check.key === "notifications";
                             return (
                               <Card key={check.key} className={`bg-black/20 ${healthy ? "border-emerald-500/20" : "border-amber-500/35"}`}>
                                 <CardHeader className="pb-3">
                                   <div className="flex items-start justify-between gap-3">
                                     <CardTitle className="text-base">{currencyText(isArabic ? arabicLabels[check.key] : check.label)}</CardTitle>
                                     <span className={`rounded-full border px-2.5 py-1 text-xs ${healthy ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" : "border-amber-500/35 bg-amber-500/10 text-amber-300"}`}>
-                                      {healthy ? t("Healthy", "يعمل") : t("Review", "مراجعة")}
+                                      {systemHealthError ? t("Not current", "غير محدّث") : !healthy ? t("Review", "مراجعة")
+                                        : settings ? t("Configured", "الإعدادات متوفرة")
+                                          : dependency ? t("Database only", "قاعدة البيانات فقط") : t("Check passed", "اجتاز الفحص")}
                                     </span>
                                   </div>
                                 </CardHeader>
                                 <CardContent className="space-y-2 pt-0 text-sm text-[#D1D5DB]">
-                                  <p>{currencyText(isArabic ? (healthy ? "الخدمة متاحة وتعمل بشكل طبيعي." : "الخدمة تحتاج إلى مراجعة من المالك.") : check.detail)}</p>
+                                  <p>{systemHealthError ? t("Last result: ", "النتيجة السابقة: ") : null}
+                                    {currencyText(isArabic ? (check.status === "healthy" ? "نجح هذا الفحص فقط." : "يحتاج الفحص إلى مراجعة المالك.") : check.detail)}</p>
                                   {typeof check.latencyMs === "number" ? <p className="text-xs text-[#9CA3AF]">{t("Latency", "زمن الاستجابة")}: {check.latencyMs} ms</p> : null}
                                 </CardContent>
                               </Card>
@@ -4171,8 +4180,8 @@ export function AlphaExchangeAdminDashboard({ locale = "en", isOwner = false }: 
 
                       <p className="text-xs leading-5 text-[#9CA3AF]">
                         {t(
-                          "This screen refreshes every 30 seconds while open. Provider configuration checks confirm readiness without exposing credentials.",
-                          "تتجدد هذه الشاشة كل 30 ثانية أثناء فتحها. تتحقق فحوصات الإعداد من الجاهزية من دون إظهار بيانات الدخول السرية.",
+                          "This screen refreshes every 30 seconds while open.",
+                          "تتجدد هذه الشاشة كل 30 ثانية أثناء فتحها.",
                         )}
                       </p>
                     </div>

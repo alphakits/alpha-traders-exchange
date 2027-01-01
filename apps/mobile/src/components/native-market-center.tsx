@@ -1,7 +1,7 @@
 import { BrandedText as Text } from "./branded-text";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { isFxPairUsable } from "@alpha-traders/contracts";
+import { hasDisplayableMarketPrice, isFxPairUsable } from "@alpha-traders/contracts";
 import { colors, radius, spacing, typography } from "@alpha-traders/design-tokens";
 import {
   getPublicMarketSnapshot,
@@ -24,6 +24,7 @@ function formatChange(value: number | null) {
 
 function sourceLabel(pair: PublicMarketPair, isAr: boolean) {
   const value = pair.reference ?? pair.source;
+  if (value.startsWith("env:")) return isAr ? "مرجع ثابت" : "Configured reference";
   if (!isAr) return value;
   const normalized = value.trim().toLowerCase();
   if (normalized === "marketplace reference") return "مرجع السوق";
@@ -63,9 +64,10 @@ export function NativeMarketCenter() {
   }
 
   const heroPair = snapshot.pairs.usdtIls;
-  const isLive = !query.error && heroPair.quoteStatus === "live"
-    && !snapshot.unavailablePairs.includes("usdtIls") && isFxPairUsable(heroPair);
   const supportingPairs = [snapshot.pairs.btcUsdt, snapshot.pairs.ethUsdt];
+  const isLive = !query.error && snapshot.status === "live" && !snapshot.stale && !snapshot.unavailablePairs.length
+    && heroPair.quoteStatus === "live" && isFxPairUsable(heroPair)
+    && supportingPairs.every(pair => hasDisplayableMarketPrice(pair) && pair.quoteStatus !== "stale");
   const updatedAt = new Date(heroPair.quotedAt ?? "");
   const updatedLabel = Number.isFinite(updatedAt.getTime())
     ? updatedAt.toLocaleTimeString(isAr ? "ar-IL" : "en-IL", { hour: "2-digit", minute: "2-digit" })
@@ -79,13 +81,13 @@ export function NativeMarketCenter() {
             {isAr ? "مركز ألفا للسوق" : "Alpha Market Center"}
           </Text>
           <Text style={[styles.body, isRTL && styles.rtlText]}>
-            {isAr ? "بيانات السوق المباشرة لأسعار Alpha Exchange." : "Live market data powering Alpha Exchange pricing."}
+            {isAr ? "الأسعار المرجعية لسوق Alpha Exchange." : "Market references for Alpha Exchange."}
           </Text>
         </View>
         <View style={[styles.liveBadge, !isLive && styles.degradedBadge]}>
           <View style={[styles.liveDot, !isLive && styles.degradedDot]} />
           <Text style={[styles.liveText, !isLive && styles.degradedText]}>
-            {isLive ? (isAr ? "مباشر" : "LIVE") : (isAr ? "آخر سعر" : "LAST PRICE")}
+            {isLive ? (isAr ? "مباشر" : "LIVE") : (isAr ? "تحديث متأخر" : "Delayed update")}
           </Text>
         </View>
       </View>
@@ -103,16 +105,20 @@ export function NativeMarketCenter() {
           <Text style={styles.change}>{formatChange(heroPair.changePercent)}</Text>
         </View>
         <Text style={[styles.source, isRTL && styles.rtlText]}>{isAr ? "مرجع USD/ILS لعروض USDT" : "USD/ILS benchmark for USDT listings"}</Text>
-        <Text style={[styles.source, isRTL && styles.rtlText]}>{heroPair.source}</Text>
+        <Text style={[styles.source, isRTL && styles.rtlText]}>{hasDisplayableMarketPrice(heroPair) ? heroPair.source : (isAr ? "السعر غير متاح" : "Price unavailable")}</Text>
       </View>
 
       <View style={styles.supportingGrid}>
         {supportingPairs.map((pair) => (
           <View key={pair.key} style={styles.pairCard}>
             <Text style={styles.pairLabel}>{pair.label}</Text>
-            <Text monetary style={styles.pairPrice}>{formatPrice(pair)}</Text>
-            <Text style={[styles.change, (pair.changePercent ?? 0) < 0 && styles.negative]}>{formatChange(pair.changePercent)}</Text>
-            <Text numberOfLines={1} style={styles.source}>{sourceLabel(pair, isAr)}</Text>
+            {hasDisplayableMarketPrice(pair) ? (
+              <>
+                <Text monetary style={styles.pairPrice}>{formatPrice(pair)}</Text>
+                <Text style={[styles.change, (pair.changePercent ?? 0) < 0 && styles.negative]}>{formatChange(pair.changePercent)}</Text>
+                <Text numberOfLines={1} style={styles.source}>{sourceLabel(pair, isAr)}</Text>
+              </>
+            ) : <Text style={styles.warning}>{isAr ? "السعر غير متاح" : "Price unavailable"}</Text>}
           </View>
         ))}
       </View>

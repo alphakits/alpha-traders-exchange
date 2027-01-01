@@ -53,7 +53,7 @@ function startWorker() {
 }
 function ok(result) { assert.equal(result.ok, true, `${result.code ?? ""}: ${result.error ?? ""}`); return result.result; }
 function passed(name, details = {}) { checks.push({ name, status: "PASS", details }); console.log(`PASS ${name}`); }
-const terms = { amount: "1000", price: "3.20", network: "TRC20", paymentMethod: "Bank Transfer", city: "" };
+const terms = { amount: "1000", price: "3.05", network: "TRC20", paymentMethod: "Bank Transfer", city: "" };
 const publish = (userId = "buyer", operationId = randomUUID()) => ({ userId, body: { terms, operationId } });
 const offer = (demand, userId) => ({ userId, demandId: demand.id, body: { listingId: `listing-${userId}`, revision: demand.revision, price: "3.10", operationId: randomUUID() } });
 function match(demand, response) { return { buyerId: demand.requesterId, actorUserId: demand.requesterId, buyerName: `Private ${demand.requesterId}`,
@@ -101,6 +101,11 @@ try {
   const demand = duplicate[0];
   const blocked = await b.call("publish", publish()); assert.equal(blocked.ok, false);
   passed("publication idempotency and one open demand across processes");
+  const belowRequest = offer(demand, "seller");
+  belowRequest.body.price = "3.00";
+  assert.equal((await a.call("offer", belowRequest)).code, "COUNTER_PRICE_RANGE");
+  assert.equal(ok(await b.call("snapshot")).usdtDemands[0].offers.length, 0);
+  passed("a counter below the requested rate is rejected without recording an offer");
   const responses = (await Promise.all([a.call("offer", offer(demand, "seller")), b.call("offer", offer(demand, "seller-two"))])).map(ok);
   assert.equal(ok(await a.call("snapshot")).usdtDemands[0].offers.length, 2);
   passed("parallel seller responses retained without lost updates");

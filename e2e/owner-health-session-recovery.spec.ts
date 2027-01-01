@@ -43,6 +43,8 @@ test("a temporary health outage preserves the owner session and can recover with
   });
   await page.getByRole("button", { name: "Check Now", exact: true }).click();
   await expect(page.getByText("Website health could not be loaded. Try again.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Previous results only", { exact: true })).toBeVisible();
+  await expect(page.getByText("Readiness checks passed", { exact: true })).toBeHidden();
   await expect(page).toHaveURL(new RegExp("/en/admin/alpha-exchange"));
   const authorized = await page.request.get("/api/alpha-exchange/admin-prep");
   expect(authorized.status()).toBe(200);
@@ -50,6 +52,7 @@ test("a temporary health outage preserves the owner session and can recover with
   unavailable = false;
   await page.getByRole("button", { name: "Check Now", exact: true }).click();
   await expect(page.getByText("Website health could not be loaded. Try again.", { exact: true })).toBeHidden();
+  await expect(page.getByText("Previous results only", { exact: true })).toBeHidden();
   await expect(page.getByText(/^Last checked:/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
 });

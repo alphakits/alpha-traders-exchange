@@ -20,7 +20,7 @@ export function EventCard({ event: sourceEvent, locale, timeZone, now, selected 
   const DetailHeading = nested ? "h5" : "h4";
   // A scheduled time alone cannot release an embargoed figure or summary.
   const event = sourceEvent.publishedAt && !(Date.parse(sourceEvent.publishedAt) <= now)
-    ? { ...sourceEvent, actual: null, outcome: undefined, publishedAt: null }
+    ? { ...sourceEvent, actual: null, revised: null, outcome: undefined, publishedAt: null }
     : sourceEvent;
   const status = newsEventStatus(event, now);
   const released = status === "released";

@@ -82,6 +82,17 @@ describe("FooterMarketOverview", () => {
     expect(screen.queryByText("$118,000")).toBeNull();
   });
 
+  it("suppresses a legacy default and its derived move but not a real price on the same read", () => {
+    useMarketFeedMock.mockReturnValue({ snapshot: {
+      ...snapshot, status: "degraded", stale: true, unavailablePairs: ["btcUsdt"],
+      pairs: { ...snapshot.pairs, btcUsdt: { ...snapshot.pairs.btcUsdt, source: "fallback:default" } },
+    } });
+    render(<FooterMarketOverview locale="en" />);
+    expect(screen.queryByText("$101,234.56")).toBeNull();
+    expect(screen.queryByText("+2.35%")).toBeNull();
+    expect(screen.getByText("$3,456.78")).toBeTruthy();
+  });
+
   it("keeps all pair text visible and directionally stable on narrow and Arabic layouts", () => {
     render(<FooterMarketOverview locale="ar" />);
 

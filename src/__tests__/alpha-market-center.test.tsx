@@ -46,6 +46,21 @@ it.each(["en", "ar"] as const)("shows distinct five-decimal marketplace referenc
 });
 
 describe("AlphaMarketCenterView", () => {
+  it.each(["en", "ar"] as const)("hides unavailable and legacy default prices and their changes in %s", locale => {
+    const unavailable: MarketSnapshot = {
+      ...snapshot, status: "degraded", stale: true, unavailablePairs: ["btcUsdt", "ethUsdt"],
+      pairs: {
+        ...snapshot.pairs,
+        btcUsdt: { ...snapshot.pairs.btcUsdt, source: "fallback:default" },
+        ethUsdt: { ...snapshot.pairs.ethUsdt, quoteStatus: "unavailable", source: "unavailable", price: 0 },
+      },
+    };
+    const { container } = render(<AlphaMarketCenterView locale={locale} snapshot={unavailable} isLoading={false} error={null} />);
+    expect(screen.getByText("₪3.64123")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/\$100,000|\$0\.00|▲[12]\.00%|fallback:default|Using last known price/);
+    expect(screen.getAllByText(locale === "ar" ? "السعر غير متاح" : "Price unavailable")).toHaveLength(2);
+  });
+
   it.each(["en", "ar"] as const)("explains a valid FX closure without an outage warning in %s", (locale) => {
     const closed: MarketSnapshot = {
       ...snapshot, status: "degraded",

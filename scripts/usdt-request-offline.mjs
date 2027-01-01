@@ -49,6 +49,8 @@ Object.assign(environment, {
   TEMP: runtimeTemp, TMP: runtimeTemp, TMPDIR: runtimeTemp,
   ALPHA_USDT_OFFLINE_PREVIEW: "1", ALPHA_E2E_TEST_SUPPORT: "1", ALPHA_E2E_LOOPBACK_ONLY: "1",
   ALPHA_USDT_OFFLINE_QUOTE_SCENARIOS: quoteScenarios ? "1" : "0",
+  // The isolated navigation tests require all three pairs. Fixed test references are never live.
+  ...(quoteScenarios || wiseDraft ? { ALPHA_MARKET_BTC_USDT_RATE: "81000", ALPHA_MARKET_ETH_USDT_RATE: "2700" } : {}),
   ALPHA_EXCHANGE_FORCE_INMEMORY_REPOSITORY: "1", ALPHA_USDT_REQUESTS_ENABLED: "1",
   ...(wiseDraft ? { ALPHA_WISE_DRAFT_ENABLED: "1", ALPHA_EXCHANGE_DATA_BACKEND: "json" } : {}),
   ALPHA_USDT_REQUEST_EMAIL_DELIVERY_ENABLED: "0", ALPHA_EXCHANGE_TWILIO_SEND_ENABLED: "false",

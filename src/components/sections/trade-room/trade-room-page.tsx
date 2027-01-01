@@ -384,14 +384,25 @@ export function getPrimaryAction(request: PurchaseRequest, actorUserId: string, 
   if (request.termsProposal?.status === "pending") return null;
 
   if (request.status === "pending" && isSeller) {
+    const instructions = isAtm
+      ? roomLocale === "he"
+        ? "לאחר האישור, המתינו עד שפרטי המשיכה יופיעו באזור המוגן. אם הקונה אישר מראש את שיתופם בתנאים האלה, הם יופיעו מיד. אשרו קבלה רק לאחר משיכת מלוא המזומן."
+        : isAr
+          ? "بعد القبول، انتظر ظهور بيانات السحب في القسم المحمي. تظهر فورًا إذا وافق المشتري مسبقًا على مشاركتها بهذه الشروط. لا تؤكد الاستلام إلا بعد سحب المبلغ كاملًا."
+          : "After accepting, wait for the withdrawal details to appear in the protected panel. They appear immediately if the buyer authorized sharing on these terms. Confirm receipt only after collecting the full cash amount."
+      : roomLocale === "he" ? "לאשר את התנאים האלה?" : isAr ? "هل توافق؟" : "Accept these terms?";
     return {
       label: request.priceMode === "buyer_offer" ? (roomText(roomLocale, isAr ? "قبول عرض السعر" : "Accept Price Offer", "Accept Price Offer")) : (roomText(roomLocale, isAr ? "قبول الطلب" : "Accept Trade", "Accept Trade")),
       successLabel: request.priceMode === "buyer_offer" ? (roomText(roomLocale, isAr ? "تم قبول عرض السعر" : "Price Offer Accepted", "Price Offer Accepted")) : (roomText(roomLocale, isAr ? "تم قبول الطلب" : "Trade Accepted", "Trade Accepted")),
       mode: "status",
       nextStatus: "accepted",
-      confirmationMessage: roomLocale === "he"
-        ? `יש לשלוח ${request.usdtAmount} USDT ברשת ${request.network}. ${isAtm ? "לאחר האישור, בדקו את פרטי המשיכה המוגנים. אשרו קבלה רק לאחר משיכת מלוא המזומן." : "לאשר את התנאים האלה?"}`
-        : roomText(roomLocale, isAr ? `سترسل ${request.usdtAmount} USDT على شبكة ${request.network}. ${isAtm ? "بعد القبول، راجع بيانات السحب المحمية. لا تؤكد الاستلام إلا بعد سحب المبلغ كاملًا." : "هل توافق؟"}` : `You will send ${request.usdtAmount} USDT on ${request.network}. ${isAtm ? "After accepting, check the protected withdrawal panel. Confirm receipt only after collecting the full cash amount." : "Accept these terms?"}`, "You will send {0} USDT on {1}. {2}", [request.usdtAmount, request.network, isAtm ? "After accepting, check the protected withdrawal panel. Confirm receipt only after collecting the full cash amount." : "Accept these terms?"]),
+      confirmationMessage: roomText(
+        roomLocale,
+        isAr ? `سترسل ${request.usdtAmount} USDT على شبكة ${request.network}. ${instructions}`
+          : `You will send ${request.usdtAmount} USDT on ${request.network}. ${instructions}`,
+        "You will send {0} USDT on {1}. {2}",
+        [request.usdtAmount, request.network, instructions],
+      ),
     };
   }
 
@@ -4182,6 +4193,7 @@ function TradeRoomPageSession({
                   <span>{roomText(roomLocale, isAr ? "البائع" : "Seller", "Seller")} · <bdi dir="ltr" className="font-semibold text-[#F5D77B]">{tradeChatPublicId(room, "seller")}</bdi></span>
                 </div>
 
+                {/* Reserve laptop space for the summary, wrapped chat controls and composer. */}
                 <div
                   ref={chatScrollRef}
                   onScroll={handleChatScroll}
@@ -4189,7 +4201,7 @@ function TradeRoomPageSession({
                   role="region"
                   aria-label={roomText(roomLocale, isAr ? "رسائل الدردشة" : "Chat messages", "Chat messages")}
                   tabIndex={0}
-                  className="h-[clamp(216px,min(48svh,100svh_-_350px),560px)] min-h-0 space-y-2 overflow-y-auto overscroll-y-contain rounded-2xl border border-white/10 bg-black/30 p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A227]"
+                  className="h-[clamp(216px,min(48svh,100svh_-_350px),560px)] lg:max-h-[max(216px,100svh_-_35rem)] min-h-0 space-y-2 overflow-y-auto overscroll-y-contain rounded-2xl border border-white/10 bg-black/30 p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A227]"
                 >
                   {chatBubbles}
                 </div>

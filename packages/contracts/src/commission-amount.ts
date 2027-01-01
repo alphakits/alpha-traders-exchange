@@ -57,10 +57,12 @@ export function calculateLegacySellerTotalAlphaDue(amount: string) {
   return fee === null ? null : Number((fee + fee).toFixed(2));
 }
 
+const commissionFormatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+
 /** Keep payable sub-cent balances visible without changing the precision of fiat totals. */
 export function formatCommissionAmount(value: number) {
   if (!Number.isFinite(value) || value < 0) return "—";
-  return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  return commissionFormatter.format(value);
 }
 
 /** Exact editable/copyable amount; grouping separators must not enter the payment request. */

@@ -151,6 +151,21 @@ describe("buildMarketplaceOperationalSnapshot", () => {
     },
   );
 
+  it("recognizes a pending Buy Request match as a shared reservation, but not an ordinary offer", () => {
+    const pending = request({ usdtDemandId: "demand-1", priceMode: "listing_price" });
+    const active = request({ id: "second", buyerId: "buyer-2", status: "accepted" });
+    const locked = listing({ status: "matched", activeTradeRequestId: pending.id });
+    expect(buildMarketplaceOperationalSnapshot({
+      marketplaceListings: [locked], purchaseRequests: [pending, active],
+    }, NOW)).toMatchObject({ status: "healthy", activeTrades: 1, incidents: [] });
+    expect(buildMarketplaceOperationalSnapshot({
+      marketplaceListings: [locked], purchaseRequests: [request()],
+    }, NOW).incidents).toMatchObject([{ kind: "orphaned_listing_lock" }]);
+    expect(buildMarketplaceOperationalSnapshot({
+      marketplaceListings: [listing()], purchaseRequests: [pending],
+    }, NOW).incidents).toMatchObject([{ kind: "unlinked_active_trade" }]);
+  });
+
   it("rejects a representative lock belonging to another listing", () => {
     const result = buildMarketplaceOperationalSnapshot({
       marketplaceListings: [listing({ status: "in_trade", activeTradeRequestId: "other-request" })],

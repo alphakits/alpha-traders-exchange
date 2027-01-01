@@ -196,6 +196,12 @@ for (const scenario of screenshots) {
         expect(chatBounds?.y, "Chat starts beside the current action").toBeLessThan(scenario.height / 2);
         expect(composerBounds && composerBounds.y + composerBounds.height, "Chat composer fits the laptop screen").toBeLessThanOrEqual(scenario.height);
         expect(sendBounds && sendBounds.y + sendBounds.height, "Send remains reachable without scrolling the page").toBeLessThanOrEqual(scenario.height);
+        expect(sendBounds?.height).toBeGreaterThanOrEqual(44);
+        await expect(composer).toBeInViewport({ ratio: 1 });
+        if (scenario.locale === "en") {
+          await chat.getByRole("button", { name: "Current step", exact: true }).click();
+          await expect(page.locator("#action-required")).toBeFocused();
+        }
       } else {
         const evidenceFollowsChat = await page.locator("#evidence").evaluate(element => {
           const chat = document.querySelector("#chat");
@@ -269,7 +275,10 @@ test.describe("touchscreen room navigation", () => {
     await expect(page.locator("#chat")).toBeFocused();
     const composer = page.getByTestId("trade-chat-composer");
     await composer.fill("This is an unsent demo message.");
-    await page.locator("#chat").getByRole("button", { name: "Current step", exact: true }).click();
+    const step = page.getByTestId("trade-room-mobile-navigation").getByRole("button", { name: "Current step", exact: true });
+    await expect(step).toHaveAttribute("aria-controls", "action-required");
+    await expect(step).toBeInViewport({ ratio: 1 });
+    await step.tap();
     await expect(page.locator("#action-required")).toBeFocused();
     await chatShortcut.click();
     await expect(composer).toHaveValue("This is an unsent demo message.");
@@ -370,8 +379,16 @@ test.describe("smart experience workflows", () => {
     await expect(page.getByRole("button", { name: "ביטול העסקה", exact: true })).toBeDisabled();
     await page.getByTestId("trade-details").locator("summary").first().click();
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
-    await page.getByLabel("בחירת אסמכתת תשלום", { exact: true }).setInputFiles({ name: "synthetic-receipt.png", mimeType: "image/png", buffer: png });
-    await clickConfirmedTradeAction(page, page.getByRole("button", { name: "העלאת אסמכתת תשלום", exact: true }), [/שילמתי בפועל/]);
+    const [picker] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("button", { name: "העלאת אסמכתה וסימון התשלום כנשלח", exact: true }).click(),
+    ]);
+    expect(await picker.element().getAttribute("aria-label")).toBe("בחירת אסמכתת תשלום");
+    await picker.setFiles({ name: "synthetic-receipt.png", mimeType: "image/png", buffer: png });
+    const consent = page.getByRole("dialog");
+    await expect(consent.getByRole("heading")).toContainText(/שילמתי בפועל .*ILS 999\.90/);
+    expect(await currentStatus(page)).toBe("accepted");
+    await consent.getByRole("button", { name: "אישור", exact: true }).click();
     await expect.poll(() => currentStatus(page)).toBe("payment_sent");
     await expect(page.locator("#status-banner").getByRole("status")).toContainText("המוכר");
     await expect(page.locator("#status-banner")).toContainText("אל תשלמו שוב");
@@ -517,6 +534,8 @@ test.describe("smart experience workflows", () => {
     await page.getByRole("button", { name: "סיום", exact: true }).click();
     await accept.click();
     await expect(page.getByRole("dialog")).toContainText("לאחר האישור, המתינו");
+    await expect(page.getByRole("dialog")).toContainText("הם יופיעו מיד");
+    await expect(page.getByRole("dialog")).toContainText("אשרו קבלה רק לאחר משיכת מלוא המזומן");
     await expect(page.getByRole("dialog")).not.toContainText("After accepting");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);

@@ -1,4 +1,4 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminIdentity } from "@/lib/admin-auth";
 import { buildAnalytics, readLessons, readMediaLibrary, readVersions } from "@/lib/admin-store";
@@ -17,9 +17,6 @@ export async function GET(request: NextRequest) {
       roles: ["admin", "editor", "instructor", "student"],
     }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to load admin bootstrap data." },
-      { status: 401 },
-    ));
+    return adminContentFailure(error, "bootstrap");
   }
 }

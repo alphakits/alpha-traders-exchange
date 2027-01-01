@@ -54,3 +54,47 @@ test.describe("Header brand lockup", () => {
     }
   }
 });
+
+test.describe("Mobile header ticker", () => {
+  test.use({
+    hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 },
+    contextOptions: { reducedMotion: "no-preference" },
+  });
+
+  for (const locale of ["en", "ar"] as const) {
+    test(`keeps the full ${locale} pause and resume target tappable`, async ({ page }) => {
+      await page.goto(`/${locale}`);
+      const ticker = page.locator("header [data-market-ticker]");
+      const toggle = ticker.getByRole("button");
+      const track = ticker.locator(".alpha-market-ticker__track");
+      await expect(ticker).toHaveAttribute("style", /--market-ticker-duration/);
+      await expect(track).toHaveCSS("animation-name", "alpha-market-ticker-scroll");
+
+      for (const width of [390, 320, 768]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        const target = await toggle.evaluate(button => {
+          const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
+          const corners = [left + 1, right - 1].every(x =>
+            [top + 1, bottom - 1].every(y => button.contains(document.elementFromPoint(x, y))));
+          return { width, height, x: left + width / 2, top, bottom, corners };
+        });
+        expect(target.width).toBeGreaterThanOrEqual(44);
+        expect(target.height).toBeGreaterThanOrEqual(44);
+        expect(target.corners, `All four ticker button corners are reachable at ${width}px`).toBe(true);
+
+        await page.touchscreen.tap(target.x, target.top + 1);
+        await expect(toggle).toHaveAttribute("aria-pressed", "true");
+        await expect(track).toHaveCSS("animation-play-state", "paused");
+        await page.touchscreen.tap(target.x, target.bottom - 1);
+        await expect(toggle).toHaveAttribute("aria-pressed", "false");
+        await expect(track).toHaveCSS("animation-play-state", "running");
+      }
+
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(toggle).toBeHidden();
+      await expect(track).toHaveCSS("animation-name", "none");
+      await expect(ticker.locator(".alpha-market-ticker__viewport")).toHaveCSS("overflow-x", "auto");
+    });
+  }
+});

@@ -206,6 +206,21 @@ describe("auth reset routes", () => {
     expect(payload.message).toBe("If an account exists for this email, we've sent password reset instructions.");
   });
 
+  it.each(["request", "confirm"])("stops reset %s without provider work when the limiter is down", async phase => {
+    mocks.checkRateLimit.mockResolvedValue({ allowed: false, reason: "limiter_unavailable", retryAfterSeconds: 30 });
+    const post = phase === "request" ? requestReset : confirmReset;
+    const response = await post(new NextRequest(`http://localhost/api/auth/reset/${phase}`, {
+      method: "POST", body: JSON.stringify(phase === "request" ? { email: "learner@example.test" }
+        : { tokenHash: "test-link", password: "test-password", confirmPassword: "test-password" }),
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(mocks.findUserByEmail).not.toHaveBeenCalled();
+    expect(mocks.resetPasswordForEmail).not.toHaveBeenCalled();
+    expect(mocks.verifyOtp).not.toHaveBeenCalled();
+    expect(mocks.updateUser).not.toHaveBeenCalled();
+  });
+
   it("shows a retryable error when local limiter is exceeded", async () => {
     mocks.checkRateLimit.mockReset();
     mocks.checkRateLimit

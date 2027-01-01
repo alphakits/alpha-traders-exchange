@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import type { Pool } from "pg";
+import { claimsPublication, delayedClaims } from "@/test/delayed-claims-fixture";
 import snapshot from "@/test/fixtures/official-news-calendar.json";
 import { weeklyCalendarSchema } from "./weekly-schema";
 import type { OfficialResult } from "./official-sources";
@@ -56,6 +57,12 @@ describe("server-only runtime News results on real PostgreSQL semantics", () => 
     expect(feed).toMatchObject({ officialUpdates: "active", officialStorageAvailable: true, officialCheckedAt: new Date(now).toISOString() });
     expect(feed.events.find(e => e.id === "official-dol-initial-claims-20261105")?.previous).toBe("190K");
     expect(calendar.events.find(e => e.id === claims.id)?.actual).toBeNull();
+  });
+  it.each([-1, 0, 1])("carries a packaged claims result forward only on publication (%i ms from publication)", offset => {
+    const [prior, current, next] = delayedClaims.events;
+    const merged = mergeOfficialResults(delayedClaims, [], claimsPublication + offset);
+    expect(merged.events).toEqual([prior, current, { ...next, previous: offset < 0 ? null : "194K" }]);
+    expect(next.previous).toBeNull();
   });
   it("leases one collector, is idempotent, and rejects obsolete workers", async () => {
     expect(await acquireOfficialNewsLease(now + 1000)).toBeNull();

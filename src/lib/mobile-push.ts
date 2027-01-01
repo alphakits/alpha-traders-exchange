@@ -20,7 +20,8 @@ const PUSH_RETRY_DELAY_CAP_MS = 5_000;
 const MAX_PUSH_BATCH = 100;
 // The shared runtime pool has five connections. Notification bursts must not
 // occupy all of them while financial actions wait to read or commit a trade.
-const MAX_CONCURRENT_PUSH_LOOKUPS = 2;
+const MAX_CONCURRENT_PUSH_QUERIES = 2;
+const MAX_SCHEDULED_PUSH_YIELD_MS = 2_000;
 const EXPO_PUSH_TOKEN_PATTERN = /^Expo(?:nent)?PushToken\[[A-Za-z0-9._=+\/-]{8,220}\]$/;
 const INSTALLATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,199}$/;
 
@@ -73,21 +74,25 @@ class ExpoPushResponseError extends Error {
 }
 
 let schemaPromise: Promise<void> | null = null;
-let activePushLookups = 0;
-const pushLookupWaiters: Array<() => void> = [];
+let activePushQueries = 0;
+const pushQueryWaiters: Array<() => void> = [];
+const claimedPushWaiters: Array<() => void> = [];
 
-async function withPushLookupSlot<T>(lookup: () => Promise<T>): Promise<T> {
-  if (activePushLookups < MAX_CONCURRENT_PUSH_LOOKUPS) {
-    activePushLookups += 1;
+async function withPushQuerySlot<T>(query: () => Promise<T>, stage: "new" | "claimed" = "new"): Promise<T> {
+  if (activePushQueries < MAX_CONCURRENT_PUSH_QUERIES) {
+    activePushQueries += 1;
   } else {
-    await new Promise<void>(resolve => pushLookupWaiters.push(resolve));
+    const waiters = stage === "claimed" ? claimedPushWaiters : pushQueryWaiters;
+    await new Promise<void>(resolve => waiters.push(resolve));
   }
   try {
-    return await lookup();
+    return await query();
   } finally {
-    const next = pushLookupWaiters.shift();
-    if (next) next(); // Transfer this slot to the oldest waiting lookup.
-    else activePushLookups -= 1;
+    // Finish rechecks and save returned tickets before newer work can
+    // consume the recovery window of an existing claim.
+    const next = claimedPushWaiters.shift() ?? pushQueryWaiters.shift();
+    if (next) next();
+    else activePushQueries -= 1;
   }
 }
 
@@ -581,7 +586,7 @@ async function sendClaimedBatch(
   }
   await Promise.all(subscriptions.map(subscription => {
     const index = currentSubscriptions.indexOf(subscription);
-    return completeDelivery(pool, deliveryKey, subscription, index >= 0 ? tickets[index] : undefined);
+    return withPushQuerySlot(() => completeDelivery(pool, deliveryKey, subscription, index >= 0 ? tickets[index] : undefined), "claimed");
   }));
 }
 
@@ -711,25 +716,33 @@ function readEligiblePushRows(pool: Pool, notification: Pick<AlphaExchangeNotifi
   // later sweep can then reach older devices instead of reselecting the same
   // twenty already-sent subscriptions. Send-time reads use the exact claimed
   // IDs/attempts so newly registered devices cannot displace active work.
-  // Queue only database lookups. Provider calls and shared receipt
+  // Queue only database work. Provider calls and shared receipt
   // recovery never retain a slot, so a slow provider cannot block other users.
   // The row and session remain canonical when a queued lookup actually runs.
-  return withPushLookupSlot(() => pool.query<EligiblePushRow>(
+  // OFFSET 0 keeps the small active-session join together in PostgreSQL's
+  // planner without limiting which devices can survive the delivery filters.
+  return withPushQuerySlot(() => pool.query<EligiblePushRow>(
     `select notification.payload, push.id, push.user_id, push.expo_push_token, push.session_token_hash, push.platform, push.locale,
             (select count(*)::int from alpha_exchange.notifications unread
              where unread.user_id = notification.user_id and unread.is_read = false) as unread_count
      from alpha_exchange.notifications notification
      join alpha_exchange.users recipient on recipient.id = notification.user_id
-     join alpha_exchange.mobile_push_subscriptions push on push.user_id = notification.user_id
-     join alpha_exchange.sessions session
-       on session.token_hash = push.session_token_hash
-      and session.user_id = push.user_id
-      and session.expires_at > now()
+     join (
+       select push.id, push.user_id, push.expo_push_token, push.session_token_hash,
+              push.platform, push.locale, push.updated_at, ${PUSH_BINDING_CREATED_ISO_SQL} as bound_at
+       from alpha_exchange.mobile_push_subscriptions push
+       join alpha_exchange.sessions session
+         on session.token_hash = push.session_token_hash
+        and session.user_id = push.user_id
+        and session.expires_at > now()
+       where push.user_id = $2 and push.active
+       offset 0
+     ) push on push.user_id = notification.user_id
      left join alpha_exchange.mobile_push_deliveries delivery on delivery.subscription_id = push.id
        and delivery.notification_id = ${NATIVE_PUSH_DELIVERY_KEY_SQL}
-     where notification.id = $1 and notification.user_id = $2 and push.active = true
+     where notification.id = $1 and notification.user_id = $2
        and ${NATIVE_PUSH_RECIPIENT_FILTER}
-       and ${NATIVE_PUSH_REVISION_SQL} >= ${PUSH_BINDING_CREATED_ISO_SQL}
+       and ${NATIVE_PUSH_REVISION_SQL} >= push.bound_at
        and ($3::text is null or ${NATIVE_PUSH_REVISION_SQL} >= $3)
        and (($4::text[] is null and ${NATIVE_PUSH_DELIVERY_DUE_SQL})
          or ($4::text[] is not null and delivery.status = 'processing' and exists (
@@ -741,7 +754,7 @@ function readEligiblePushRows(pool: Pool, notification: Pick<AlphaExchangeNotifi
       recovery ? new Date(Date.now() - 24 * 60 * 60_000).toISOString() : null,
       claims?.map(subscription => subscription.id) ?? null,
       claims?.map(subscription => subscription.attempt) ?? null],
-  ));
+  ), claims ? "claimed" : "new");
 }
 
 export async function deliverMobilePushNotification(notification: AlphaExchangeNotification, options: {
@@ -771,7 +784,7 @@ export async function deliverMobilePushNotification(notification: AlphaExchangeN
   }));
   const claimed: ClaimedPushSubscription[] = [];
   for (const subscription of subscriptions) {
-    const attempt = await claimDelivery(pool, deliveryKey, subscription);
+    const attempt = await withPushQuerySlot(() => claimDelivery(pool, deliveryKey, subscription), claimed.length ? "claimed" : "new");
     if (attempt) claimed.push({ ...subscription, attempt });
   }
   for (let index = 0; index < claimed.length; index += MAX_PUSH_BATCH) {
@@ -832,8 +845,48 @@ export function runMobilePushDeliverySweep() {
   return deliverySweep;
 }
 
+const scheduledPushWaits = new WeakMap<Pool, Promise<void>>();
+
+// A backed-up pool releases its first clients while other trades are still
+// waiting on locks. Let that burst finish before starting new background
+// queries. Share one listener, never a connection, and bound the wait so
+// continuous traffic cannot starve delivery.
+function yieldToQueuedRequests(pool: Pool) {
+  const pending = scheduledPushWaits.get(pool);
+  if (pending || !pool.waitingCount) return pending;
+  const wait = new Promise<void>(resolve => {
+    const resume = () => {
+      clearTimeout(deadline);
+      pool.off("release", onRelease);
+      resolve();
+    };
+    // pg emits release before returning the client to the idle list.
+    const onRelease = () => queueMicrotask(() => {
+      if (!pool.waitingCount && pool.idleCount === pool.totalCount) resume();
+    });
+    const deadline = setTimeout(resume, MAX_SCHEDULED_PUSH_YIELD_MS);
+    pool.on("release", onRelease);
+  }).finally(() => scheduledPushWaits.delete(pool));
+  scheduledPushWaits.set(pool, wait);
+  return wait;
+}
+
+async function deliverScheduledMobilePush(notification: AlphaExchangeNotification) {
+  const pool = requirePushPool();
+  await yieldToQueuedRequests(pool);
+  await ensurePushSchema(pool);
+  // Avoid planning the full eligibility join for every device-free recipient
+  // in a trade burst. Never cache absence or treat a registration as consent.
+  const active = await withPushQuerySlot(() => pool.query(
+    "select 1 from alpha_exchange.mobile_push_subscriptions where user_id = $1 and active limit 1",
+    [notification.userId],
+  ));
+  if (!active.rows.length) return reconcileExpoPushReceipts(pool);
+  return deliverMobilePushNotification(notification);
+}
+
 export function scheduleMobilePushDelivery(notification: AlphaExchangeNotification) {
-  const deliver = () => deliverMobilePushNotification(notification).catch((error) => {
+  const deliver = () => deliverScheduledMobilePush(notification).catch((error) => {
     logEvent("error", {
       event: "mobile_push_delivery",
       targetUserId: notification.userId,

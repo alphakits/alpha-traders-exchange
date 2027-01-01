@@ -1,9 +1,9 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, adminContentLimitFailure, privateAdminResponse } from "@/lib/admin-response";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
-import { addMediaItem, appendVersion, createLesson, inferMediaType, saveUploadedFile, validateUpload } from "@/lib/admin-store";
-import { checkSharedRateLimit, createRateLimitResponse } from "@/lib/rate-limit";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
+import { addMediaItem, appendVersion, createLesson, inferMediaType, InvalidMediaUpload, saveUploadedFile, validateUpload } from "@/lib/admin-store";
+import { checkSharedRateLimit } from "@/lib/rate-limit";
 import type { Lesson } from "@/types/academy";
 
 function guessLessonFromFileName(fileName: string, contentLocale: "en" | "ar"): Partial<Lesson> {
@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
   try {
     const identity = await resolveAdminIdentity(request);
     const rate = await checkSharedRateLimit({ headers: request.headers, key: "admin:lesson-import", identifier: identity.actor, maxRequests: 5, windowMs: 60 * 60_000 });
-    if (!rate.allowed) return privateAdminResponse(createRateLimitResponse(rate.retryAfterSeconds));
+    if (!rate.allowed) return adminContentLimitFailure(rate);
     const formData = await request.formData();
     const requestedContentLocale = formData.get("contentLocale");
     const contentLocale: "en" | "ar" = requestedContentLocale === "ar" ? "ar" : "en";
@@ -40,11 +40,16 @@ export async function POST(request: NextRequest) {
       return privateAdminResponse(NextResponse.json({ error: "No files provided for import." }, { status: 400 }));
     }
 
-    const createdLessons: Lesson[] = [];
+    // Reject invalid batches before uploading any objects. Keep only metadata
+    // between passes, not another copy of the entire folder in memory.
+    const checked = [];
     for (const file of files) {
-      const bytes = Buffer.from(await file.arrayBuffer());
-      const mimeType = validateUpload(file.name, file.size, bytes);
-      const upload = await saveUploadedFile(bytes, file.name, mimeType);
+      const mimeType = validateUpload(file.name, file.size, Buffer.from(await file.arrayBuffer()));
+      checked.push({ file, mimeType });
+    }
+    const createdLessons: Lesson[] = [];
+    for (const { file, mimeType } of checked) {
+      const upload = await saveUploadedFile(Buffer.from(await file.arrayBuffer()), file.name, mimeType);
       const mediaType = inferMediaType(file.name);
       const base = guessLessonFromFileName(file.name, contentLocale);
       const lesson = await createLesson(
@@ -95,6 +100,7 @@ export async function POST(request: NextRequest) {
       lessons: createdLessons,
     }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to import lessons." }, { status: adminErrorStatus(error) }));
+    if (error instanceof InvalidMediaUpload) return privateAdminResponse(NextResponse.json({ error: error.message }, { status: 400 }));
+    return adminContentFailure(error, "import");
   }
 }

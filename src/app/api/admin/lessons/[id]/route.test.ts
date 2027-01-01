@@ -66,9 +66,19 @@ describe("owner lesson API persistence", () => {
     expect((await save({ title: "Unauthorized" })).status).toBe(401);
     expect((await readLessons())[0].title).toBe("Original");
   });
-  it("returns an error and retains old content when version persistence fails", async () => {
+  it("keeps publishing validation distinct from an uncertain save", async () => {
+    const response = await save({ ...content, titleAr: "", status: "published" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Arabic lesson title is required before publishing." });
+    expect((await readLessons())[0].status).toBe("draft");
+    expect(await readVersions()).toHaveLength(1);
+  });
+  it("returns an unavailable response and retains old content when version persistence fails", async () => {
     vi.spyOn(await getAdminContentRepository(), "saveVersions").mockRejectedValueOnce(new Error("controlled audit failure"));
-    expect((await save({ ...content, title: "Failed save" })).status).toBe(400);
+    const response = await save({ ...content, title: "Failed save" });
+    expect(response.status).toBe(503);
+    expect(response.headers.has("retry-after")).toBe(false);
+    expect(await response.json()).toEqual({ error: "The change could not be confirmed. Check lessons and media before retrying." });
     expect((await readLessons())[0].title).toBe("Original");
     expect(await readVersions()).toHaveLength(1);
   });

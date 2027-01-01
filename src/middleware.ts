@@ -8,6 +8,7 @@ import { hasTrustedSameOrigin } from "@/lib/request-origin";
 import { allowsLocalTestSupportRequest } from "@/lib/runtime-safety";
 import { APP_PAGE_PATH_HEADER, getSignedOutPageDestination, isProtectedPage } from "@/lib/protected-page";
 import { enforceNetworkAccess } from "@/lib/network-access";
+import { maintenanceDocument } from "@/lib/service-update";
 
 const intlMiddleware = createMiddleware(routing);
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -75,6 +76,23 @@ export default async function middleware(request: Parameters<typeof intlMiddlewa
 
   const networkDenied = await enforceNetworkAccess(request, event);
   if (networkDenied) return networkDenied;
+
+  if (pathname === "/maintenance" && (request.method === "GET" || request.method === "HEAD")) {
+    const choice = request.nextUrl.searchParams.get("lang") ?? request.cookies.get(LOCALE_CHOICE_COOKIE)?.value;
+    const locale = choice === "ar" || choice === "he" ? choice : "en";
+    return new NextResponse(request.method === "HEAD" ? null : maintenanceDocument(locale), {
+      status: 503,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "Referrer-Policy": "no-referrer",
+        "X-Robots-Tag": "noindex, nofollow",
+        "X-Content-Type-Options": "nosniff",
+        "Retry-After": "30",
+      },
+    });
+  }
 
   if (isHebrewGuide(pathname)) {
     const headers = new Headers(request.headers);

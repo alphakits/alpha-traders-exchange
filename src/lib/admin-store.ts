@@ -10,6 +10,8 @@ import type { AdminAnalytics, LessonVersion, MediaItem, MediaProvider, MediaType
 
 type LessonUpdate = Partial<Lesson> & Pick<Lesson, "id">;
 
+export class InvalidLessonChange extends Error {}
+
 export class LessonConflictError extends Error {
   constructor(readonly currentLesson: Lesson) {
     super("This lesson changed in another tab. Your edits are still here; review the saved version before retrying.");
@@ -148,36 +150,36 @@ function ensureUniqueSlug(lessons: Lesson[], proposedSlug: string, exceptId?: st
 }
 
 export function validateLessonPayload(lesson: Lesson, existing: Lesson[], mode: "create" | "update") {
-  if (!lesson.courseId.trim()) throw new Error("Course category is required.");
-  if (lesson.durationMinutes <= 0) throw new Error("Estimated duration must be positive.");
-  if (lesson.xpReward !== undefined && lesson.xpReward < 0) throw new Error("XP reward cannot be negative.");
-  if (mode === "create" && existing.some((item) => item.id === lesson.id)) throw new Error("Duplicate lesson ID.");
-  if (existing.some((item) => item.slug === lesson.slug && item.id !== lesson.id)) throw new Error("Duplicate lesson slug.");
+  if (!lesson.courseId.trim()) throw new InvalidLessonChange("Course category is required.");
+  if (lesson.durationMinutes <= 0) throw new InvalidLessonChange("Estimated duration must be positive.");
+  if (lesson.xpReward !== undefined && lesson.xpReward < 0) throw new InvalidLessonChange("XP reward cannot be negative.");
+  if (mode === "create" && existing.some((item) => item.id === lesson.id)) throw new InvalidLessonChange("Duplicate lesson ID.");
+  if (existing.some((item) => item.slug === lesson.slug && item.id !== lesson.id)) throw new InvalidLessonChange("Duplicate lesson slug.");
 
   // Drafts may be created while translation is still in progress. Publishing
   // is fail-closed: both language editions must be authored independently.
   if (lesson.status !== "published") return;
-  if (!lesson.title.trim()) throw new Error("English lesson title is required before publishing.");
-  if (!lesson.titleAr.trim()) throw new Error("Arabic lesson title is required before publishing.");
-  if (!lesson.description.trim()) throw new Error("English lesson description is required before publishing.");
-  if (!lesson.descriptionAr.trim()) throw new Error("Arabic lesson description is required before publishing.");
-  if (!lesson.summary.trim()) throw new Error("English lesson summary is required before publishing.");
-  if (!lesson.summaryAr.trim()) throw new Error("Arabic lesson summary is required before publishing.");
+  if (!lesson.title.trim()) throw new InvalidLessonChange("English lesson title is required before publishing.");
+  if (!lesson.titleAr.trim()) throw new InvalidLessonChange("Arabic lesson title is required before publishing.");
+  if (!lesson.description.trim()) throw new InvalidLessonChange("English lesson description is required before publishing.");
+  if (!lesson.descriptionAr.trim()) throw new InvalidLessonChange("Arabic lesson description is required before publishing.");
+  if (!lesson.summary.trim()) throw new InvalidLessonChange("English lesson summary is required before publishing.");
+  if (!lesson.summaryAr.trim()) throw new InvalidLessonChange("Arabic lesson summary is required before publishing.");
 
   for (const [index, question] of lesson.quiz.entries()) {
     const number = index + 1;
-    if (!question.question.trim()) throw new Error(`Quiz question ${number} needs English text before publishing.`);
-    if (!question.questionAr.trim()) throw new Error(`Quiz question ${number} needs Arabic text before publishing.`);
+    if (!question.question.trim()) throw new InvalidLessonChange(`Quiz question ${number} needs English text before publishing.`);
+    if (!question.questionAr.trim()) throw new InvalidLessonChange(`Quiz question ${number} needs Arabic text before publishing.`);
     if (!question.options.length || question.options.some((option) => !option.trim())) {
-      throw new Error(`Quiz question ${number} needs complete English options before publishing.`);
+      throw new InvalidLessonChange(`Quiz question ${number} needs complete English options before publishing.`);
     }
     if (question.optionsAr.length !== question.options.length || question.optionsAr.some((option) => !option.trim())) {
-      throw new Error(`Quiz question ${number} needs matching Arabic options before publishing.`);
+      throw new InvalidLessonChange(`Quiz question ${number} needs matching Arabic options before publishing.`);
     }
-    if (!question.explanation.trim()) throw new Error(`Quiz question ${number} needs an English explanation before publishing.`);
-    if (!question.explanationAr.trim()) throw new Error(`Quiz question ${number} needs an Arabic explanation before publishing.`);
+    if (!question.explanation.trim()) throw new InvalidLessonChange(`Quiz question ${number} needs an English explanation before publishing.`);
+    if (!question.explanationAr.trim()) throw new InvalidLessonChange(`Quiz question ${number} needs an Arabic explanation before publishing.`);
     if (question.correctIndex < 0 || question.correctIndex >= question.options.length) {
-      throw new Error(`Quiz question ${number} has an invalid correct answer index.`);
+      throw new InvalidLessonChange(`Quiz question ${number} has an invalid correct answer index.`);
     }
   }
 }
@@ -251,7 +253,7 @@ export async function updateLesson(input: LessonUpdate, role: LessonVersion["rol
   return mutateAdminContent(async () => {
     const lessons = await readLessons();
     const index = lessons.findIndex((item) => item.id === input.id);
-    if (index === -1) throw new Error("Lesson not found.");
+    if (index === -1) throw new InvalidLessonChange("Lesson not found.");
 
     const current = lessons[index];
     const merged = normalizeLesson({
@@ -289,7 +291,7 @@ export async function deleteLesson(lessonId: string, role: LessonVersion["role"]
   return mutateAdminContent(async () => {
     const lessons = await readLessons();
     const target = lessons.find((item) => item.id === lessonId);
-    if (!target) throw new Error("Lesson not found.");
+    if (!target) throw new InvalidLessonChange("Lesson not found.");
     const next = lessons.filter((item) => item.id !== lessonId);
     await writeLessons(next.map((lesson, idx) => ({ ...lesson, order: idx + 1, lessonNumber: lesson.lessonNumber ?? idx + 1 })));
     await appendVersion({ lessonId, action: "deleted", role, snapshot: target });
@@ -300,7 +302,7 @@ export async function duplicateLesson(lessonId: string, role: LessonVersion["rol
   return mutateAdminContent(async () => {
     const lessons = await readLessons();
     const source = lessons.find((item) => item.id === lessonId);
-    if (!source) throw new Error("Lesson not found.");
+    if (!source) throw new InvalidLessonChange("Lesson not found.");
     const duplicate = normalizeLesson({
       ...source,
       id: `l-${randomUUID()}`,
@@ -437,7 +439,14 @@ export async function removeMediaItem(mediaId: string) {
     }
   }
 
-  await writeMediaLibrary(items.filter((item) => item.id !== mediaId));
+  // Storage I/O must not hold the content lock or overwrite uploads made while it was pending.
+  await mutateAdminContent(async () => {
+    const current = await readMediaLibrary();
+    const match = current.find(item => item.id === mediaId);
+    if (!match) return;
+    if (!isDeepStrictEqual(match, target)) throw new Error("Media changed during removal.");
+    await writeMediaLibrary(current.filter(item => item.id !== mediaId));
+  });
 }
 
 export function inferMediaType(fileName: string): MediaType {
@@ -470,9 +479,11 @@ export async function saveUploadedFile(bytes: Buffer, fileName: string, mimeType
   };
 }
 
+export class InvalidMediaUpload extends Error {}
+
 export function validateUpload(fileName: string, size: number, bytes: Buffer) {
   if (size > 150 * 1024 * 1024) {
-    throw new Error("Upload exceeds maximum allowed size (150MB).");
+    throw new InvalidMediaUpload("Upload exceeds maximum allowed size (150MB).");
   }
   const ext = path.extname(fileName).toLowerCase();
   const types: Record<string, ValidatedUploadType | "application/json" | "text/csv"> = {
@@ -483,12 +494,12 @@ export function validateUpload(fileName: string, size: number, bytes: Buffer) {
   };
   const mimeType = types[ext];
   if (!mimeType) {
-    throw new Error("Unsupported file type.");
+    throw new InvalidMediaUpload("Unsupported file type.");
   }
   const valid = mimeType === "application/json" || mimeType === "text/csv"
     ? validateTextUploadContent(bytes, mimeType)
     : validateUploadContent(bytes, mimeType);
-  if (!valid) throw new Error("File content does not match the allowed format.");
+  if (!valid) throw new InvalidMediaUpload("File content does not match the allowed format.");
   return mimeType;
 }
 

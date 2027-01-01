@@ -230,6 +230,9 @@ describe("POST /api/auth/login", () => {
     expect(payload.error).not.toContain("private provider");
     expect(payload.error).not.toBe("Invalid credentials.");
     expect(mockCreateUserSession).not.toHaveBeenCalled();
+    expect(setCookie).not.toHaveBeenCalled();
+    expect(response.headers.get("Retry-After")).toBe(status === 429 ? "60" : "10");
+    expect(supabaseAuthMocks.signInWithPassword).toHaveBeenCalledTimes(1);
   });
   it.each([
     ["local", true], ["local", false], ["supabase", true], ["supabase", false],
@@ -328,6 +331,23 @@ describe("POST /api/auth/login", () => {
     expect(response.status).toBe(400);
     expect(mockCheckRateLimit).not.toHaveBeenCalled();
     expect(mockCheckSharedRateLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["limit_reached", 429],
+    ["limiter_unavailable", 503],
+  ] as const)("stops before authentication without changing cookies for %s", async (reason, status) => {
+    mockCheckRateLimit.mockReturnValueOnce({ allowed: true, retryAfterSeconds: 0, reason: null })
+      .mockReturnValueOnce({ allowed: false, retryAfterSeconds: 30, reason });
+    const response = await POST(new Request("https://example.com/api/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "buyer@example.test", password: "test-password" }),
+    }) as NextRequest);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(mockAuthenticateLocalUser).not.toHaveBeenCalled();
+    expect(supabaseAuthMocks.signInWithPassword).not.toHaveBeenCalled();
+    expect(setCookie).not.toHaveBeenCalled();
   });
 
   it("keeps login independent from the shared database limiter", async () => {

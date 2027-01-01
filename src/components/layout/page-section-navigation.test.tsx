@@ -88,6 +88,30 @@ describe("first-click section navigation", () => {
     expect(form.scrollIntoView).toHaveBeenCalledWith({ behavior: "instant", block: "start" });
   });
 
+  it.each(["pending", "interrupted"])("handles a %s header request while the destination's first frame is stalled", async (state) => {
+    pathname = "/ar/trades";
+    window.history.replaceState({}, "", pathname);
+    const ui = () => <><PageSectionNavigation /><CreateListingQuickLink label="Create Listing" className="" /></>;
+    const view = render(ui());
+    await settle();
+    const button = screen.getByRole("button", { name: /Create Listing/ });
+    button.focus();
+    fireEvent.click(button);
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+    pathname = "/ar/usdt-exchange";
+    window.history.pushState({}, "", `${pathname}#create-listing`);
+    view.rerender(ui());
+    if (state === "interrupted") {
+      fireEvent.pointerDown(document.body);
+      button.blur();
+    }
+    const form = section("create-listing");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    frames.mockRestore();
+    expect(document.activeElement).toBe(state === "pending" ? form : document.body);
+    expect(form.scrollIntoView).toHaveBeenCalledTimes(state === "pending" ? 1 : 0);
+  });
+
   it.each(["pointerdown", "keydown", "wheel", "touchmove", "focusin"])("cancels a route request when a newer %s takes control", async (event) => {
     pathname = "/en/trades";
     window.history.replaceState({}, "", pathname);

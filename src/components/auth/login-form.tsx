@@ -203,6 +203,16 @@ export function LoginForm({
         return { response, payload };
       });
       if (!response.ok) {
+        if (response.status >= 500) {
+          setErrorMessage(isAr
+            ? "Alpha Traders: تسجيل الدخول غير متاح مؤقتًا. يرجى المحاولة لاحقًا."
+            : "Alpha Traders: Sign-in is temporarily unavailable. Please try again later.");
+          return;
+        }
+        if (response.status === 429) {
+          setErrorMessage(isAr ? "محاولات كثيرة لتسجيل الدخول. حاول مرة أخرى بعد قليل." : "Too many login attempts. Please try again shortly.");
+          return;
+        }
         const needsVerification = payload?.requiresEmailVerification === true;
         setRequiresEmailVerification(needsVerification);
         setErrorMessage(needsVerification

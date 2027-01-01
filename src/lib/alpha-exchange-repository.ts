@@ -1,6 +1,9 @@
 import { markOwnerDashboardOverviewReadModel, ownerDashboardOverviewPurchaseRequests, requireOwnerDashboardOverviewUser, OwnerDashboardOverviewAccessError, type OwnerDashboardOverviewReadModel } from "@/lib/owner-dashboard-overview-read-model";
 import { commissionIsResolved } from "./commission-owner-resolution";
-import { assertWritableExchangeSnapshot, markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
+import {
+  assertWritableExchangeSnapshot, markMaintenanceProbeReadModel, markMarketplaceListingsReadModel,
+  markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot,
+} from "@/lib/owner-pending-listings-read-model";
 import { prepareCompletedTradeCorrection, completedTradeCorrectionAuditId, type CompletedTradeCorrectionInput } from "@/lib/completed-trade-correction";
 import { CorrectionAccessError, CorrectionConflictError, StaleCompletedCorrectionSnapshotError } from "@/lib/completed-trade-correction-errors";
 import { hasRole, normalizeRolesForUser } from "@/lib/roles";
@@ -665,8 +668,12 @@ function lifecycleRowDelta(before: IndexedPayload[], after: LifecycleRow[], boun
       const prior = previous.get(idOf(row));
       // JSONB canonicalizes key order and omits undefined properties. Compare
       // persisted JSON values so normalization alone does not rewrite history.
-      return !prior || prior.sort_index !== positions.get(idOf(row))
-        || !isDeepStrictEqual(decodeWiseStorage(prior.payload), JSON.parse(JSON.stringify(row)));
+      if (!prior || prior.sort_index !== positions.get(idOf(row))) return true;
+      const persisted = decodeWiseStorage(prior.payload);
+      const serialized = JSON.stringify(row);
+      // Normalized rows usually retain PostgreSQL's original key order. Avoid
+      // reparsing every unchanged receipt and message under the financial lock.
+      return JSON.stringify(persisted) !== serialized && !isDeepStrictEqual(persisted, JSON.parse(serialized));
     }),
     positions,
   };
@@ -736,15 +743,17 @@ const OWNER_PENDING_LISTINGS_TABLES = [
 // Keep financial facts, reviews, timeline and historic seller-proposal messages.
 // Only rows with image fields expand their message array. This also preserves
 // malformed legacy entries for the ordinary store normalizer to handle.
-const OWNER_PENDING_LISTINGS_REQUEST_SQL = `select coalesce(json_agg(
-  case when jsonb_typeof(payload->'messages') = 'array'
+const LISTING_REQUEST_WITHOUT_IMAGES_SQL = `case when jsonb_typeof(payload->'messages') = 'array'
     and jsonb_path_exists(payload->'messages', '$[*] ? (exists(@.imageUrl) || exists(@.imageMimeType) || exists(@.imageName))')
   then (payload - 'messages') || jsonb_build_object('messages', coalesce((
     select jsonb_agg(case when jsonb_typeof(message) = 'object'
       then message - 'imageUrl' - 'imageMimeType' - 'imageName' else message end order by message_index)
     from jsonb_array_elements(payload->'messages') with ordinality as items(message, message_index)
   ), '[]'::jsonb))
-  else payload end order by sort_index asc), '[]'::json) as purchase_requests
+  else payload end`;
+
+const OWNER_PENDING_LISTINGS_REQUEST_SQL = `select coalesce(json_agg(
+  ${LISTING_REQUEST_WITHOUT_IMAGES_SQL} order by sort_index asc), '[]'::json) as purchase_requests
   from alpha_exchange.purchase_requests`;
 
 function pendingListingsMemoryReadModel(source: AlphaExchangeDb): OwnerPendingListingsReadModel {
@@ -2692,25 +2701,10 @@ export class AlphaExchangeRepository {
     marketplaceListings: MarketplaceListing[];
     purchaseRequests: PurchaseRequest[];
   }> {
-    await this.ensureReady();
-    const pool = this.pool;
-    if (this.usesMemoryFallback || !pool) {
-      const snapshot = getLatestAvailableFallbackSnapshot();
-      return {
-        marketplaceListings: cloneSnapshot(snapshot.marketplaceListings),
-        purchaseRequests: cloneSnapshot(snapshot.purchaseRequests),
-      };
-    }
-
-    const [listingsResult, purchaseRequestsResult] = await Promise.all([
-      pool.query<{ payload: MarketplaceListing }>("select payload from alpha_exchange.listings order by sort_index asc"),
-      pool.query<{ payload: PurchaseRequest }>("select payload from alpha_exchange.purchase_requests order by sort_index asc"),
-    ]);
-
-    return {
-      marketplaceListings: fromPayloadRows(listingsResult.rows),
-      purchaseRequests: fromPayloadRows(purchaseRequestsResult.rows),
-    };
+    // Separate pool reads can straddle a settlement and report a phantom
+    // orphaned lock. Read both sides at the same PostgreSQL snapshot.
+    const { marketplaceListings, purchaseRequests } = await this.loadSelectedSnapshot(["listings", "purchase_requests"]);
+    return { marketplaceListings, purchaseRequests };
   }
 
   /** Read and decide a lifecycle transition under the same lock used to commit.
@@ -2741,7 +2735,7 @@ export class AlphaExchangeRepository {
     };
     try {
       // These append-only/event collections are consulted only for this trade.
-      // Listings and commission assignments remain global. Lifecycle
+      // Commission assignments remain global. Lifecycle
       // request dependencies are the seller's trades and the buyer's trades,
       // including trades with other counterparties. Legacy numbering needs the
       // complete collection until every retained request has a display number.
@@ -2759,8 +2753,7 @@ export class AlphaExchangeRepository {
       const lifecycleProjection = Boolean(requestId && (nextStatus || actorUserId));
       const scopedAuthorityUsers = lifecycleProjection && Boolean(actorUserId) && selectedNames.includes("users");
       const scopedParticipantUsers = scopedAuthorityUsers && (!nextStatus || ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent", "completed"].includes(nextStatus));
-      const scopePaymentListings = scopedParticipantUsers && selectedNames.includes("listings")
-        && (!nextStatus || ["accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(nextStatus));
+      const scopePaymentListings = scopedParticipantUsers && selectedNames.includes("listings");
       // A terminal retry still goes through every store permission/credential
       // guard, but cannot write. Its response needs the canonical request,
       // identities, evidence and disputes, not unrelated financial/history rows.
@@ -2776,7 +2769,7 @@ export class AlphaExchangeRepository {
         select 1 from alpha_exchange.purchase_requests where payload->'trustReconciliation'->>'requestedAt' is not null
           and payload->'trustReconciliation'->>'reconciledAt' is null
       ) as has_pending_trust) ` : lifecycleProjection ? `${targetModeSql}, lifecycle_requests as materialized (
-        select * from alpha_exchange.purchase_requests where id = $1
+        select seller_id, buyer_id, payload, sort_index from alpha_exchange.purchase_requests where id = $1
           or (not (select read_only_retry from lifecycle_mode) and (
             seller_id = (select seller_id from target_trade)
             or buyer_id = (select buyer_id from target_trade)
@@ -2785,15 +2778,16 @@ export class AlphaExchangeRepository {
       ) ` : "";
       const retryReadTables = new Set<SnapshotTableName>(["users", "seller_applications", "purchase_requests", "evidence", "disputes"]);
       const retryAuthorityFilter = `where id = $3
-                or id in (select seller_id from target_trade union select buyer_id from target_trade)`;
-      const authorityFilter = `${retryAuthorityFilter}
+                or id in (select seller_id from target_trade union all select buyer_id from target_trade)`;
+      // lifecycle_requests already includes the target, even on a retry.
+      const authorityFilter = `where id = $3
+                or id in (select seller_id from lifecycle_requests union all select buyer_id from lifecycle_requests)
                 or (not (select read_only_retry from lifecycle_mode)${scopedParticipantUsers ? ` and (
                   payload->>'role' in ('owner', 'admin')
                   or payload->'roles' ?| array['owner', 'admin']
                   or lower(btrim(coalesce(payload->>'email', ''))) = $4
-                  or id in (select seller_id from lifecycle_requests union select buyer_id from lifecycle_requests)
                 )` : ""})`;
-      // Acceptance, payment steps and evidence use the listing named by this trade. Normalization
+      // Acceptance, payment steps, evidence and settlement use the listing named by this trade. Normalization
       // can also derive legacy cardless methods from another listing owned by
       // any loaded account, so retain those listings and every referenced ID.
       // Only 1–15 canonical digits are unconditionally safe in JavaScript.
@@ -2810,7 +2804,9 @@ export class AlphaExchangeRepository {
         // instead of rescanning histories separately for each participant side.
         const source = lifecycleProjection && name === "purchase_requests" ? (onlyCommittedRetry ? "target_trade" : "lifecycle_requests")
           : filteredListings && name === "users" ? "lifecycle_users" : `alpha_exchange.${name}`;
-        const aggregate = `coalesce((select json_agg(json_build_object('payload', payload, 'sort_index', sort_index) order by sort_index asc) from ${source} ${filter}), '[]'::json)`;
+        const aggregate = lifecycleProjection
+          ? `coalesce((select json_agg(item order by item.sort_index) from (select payload, sort_index from ${source} ${filter}) item), '[]'::json)`
+          : `coalesce((select json_agg(json_build_object('payload', payload, 'sort_index', sort_index) order by sort_index asc) from ${source} ${filter}), '[]'::json)`;
         const projection = trustReconciliation ? `case when (select has_pending_trust from lifecycle_mode) then ${aggregate} else '[]'::json end`
           : retryProjection && !retryReadTables.has(name) ? `case when (select read_only_retry from lifecycle_mode) then '[]'::json else ${aggregate} end` : aggregate;
         return `${onlyCommittedRetry ? `case when (select read_only_retry from lifecycle_mode) then ${projection} else '[]'::json end` : projection} as "${name}"`;
@@ -3254,13 +3250,13 @@ export class AlphaExchangeRepository {
    * Load the public marketplace in one canonical statement without aggregating
    * unrelated buyers, inactive sellers, sessions, notifications, or evidence.
    *
-   * Candidate sellers come from active listings. Their complete listing and
-   * trade history is retained so trust and reliability ordering stays
-   * identical to a full snapshot, while the optional viewer row preserves
+   * Retain active sellers' full listing and trade histories for reputation
+   * ordering, omitting only chat image fields before transfer. This detached
+   * view cannot be saved. The optional viewer row preserves
    * bidirectional account-block visibility rules.
    */
   async loadMarketplaceListingSnapshotForViewer(viewerUserId?: string): Promise<{
-    snapshot: SnapshotWithVersion;
+    snapshot: SnapshotWithVersion & { readonly __marketplaceListingsReadOnly: true };
     unpaidCommissionSellerIds: string[];
   }> {
     await this.ensureReady();
@@ -3275,19 +3271,20 @@ export class AlphaExchangeRepository {
       );
       const relevantUserIds = new Set(candidateSellerIds);
       if (viewerId) relevantUserIds.add(viewerId);
+      const requests = source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)
+        || (request.buyerId === viewerId && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status)));
       return {
-        snapshot: withFallbackIdentityDirectory(attachVersion({
+        snapshot: markMarketplaceListingsReadModel(withFallbackIdentityDirectory(attachVersion({
           ...emptySnapshotCollections(),
           users: cloneSnapshot(source.users.filter((user) => relevantUserIds.has(user.id))),
           sellerApplications: cloneSnapshot(source.sellerApplications.filter((application) => relevantUserIds.has(application.userId))),
           marketplaceListings: cloneSnapshot(source.marketplaceListings.filter((listing) => candidateSellerIds.has(listing.sellerId))),
-          purchaseRequests: cloneSnapshot(withLegacySellerReviews(source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)
-            || (request.buyerId === viewerId && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status))), source.sellerReviews)),
+          purchaseRequests: cloneSnapshot(ownerDashboardOverviewPurchaseRequests(withLegacySellerReviews(requests, source.sellerReviews))),
           commissionRecords: cloneSnapshot(source.commissionRecords.filter((record) => candidateSellerIds.has(record.sellerId))),
           auditLogs: cloneSnapshot(source.auditLogs.filter((entry) => candidateSellerIds.has(entry.targetUserId ?? ""))),
           trustSnapshots: cloneSnapshot(source.trustSnapshots.filter((snapshot) => candidateSellerIds.has(snapshot.sellerId))),
           marketplaceEnforcementRecords: cloneSnapshot((source.marketplaceEnforcementRecords ?? []).filter((record) => candidateSellerIds.has(record.sellerId))),
-        }, getVersion(source)), source),
+        }, getVersion(source)), source)),
         unpaidCommissionSellerIds: Array.from(new Set(
           source.commissionRecords
             .filter((record) => candidateSellerIds.has(record.sellerId) && !commissionIsResolved(record))
@@ -3323,7 +3320,7 @@ export class AlphaExchangeRepository {
            where listing.seller_id in (select seller_id from candidate_seller_ids)
          ), '[]'::jsonb) as listings,
          coalesce((
-           select jsonb_agg(request.payload order by request.sort_index asc)
+           select jsonb_agg(${LISTING_REQUEST_WITHOUT_IMAGES_SQL} order by request.sort_index asc)
            from alpha_exchange.purchase_requests request
            where request.seller_id in (select seller_id from candidate_seller_ids)
               or (request.buyer_id = $1 and request.status in ('pending','accepted','payment_sent','funds_received','usdt_release_pending','usdt_sent'))
@@ -3371,10 +3368,10 @@ export class AlphaExchangeRepository {
       "marketplace_enforcement_records",
     ] as const satisfies readonly SnapshotTableName[];
     return {
-      snapshot: attachVersion(
+      snapshot: markMarketplaceListingsReadModel(attachVersion(
         snapshotFromAggregatedRow(row, tableNames),
         Number(row?.version ?? "0"),
-      ),
+      )),
       unpaidCommissionSellerIds: Array.isArray(row?.unpaid_commission_seller_ids)
         ? row.unpaid_commission_seller_ids.filter((sellerId): sellerId is string => typeof sellerId === "string")
         : [],
@@ -4445,6 +4442,46 @@ export class AlphaExchangeRepository {
       return fallback;
     }
 
+  }
+
+  /** Detached, read-only inputs for the idle maintenance path. Preserve the
+   * canonical request order because it determines the representative lock.
+   * Keep dates as JSON values for the same legacy handling as a full read. */
+  async loadMaintenanceProbe() {
+    await this.ensureReady();
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return null;
+    const result = await queryReadWithRetry<AggregatedSnapshotRow>(pool, `
+      select
+        (select version::text from alpha_exchange.runtime_meta where singleton = true) as version,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'sellerId', payload->'sellerId', 'status', payload->'status',
+          'activeTradeRequestId', payload->'activeTradeRequestId', 'lockedAt', payload->'lockedAt',
+          'createdAt', payload->'createdAt', 'expiresAt', payload->'expiresAt'
+        ) order by sort_index) from alpha_exchange.listings), '[]'::json) as listings,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'listingId', payload->'listingId', 'sellerId', payload->'sellerId',
+          'updatedAt', payload->'updatedAt', 'status', payload->'status', 'usdtDemandId', payload->'usdtDemandId',
+          'usdtReleaseDeadlineAt', payload->'usdtReleaseDeadlineAt', 'usdtSentAt', payload->'usdtSentAt',
+          'completedAt', payload->'completedAt', 'closedAt', payload->'closedAt',
+          'timedOutAt', payload->'timedOutAt', 'timeoutReason', payload->'timeoutReason'
+        ) order by sort_index) from alpha_exchange.purchase_requests
+          where coalesce(payload->>'status','') not in ('completed','locked','review_open','declined','cancelled')
+        ), '[]'::json) as purchase_requests,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'paymentStatus', payload->'paymentStatus',
+          'createdAt', payload->'createdAt', 'dueAt', payload->'dueAt', 'overdueNotifiedAt', payload->'overdueNotifiedAt'
+        ) order by sort_index) from alpha_exchange.commissions
+          where coalesce(payload->>'paymentStatus','') not in ('paid','waived')
+        ), '[]'::json) as commissions`, undefined, "maintenance_probe");
+    const row = result.rows[0];
+    const tables = ["listings", "purchase_requests", "commissions"] as const;
+    if (!row || row.version == null || !/^\d+$/.test(row.version) || !Number.isSafeInteger(Number(row.version))) return null;
+    for (const table of tables) {
+      const rows = row[table];
+      if (!Array.isArray(rows) || rows.some(item => !item || typeof item.id !== "string" || !item.id)) return null;
+    }
+    return markMaintenanceProbeReadModel(snapshotFromAggregatedRow(row, tables));
   }
 
   /** Fresh, detached input for an idle reminder check. Unknown states stay in

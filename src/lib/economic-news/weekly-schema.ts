@@ -82,3 +82,7 @@ export const weeklyCalendarSchema = z.object({
 });
 
 export type WeeklyCalendar = z.infer<typeof weeklyCalendarSchema>;
+
+export function isWeeklyResultPublished(event: WeeklyCalendar["events"][number], now: number) {
+  return event.publishedAt !== null && Date.parse(event.publishedAt) <= now && Date.parse(event.scheduledAt) <= now;
+}

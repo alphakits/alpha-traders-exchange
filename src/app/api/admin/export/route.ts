@@ -1,6 +1,6 @@
-import { privateAdminResponse } from "@/lib/admin-response";
+import { adminContentFailure, privateAdminResponse } from "@/lib/admin-response";
 import { NextRequest, NextResponse } from "next/server";
-import { adminErrorStatus, resolveAdminIdentity } from "@/lib/admin-auth";
+import { resolveAdminIdentity } from "@/lib/admin-auth";
 import { readLessons, toCsv } from "@/lib/admin-store";
 
 export async function GET(request: NextRequest) {
@@ -40,6 +40,6 @@ export async function GET(request: NextRequest) {
       },
     }));
   } catch (error) {
-    return privateAdminResponse(NextResponse.json({ error: error instanceof Error ? error.message : "Failed to export academy data." }, { status: adminErrorStatus(error) }));
+    return adminContentFailure(error, "export");
   }
 }

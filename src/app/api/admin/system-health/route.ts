@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { requireApiAdmin } from "@/lib/api-auth";
 import { getAlphaExchangeRepository } from "@/lib/alpha-exchange-repository";
+import { getDeploymentEnvironment, getDeploymentRevision } from "@/lib/deployment-environment";
 import {
   buildMarketplaceOperationalSnapshot,
   type MarketplaceOperationalSnapshot,
@@ -142,7 +143,7 @@ export async function GET() {
     database,
     {
       key: "authentication",
-      label: "Authentication",
+      label: "Authentication settings",
       status: authConfigured ? "healthy" : "degraded",
       detail: authConfigured
         ? "Supabase authentication configuration is present."
@@ -150,23 +151,23 @@ export async function GET() {
     },
     {
       key: "trade_room",
-      label: "Trade Room live updates",
+      label: "Trade Room storage",
       status: databaseReady ? "healthy" : "degraded",
       detail: databaseReady
-        ? "Chat and live-update reconciliation dependencies are available."
+        ? "Database check passed. Live chat was not tested."
         : "Trade Room reconciliation is waiting for database recovery.",
     },
     {
       key: "notifications",
-      label: "In-app notifications",
+      label: "Notification storage",
       status: databaseReady ? "healthy" : "degraded",
       detail: databaseReady
-        ? "Durable in-app notification storage is available."
+        ? "Database check passed. Notification delivery was not tested."
         : "Durable in-app notifications are waiting for database recovery.",
     },
     {
       key: "email",
-      label: "Transactional email",
+      label: "Email settings",
       status: emailConfigured ? "healthy" : "degraded",
       detail: emailConfigured
         ? "The transactional email provider is configured."
@@ -175,7 +176,8 @@ export async function GET() {
     marketplaceOperations.check,
   ];
   const status: HealthState = checks.every((check) => check.status === "healthy") ? "healthy" : "degraded";
-  const release = (process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GITHUB_SHA ?? "local").slice(0, 12);
+  const stage = getDeploymentEnvironment();
+  const release = getDeploymentRevision() ?? (stage || process.env.NODE_ENV === "production" ? "unknown" : "local");
 
   return NextResponse.json(
     {
@@ -183,7 +185,7 @@ export async function GET() {
       checkedAt: new Date().toISOString(),
       durationMs: Date.now() - startedAt,
       release,
-      environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? "unknown",
+      environment: stage ?? process.env.NODE_ENV ?? "unknown",
       checks,
       operations: marketplaceOperations.snapshot,
     },

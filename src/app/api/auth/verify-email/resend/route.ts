@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { learningVerificationRedirect } from "@/lib/academy-entry";
 import { checkSharedRateLimit } from "@/lib/rate-limit";
+import { authLimiterUnavailable } from "@/lib/auth-limiter-response";
 import { createSupabaseAuthClient, getSupabaseEmailRedirectUrl, inferLocaleFromRequest } from "@/lib/supabase-auth-provider";
 import { authProviderLogMetadata, isAuthProviderRateLimitError } from "@/lib/auth-provider-errors";
 import { logEvent } from "@/lib/structured-logging";
@@ -39,6 +40,7 @@ export async function POST(request: NextRequest) {
     windowMs: 60_000,
   });
   if (!rate.allowed) {
+    if (rate.reason === "limiter_unavailable") return authLimiterUnavailable("resend_verification", locale, rate.retryAfterSeconds);
     return NextResponse.json(
       { error: verificationRateLimitedMessage(locale) },
       { status: 429, headers: { ...AUTH_RESPONSE_HEADERS, "Retry-After": String(rate.retryAfterSeconds) } },
@@ -57,9 +59,9 @@ export async function POST(request: NextRequest) {
         { status: 503, headers: AUTH_RESPONSE_HEADERS },
       );
     }
-    const supabase = createSupabaseAuthClient({ requestHeaders: request.headers });
     let resendError: { message?: string; status?: number; code?: string } | null = null;
     try {
+      const supabase = createSupabaseAuthClient({ requestHeaders: request.headers });
       const { error } = await supabase.auth.resend({
         type: "signup",
         email,

@@ -45,7 +45,7 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function finiteNumber(value: unknown): number | null {
+export function parseMarketNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string" || value.length > 64 || !decimal.test(value)) return null;
   const parsed = Number(value);
@@ -62,8 +62,8 @@ function parseQuote(
   symbol: unknown, priceValue: unknown, changeValue: unknown, timeValue: unknown, now: number,
 ): MarketQuote | null {
   if (typeof symbol !== "string" || !selectedSymbols.has(symbol)) return null;
-  const price = finiteNumber(priceValue);
-  const changePercent = finiteNumber(changeValue);
+  const price = parseMarketNumber(priceValue);
+  const changePercent = parseMarketNumber(changeValue);
   if (price === null || price <= 0 || price > Number.MAX_SAFE_INTEGER
     || changePercent === null || changePercent < -100 || changePercent > Number.MAX_SAFE_INTEGER
     || !usableTimestamp(timeValue, now)) return null;

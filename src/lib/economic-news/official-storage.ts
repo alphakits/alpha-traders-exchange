@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { getRuntimePostgresPool } from "@/lib/postgres-runtime";
 import { rollbackFailedTransaction } from "@/lib/postgres-transaction";
-import { weeklyCalendarSchema, type WeeklyCalendar } from "./weekly-schema";
+import { isWeeklyResultPublished, weeklyCalendarSchema, type WeeklyCalendar } from "./weekly-schema";
 import { immediatelyFollows, type OfficialResult } from "./official-sources";
 
 // Isolated News tables. No trade/user/notification rows or client policies are changed.
@@ -100,7 +100,7 @@ export function mergeOfficialResults(calendar: WeeklyCalendar, results: Official
   // Only the next occurrence of the same series/reference progression gets a comparison.
   const ordered = [...merged.events].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   for (const previous of ordered) {
-    if (previous.actual === null) continue;
+    if (previous.actual === null || !isWeeklyResultPublished(previous, now)) continue;
     const next = ordered.find(event => event.scheduledAt > previous.scheduledAt && immediatelyFollows(previous, event));
     if (next && next.actual === null && Date.parse(next.scheduledAt) > now) next.previous = previous.actual;
   }

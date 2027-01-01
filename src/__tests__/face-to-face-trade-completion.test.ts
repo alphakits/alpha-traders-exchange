@@ -25,6 +25,7 @@ import {
   forceCloseTradeByOwner,
   unlockTradeReviewByAdmin,
   getTradeRoomData,
+  getMyPurchaseRequests,
   getSellerCommissionStatus,
   getMarketplaceListings,
   getListingBroadcastEmailRecipients,
@@ -366,6 +367,21 @@ describe("guided cash-trade completion", () => {
     globalThis.__alphaExchangeMemoryEvidenceContent = undefined as never;
     globalThis.__alphaExchangeRepositoryPromise = undefined as never;
     invalidateAlphaExchangeStoreCache();
+  });
+
+  it("keeps existing numbers, assigns older unnumbered requests first and refuses unsafe successors", async () => {
+    for (const requestId of ["numbered", "newer", "older"]) seedTrade({ requestId, status: "pending" });
+    const [numbered, newer, older] = currentSnapshot().purchaseRequests;
+    numbered.displayNumber = 77;
+    older.createdAt = "2026-01-01T00:00:00Z";
+    newer.createdAt = "2026-01-02T00:00:00Z";
+    const numbers = async () => Object.fromEntries((await getMyPurchaseRequests(BUYER_ID, "buyer"))
+      .map(row => [row.id, row.displayNumber]));
+    expect(await numbers()).toEqual({ numbered: 77, older: 78, newer: 79 });
+    numbered.displayNumber = Number.MAX_SAFE_INTEGER;
+    await expect(numbers()).rejects.toThrow("unsafe display number");
+    expect(currentSnapshot().commissionRecords).toEqual([]);
+    expect(older.displayNumber).toBeUndefined();
   });
 
   it.each(["evm", "tron", "legacy"] as const)("completes once using the held client when the shared pool is saturated (%s)", async mode => {
