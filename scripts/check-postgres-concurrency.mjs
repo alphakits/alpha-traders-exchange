@@ -386,7 +386,9 @@ try {
   assert.deepEqual(legacyScope.requestIds, snapshot.purchaseRequests.map(request => request.id).sort());
   passed("Legacy acceptance preserves every numbering dependency and counterparty", { retainedAccounts: legacyScope.userIds.length, requests: legacyScope.requestIds.length });
 
+  if (diagnosticsEnabled) await captureQueryMetrics("before-acceptance-batch");
   const accepted = await batch(fixture.purchaseRequests.map(request => sellerCommand(request, "accepted")));
+  if (diagnosticsEnabled) await captureQueryMetrics("after-acceptance-batch");
   snapshot = requireOk(await workers[0].call("snapshot"));
   const active = snapshot.purchaseRequests.filter(request => request.status === "accepted");
   assert.equal(active.length, 45, JSON.stringify(accepted.filter(result => !result.ok).map(result => ({ code: result.code, error: result.error }))));
@@ -593,7 +595,9 @@ try {
   (await batch(active.filter(request => request.paymentMethod === "Bank Transfer").map(request => sellerCommand(request, "usdt_release_pending")))).forEach(requireOk);
   (await batch(active.map(request => request.paymentMethod === "Bank Transfer" ? evidence(request, "seller") : sellerCommand(request, "usdt_sent")))).forEach(requireOk);
   const completion = active.flatMap(request => Array.from({ length: 2 }, () => ({ operation: "status", input: { ...sellerCommand(request, "completed").input, completionMode: "seller", usdtSentConfirmed: true } })));
+  if (diagnosticsEnabled) await captureQueryMetrics("before-completion-batch");
   (await batch(completion)).forEach(requireOk);
+  if (diagnosticsEnabled) await captureQueryMetrics("after-completion-batch");
   snapshot = requireOk(await workers[0].call("snapshot"));
   assert.equal(snapshot.commissionRecords.length, 45);
   assert.equal(new Set(snapshot.commissionRecords.map(record => record.purchaseRequestId)).size, 45);
