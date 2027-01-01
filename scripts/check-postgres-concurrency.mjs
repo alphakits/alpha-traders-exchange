@@ -7,9 +7,14 @@ import { build } from "esbuild";
 import pg from "pg";
 import { requireAuditDatabaseUrl } from "./integration/audit-database-url.mjs";
 
-const output = path.resolve("test-results/postgres-concurrency");
+import { checkAuditBindings, inspectInterruptedClaims, readAuditClaims, verifyAuditDeliveries } from "./integration/audit-push-devices.mjs";
+
+const withDevices = process.argv.includes("--with-push-devices");
+const sends = [];
+let rejectedPush = false;
+const output = path.resolve(withDevices ? "test-results/postgres-concurrency-75-devices" : "test-results/postgres-concurrency");
 await mkdir(output, { recursive: true });
-const workerFile = path.resolve("tmp/postgres-audit/worker.cjs");
+const workerFile = path.resolve(withDevices ? "tmp/postgres-audit/worker-75.cjs" : "tmp/postgres-audit/worker.cjs");
 await build({ entryPoints: ["scripts/integration/exchange-worker.ts"], outfile: workerFile, bundle: true,
   platform: "node", format: "cjs", packages: "external", tsconfig: "tsconfig.json", sourcemap: true,
   // Some financial readers import the runtime beside their source file. Resolve them
@@ -24,6 +29,7 @@ await build({ entryPoints: ["scripts/integration/exchange-worker.ts"], outfile: 
 if (process.argv.includes("--build-only")) { console.log("Isolated PostgreSQL harness bundled; no database tests executed."); process.exit(0); }
 
 const connectionString = requireAuditDatabaseUrl(process.env.ALPHA_AUDIT_DATABASE_URL ?? "").toString();
+if (withDevices) await writeFile(path.join(output, "started.json"), JSON.stringify({ at: new Date().toISOString() }), { flag: "wx" });
 const pool = new pg.Pool({ connectionString, max: 2, application_name: "alpha-audit-controller" });
 let sequence = 0;
 const timings = [];
@@ -39,6 +45,7 @@ let peakActiveConnections = 0;
 function startWorker(index) {
   const child = fork(workerFile, [], { env: { PATH: process.env.PATH, NODE_ENV: "production",
     ALPHA_AUDIT_DATABASE_URL: connectionString, ALPHA_AUDIT_WORKER_ID: String(index),
+    ...(withDevices ? { ALPHA_AUDIT_PUSH_SIMULATOR: "1" } : {}),
     ALPHA_AUDIT_WAIT_DIAGNOSTICS: diagnosticsEnabled ? "1" : "0",
     DATABASE_URL: connectionString, NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:59999",
     NEXT_PUBLIC_SUPABASE_ANON_KEY: "isolated-ci-placeholder", SUPABASE_SERVICE_ROLE_KEY: "isolated-ci-placeholder-no-provider-access",
@@ -46,6 +53,8 @@ function startWorker(index) {
     NEXT_PUBLIC_SITE_URL: "http://127.0.0.1:3000" }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
   const pending = new Map();
   child.on("message", message => {
+    if (withDevices && message.auditPush) { sends.push(message.auditPush); return; }
+    if (withDevices && message.auditRejected) { rejectedPush = true; return; }
     const task = pending.get(message.id);
     if (!task) return;
     clearTimeout(task.timeout); pending.delete(message.id);
@@ -122,6 +131,10 @@ function evidence(request, side) { return { operation: "evidence", input: { purc
   actorRole: side === "buyer" ? "buyer" : "approved_seller", side, fileName: "synthetic-receipt.png", mimeType: "image/png", sizeBytes: Buffer.from(png, "base64").length, contentBase64: png } }; }
 let monitor;
 try {
+  if (withDevices) {
+    const { rows } = await pool.query("select exists(select 1 from pg_namespace where nspname='alpha_exchange') as occupied");
+    assert.equal(rows[0].occupied, false, "A fresh disposable audit database is required");
+  }
   // Initialize schema before starting the remaining independent processes.
   workers.push(startWorker(0)); const runtime = requireOk(await workers[0].call("ready"));
   if (diagnosticsEnabled) {
@@ -340,6 +353,13 @@ try {
   }
   assert.equal(requireOk(await workers[0].call("snapshot")).passwordResetTokens.length, 0);
   passed("Password reset issuance preserves other accounts and each token is single-use across processes", { accounts: 2, attemptsPerToken: 4 });
+
+  if (withDevices) {
+    const users = fixture.users.filter(user => user.id !== "audit-owner").map(user => user.id);
+    assert.equal(requireOk(await workers[0].call("register-audit-devices", users)), 75);
+    const verified = await checkAuditBindings(pool, users);
+    passed("Active session-bound synthetic devices before the first trade", { verified });
+  }
 
   const first = fixture.purchaseRequests[0];
   const terms = { requestId: first.id, actorUserId: first.sellerId, action: "propose_amount", value: "200", expectedUpdatedAt: first.updatedAt };
@@ -634,7 +654,9 @@ try {
   const retainedSession = { token: "synthetic-trust-session", userId: recoveryRequest.sellerId,
     createdAt: now, expiresAt: new Date(Date.now() + 3600_000).toISOString() };
   requireOk(await workers[0].call("seed", snapshot));
+  const disabledAt = Date.now();
   requireOk(await workers[0].call("auth-session", retainedSession));
+  const replacedAt = Date.now();
   const sessionBeforeRecovery = await pool.query("select payload from alpha_exchange.sessions where token_hash=$1", [retainedSession.token]);
   assert.deepEqual(sessionBeforeRecovery.rows[0]?.payload, retainedSession, "Session must exist before testing preservation");
   const pendingTrustIds = snapshot.purchaseRequests.filter(row => row.trustReconciliation?.requestedAt && !row.trustReconciliation?.reconciledAt).map(row => row.id);
@@ -812,6 +834,27 @@ try {
 
 
   passed("Observed simultaneous database activity across independent processes", { peakActiveConnections });
+  if (withDevices) {
+    // Use the real bounded recovery sweep after the controlled worker exits.
+    // Never modify a claim or rerun a measured action. Wait out the natural
+    // reclaim window only after all of the original interruptions have happened.
+    const interrupted = await inspectInterruptedClaims(pool, sends);
+    let drained = false;
+    for (let batch = 0; batch < 100; batch++) {
+      const result = requireOk(await workers[0].call("sweep-audit-devices"));
+      assert.equal(result.failed, 0);
+      if (!result.processed) { drained = true; break; }
+    }
+    assert(drained, "Push recovery did not drain");
+    const rows = await readAuditClaims(pool);
+    assert(!rejectedPush, "Unexpected transport call during isolated audit");
+    const summary = verifyAuditDeliveries(sends, rows, timings, interrupted, {
+      [retainedSession.userId]: { at: replacedAt, reason: "missing_session" },
+      [changedAccount.id]: { at: disabledAt, reason: "disabled" },
+    });
+    await writeFile(path.join(output, "simulated-push.json"), JSON.stringify(summary, null, 2));
+    passed("Simulated deliveries reconcile after interruption without replaying revoked bindings", summary);
+  }
   await captureQueryMetrics("final");
   await writeFile(path.join(output, "query-timings.json"), JSON.stringify({ scope: "Incremental query aggregates captured before each controlled process stop; no SQL text or bound values", phases: queryMetrics }, null, 2));
   await writeFile(path.join(output, "runtime.json"), JSON.stringify(runtime, null, 2));

@@ -8,13 +8,29 @@ import { confirmAdultEligibility } from "@/lib/alpha-exchange-store";
 import { updateUserPreferredLocale } from "@/lib/alpha-exchange-store";
 import { recordCommissionShortfall, materializeCommissionShortfalls } from "@/lib/commission-shortfall-ledger";
 
+import { registerMobilePushSubscription, runMobilePushDeliverySweep } from "@/lib/mobile-push";
+import { registerAuditDevices, simulateAuditPush } from "./audit-push-devices.mjs";
+
+const simulateDevices = process.env.ALPHA_AUDIT_PUSH_SIMULATOR === "1";
 // External delivery is deliberately outside this database test. The child
 // environment contains no provider credentials, and outbound HTTP fails closed.
-globalThis.fetch = async () => { throw new Error("External HTTP is disabled in the isolated database audit"); };
+globalThis.fetch = async (url, init) => {
+  if (simulateDevices) {
+    try { return simulateAuditPush(url, init, (auditPush: unknown) => process.send?.({ auditPush })); }
+    catch {
+      process.send?.({ auditRejected: true });
+    }
+  }
+  throw new Error("External HTTP is disabled in the isolated database audit");
+};
 
 type Command = { id: number; operation: string; input: unknown };
 async function execute(operation: string, input: unknown) {
   const repository = await getAlphaExchangeRepository();
+  if (simulateDevices && operation === "register-audit-devices") {
+    return registerAuditDevices(input, repository, registerMobilePushSubscription);
+  }
+  if (simulateDevices && operation === "sweep-audit-devices") return runMobilePushDeliverySweep();
   if (operation === "ready") {
     await repository.healthCheck();
     const version = await getRuntimePostgresPool().query("select version() as version");
