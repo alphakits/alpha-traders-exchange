@@ -1,6 +1,9 @@
 import { markOwnerDashboardOverviewReadModel, ownerDashboardOverviewPurchaseRequests, requireOwnerDashboardOverviewUser, OwnerDashboardOverviewAccessError, type OwnerDashboardOverviewReadModel } from "@/lib/owner-dashboard-overview-read-model";
 import { commissionIsResolved } from "./commission-owner-resolution";
-import { assertWritableExchangeSnapshot, markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot } from "@/lib/owner-pending-listings-read-model";
+import {
+  assertWritableExchangeSnapshot, markMaintenanceProbeReadModel, markMarketplaceListingsReadModel,
+  markOwnerPendingListingsReadModel, type OwnerPendingListingsReadModel, type WritableExchangeSnapshot,
+} from "@/lib/owner-pending-listings-read-model";
 import { prepareCompletedTradeCorrection, completedTradeCorrectionAuditId, type CompletedTradeCorrectionInput } from "@/lib/completed-trade-correction";
 import { CorrectionAccessError, CorrectionConflictError, StaleCompletedCorrectionSnapshotError } from "@/lib/completed-trade-correction-errors";
 import { hasRole, normalizeRolesForUser } from "@/lib/roles";
@@ -740,15 +743,17 @@ const OWNER_PENDING_LISTINGS_TABLES = [
 // Keep financial facts, reviews, timeline and historic seller-proposal messages.
 // Only rows with image fields expand their message array. This also preserves
 // malformed legacy entries for the ordinary store normalizer to handle.
-const OWNER_PENDING_LISTINGS_REQUEST_SQL = `select coalesce(json_agg(
-  case when jsonb_typeof(payload->'messages') = 'array'
+const LISTING_REQUEST_WITHOUT_IMAGES_SQL = `case when jsonb_typeof(payload->'messages') = 'array'
     and jsonb_path_exists(payload->'messages', '$[*] ? (exists(@.imageUrl) || exists(@.imageMimeType) || exists(@.imageName))')
   then (payload - 'messages') || jsonb_build_object('messages', coalesce((
     select jsonb_agg(case when jsonb_typeof(message) = 'object'
       then message - 'imageUrl' - 'imageMimeType' - 'imageName' else message end order by message_index)
     from jsonb_array_elements(payload->'messages') with ordinality as items(message, message_index)
   ), '[]'::jsonb))
-  else payload end order by sort_index asc), '[]'::json) as purchase_requests
+  else payload end`;
+
+const OWNER_PENDING_LISTINGS_REQUEST_SQL = `select coalesce(json_agg(
+  ${LISTING_REQUEST_WITHOUT_IMAGES_SQL} order by sort_index asc), '[]'::json) as purchase_requests
   from alpha_exchange.purchase_requests`;
 
 function pendingListingsMemoryReadModel(source: AlphaExchangeDb): OwnerPendingListingsReadModel {
@@ -3245,13 +3250,13 @@ export class AlphaExchangeRepository {
    * Load the public marketplace in one canonical statement without aggregating
    * unrelated buyers, inactive sellers, sessions, notifications, or evidence.
    *
-   * Candidate sellers come from active listings. Their complete listing and
-   * trade history is retained so trust and reliability ordering stays
-   * identical to a full snapshot, while the optional viewer row preserves
+   * Retain active sellers' full listing and trade histories for reputation
+   * ordering, omitting only chat image fields before transfer. This detached
+   * view cannot be saved. The optional viewer row preserves
    * bidirectional account-block visibility rules.
    */
   async loadMarketplaceListingSnapshotForViewer(viewerUserId?: string): Promise<{
-    snapshot: SnapshotWithVersion;
+    snapshot: SnapshotWithVersion & { readonly __marketplaceListingsReadOnly: true };
     unpaidCommissionSellerIds: string[];
   }> {
     await this.ensureReady();
@@ -3266,19 +3271,20 @@ export class AlphaExchangeRepository {
       );
       const relevantUserIds = new Set(candidateSellerIds);
       if (viewerId) relevantUserIds.add(viewerId);
+      const requests = source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)
+        || (request.buyerId === viewerId && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status)));
       return {
-        snapshot: withFallbackIdentityDirectory(attachVersion({
+        snapshot: markMarketplaceListingsReadModel(withFallbackIdentityDirectory(attachVersion({
           ...emptySnapshotCollections(),
           users: cloneSnapshot(source.users.filter((user) => relevantUserIds.has(user.id))),
           sellerApplications: cloneSnapshot(source.sellerApplications.filter((application) => relevantUserIds.has(application.userId))),
           marketplaceListings: cloneSnapshot(source.marketplaceListings.filter((listing) => candidateSellerIds.has(listing.sellerId))),
-          purchaseRequests: cloneSnapshot(withLegacySellerReviews(source.purchaseRequests.filter(request => candidateSellerIds.has(request.sellerId)
-            || (request.buyerId === viewerId && ["pending", "accepted", "payment_sent", "funds_received", "usdt_release_pending", "usdt_sent"].includes(request.status))), source.sellerReviews)),
+          purchaseRequests: cloneSnapshot(ownerDashboardOverviewPurchaseRequests(withLegacySellerReviews(requests, source.sellerReviews))),
           commissionRecords: cloneSnapshot(source.commissionRecords.filter((record) => candidateSellerIds.has(record.sellerId))),
           auditLogs: cloneSnapshot(source.auditLogs.filter((entry) => candidateSellerIds.has(entry.targetUserId ?? ""))),
           trustSnapshots: cloneSnapshot(source.trustSnapshots.filter((snapshot) => candidateSellerIds.has(snapshot.sellerId))),
           marketplaceEnforcementRecords: cloneSnapshot((source.marketplaceEnforcementRecords ?? []).filter((record) => candidateSellerIds.has(record.sellerId))),
-        }, getVersion(source)), source),
+        }, getVersion(source)), source)),
         unpaidCommissionSellerIds: Array.from(new Set(
           source.commissionRecords
             .filter((record) => candidateSellerIds.has(record.sellerId) && !commissionIsResolved(record))
@@ -3314,7 +3320,7 @@ export class AlphaExchangeRepository {
            where listing.seller_id in (select seller_id from candidate_seller_ids)
          ), '[]'::jsonb) as listings,
          coalesce((
-           select jsonb_agg(request.payload order by request.sort_index asc)
+           select jsonb_agg(${LISTING_REQUEST_WITHOUT_IMAGES_SQL} order by request.sort_index asc)
            from alpha_exchange.purchase_requests request
            where request.seller_id in (select seller_id from candidate_seller_ids)
               or (request.buyer_id = $1 and request.status in ('pending','accepted','payment_sent','funds_received','usdt_release_pending','usdt_sent'))
@@ -3362,10 +3368,10 @@ export class AlphaExchangeRepository {
       "marketplace_enforcement_records",
     ] as const satisfies readonly SnapshotTableName[];
     return {
-      snapshot: attachVersion(
+      snapshot: markMarketplaceListingsReadModel(attachVersion(
         snapshotFromAggregatedRow(row, tableNames),
         Number(row?.version ?? "0"),
-      ),
+      )),
       unpaidCommissionSellerIds: Array.isArray(row?.unpaid_commission_seller_ids)
         ? row.unpaid_commission_seller_ids.filter((sellerId): sellerId is string => typeof sellerId === "string")
         : [],
@@ -4436,6 +4442,46 @@ export class AlphaExchangeRepository {
       return fallback;
     }
 
+  }
+
+  /** Detached, read-only inputs for the idle maintenance path. Preserve the
+   * canonical request order because it determines the representative lock.
+   * Keep dates as JSON values for the same legacy handling as a full read. */
+  async loadMaintenanceProbe() {
+    await this.ensureReady();
+    const pool = this.pool;
+    if (this.usesMemoryFallback || !pool) return null;
+    const result = await queryReadWithRetry<AggregatedSnapshotRow>(pool, `
+      select
+        (select version::text from alpha_exchange.runtime_meta where singleton = true) as version,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'sellerId', payload->'sellerId', 'status', payload->'status',
+          'activeTradeRequestId', payload->'activeTradeRequestId', 'lockedAt', payload->'lockedAt',
+          'createdAt', payload->'createdAt', 'expiresAt', payload->'expiresAt'
+        ) order by sort_index) from alpha_exchange.listings), '[]'::json) as listings,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'listingId', payload->'listingId', 'sellerId', payload->'sellerId',
+          'updatedAt', payload->'updatedAt', 'status', payload->'status', 'usdtDemandId', payload->'usdtDemandId',
+          'usdtReleaseDeadlineAt', payload->'usdtReleaseDeadlineAt', 'usdtSentAt', payload->'usdtSentAt',
+          'completedAt', payload->'completedAt', 'closedAt', payload->'closedAt',
+          'timedOutAt', payload->'timedOutAt', 'timeoutReason', payload->'timeoutReason'
+        ) order by sort_index) from alpha_exchange.purchase_requests
+          where coalesce(payload->>'status','') not in ('completed','locked','review_open','declined','cancelled')
+        ), '[]'::json) as purchase_requests,
+        coalesce((select json_agg(jsonb_build_object(
+          'id', payload->'id', 'paymentStatus', payload->'paymentStatus',
+          'createdAt', payload->'createdAt', 'dueAt', payload->'dueAt', 'overdueNotifiedAt', payload->'overdueNotifiedAt'
+        ) order by sort_index) from alpha_exchange.commissions
+          where coalesce(payload->>'paymentStatus','') not in ('paid','waived')
+        ), '[]'::json) as commissions`, undefined, "maintenance_probe");
+    const row = result.rows[0];
+    const tables = ["listings", "purchase_requests", "commissions"] as const;
+    if (!row || row.version == null || !/^\d+$/.test(row.version) || !Number.isSafeInteger(Number(row.version))) return null;
+    for (const table of tables) {
+      const rows = row[table];
+      if (!Array.isArray(rows) || rows.some(item => !item || typeof item.id !== "string" || !item.id)) return null;
+    }
+    return markMaintenanceProbeReadModel(snapshotFromAggregatedRow(row, tables));
   }
 
   /** Fresh, detached input for an idle reminder check. Unknown states stay in

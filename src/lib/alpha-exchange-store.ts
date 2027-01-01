@@ -3841,9 +3841,34 @@ async function readDb(options?: { bypassCache?: boolean; skipMaintenance?: boole
   return structuredClone(normalized);
 }
 
+async function maintenanceMayBeDue() {
+  try {
+    const repository = await getAlphaExchangeRepository();
+    const probe = await repository.loadMaintenanceProbe?.();
+    if (!probe || !Array.isArray(probe.purchaseRequests) || !Array.isArray(probe.commissionRecords)
+      || !Array.isArray(probe.marketplaceListings)) return true;
+    // normalizeDb handles legacy dates, availability aliases and display numbers
+    // just as readDb does. Never pass the detached result to a mutation.
+    const db = normalizeDb(probe);
+    const now = Date.now();
+    if (db.purchaseRequests.some(request => isReleaseOverdue(request, now))
+      || db.commissionRecords.some(record => needsCommissionOverdueNotification(record, now))) return true;
+    return db.marketplaceListings.some(listing => {
+      // Synchronization only adjusts the representative pointer on this copy.
+      const copy = { ...listing };
+      return refreshListingLock(db, copy) || hasStaleListingLock(db, copy)
+        || (listingShouldExpire(copy, now) && !listingExpirationDeferredByTrade(copy));
+    });
+  } catch {
+    // An uncertain probe must fall through to the authoritative read.
+    return true;
+  }
+}
+
 export async function runAlphaExchangeMaintenance() {
-  const db = await readDb({ bypassCache: true });
-  const { changed } = await maintainMarketplaceSnapshot(db);
+  const changed = await maintenanceMayBeDue()
+    ? (await maintainMarketplaceSnapshot(await readDb({ bypassCache: true }))).changed
+    : false;
   const trust = await reconcilePendingTradeTrust();
   return { changed: changed || trust.reconciled > 0 };
 }
@@ -6099,6 +6124,22 @@ async function maintainMarketplaceSnapshot(initial: AlphaExchangeDb) {
   return { snapshot, changed: claimed || changed || numberingChanged };
 }
 
+function refreshListingLock(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  if (listing.status !== "active" && listing.status !== "paused" && !isListingLocked(listing.status)) return false;
+  const { status, activeTradeRequestId, lockedAt } = listing;
+  synchronizeListingTradeLock(db, listing);
+  return listing.status !== status || listing.activeTradeRequestId !== activeTradeRequestId || listing.lockedAt !== lockedAt;
+}
+
+function hasStaleListingLock(db: AlphaExchangeDb, listing: MarketplaceListing) {
+  if (!isListingLocked(listing.status) && !listing.activeTradeRequestId) return false;
+  const linkedRequest = listing.activeTradeRequestId
+    ? db.purchaseRequests.find(request => request.id === listing.activeTradeRequestId)
+    : undefined;
+  return !linkedRequest || linkedRequest.listingId !== listing.id || linkedRequest.sellerId !== listing.sellerId
+    || !isDemandReservedTrade(linkedRequest);
+}
+
 async function applyMarketplaceReliabilityRules(db: AlphaExchangeDb) {
   let changed = await applyCommissionOverdueRules(db);
   const nowMs = Date.now();
@@ -6110,33 +6151,23 @@ async function applyMarketplaceReliabilityRules(db: AlphaExchangeDb) {
     // A listing's single pointer is only a representative of its active
     // requests. Recover it from all matching trades before considering expiry
     // or reopening: the former representative may have already finished.
-    if (listing.status === "active" || listing.status === "paused" || isListingLocked(listing.status)) {
-      const previousStatus = listing.status;
-      const previousActiveTradeRequestId = listing.activeTradeRequestId;
-      const previousLockedAt = listing.lockedAt;
-      synchronizeListingTradeLock(db, listing);
-      if (listing.status !== previousStatus || listing.activeTradeRequestId !== previousActiveTradeRequestId
-        || listing.lockedAt !== previousLockedAt) {
-        changed = true;
-        listing.updatedAt = nowIso();
-        await appendAuditLog(db, {
-          action: "listing_matched",
-          actorUserId: SYSTEM_ACTOR_USER_ID,
-          targetUserId: listing.sellerId,
-          listingId: listing.id,
-          details: `Recovered active trade linkage on listing ${listing.id}.`,
-          oldValue: { status: previousStatus, activeTradeRequestId: previousActiveTradeRequestId },
-          newValue: { status: listing.status, activeTradeRequestId: listing.activeTradeRequestId },
-          reason: "Preserve all active trades before stale-lock recovery or listing expiration.",
-        });
-      }
+    const beforeLockStatus = listing.status;
+    const beforeLockRequest = listing.activeTradeRequestId;
+    if (refreshListingLock(db, listing)) {
+      changed = true;
+      listing.updatedAt = nowIso();
+      await appendAuditLog(db, {
+        action: "listing_matched",
+        actorUserId: SYSTEM_ACTOR_USER_ID,
+        targetUserId: listing.sellerId,
+        listingId: listing.id,
+        details: `Recovered active trade linkage on listing ${listing.id}.`,
+        oldValue: { status: beforeLockStatus, activeTradeRequestId: beforeLockRequest },
+        newValue: { status: listing.status, activeTradeRequestId: listing.activeTradeRequestId },
+        reason: "Preserve all active trades before stale-lock recovery or listing expiration.",
+      });
     }
-    if (!isListingLocked(listing.status) && !listing.activeTradeRequestId) continue;
-    const linkedRequest = listing.activeTradeRequestId
-      ? db.purchaseRequests.find((request) => request.id === listing.activeTradeRequestId)
-      : undefined;
-    if (linkedRequest && linkedRequest.listingId === listing.id && linkedRequest.sellerId === listing.sellerId
-      && isDemandReservedTrade(linkedRequest)) continue;
+    if (!hasStaleListingLock(db, listing)) continue;
 
     changed = true;
     const now = nowIso();
