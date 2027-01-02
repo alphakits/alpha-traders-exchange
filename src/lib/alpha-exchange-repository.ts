@@ -1446,6 +1446,7 @@ function getTable(name: string) {
 }
 
 type AggregatedSnapshotRow = {
+  purchase_requests_wire?: unknown;
   version?: string | null;
   identity_directory?: SnapshotIdentity[];
 } & Partial<Record<SnapshotTableName, unknown>>;
@@ -1481,12 +1482,47 @@ function withFallbackIdentityDirectory<T extends AlphaExchangeDb>(snapshot: T, s
  * a second binary document for the whole collection; pg parses either result
  * into the same objects. Explicit ordering and empty arrays stay unchanged.
  */
+// Keep only serialized copies from the last read. A concurrent read may replace
+// the cache, so each query retains its own immutable lookup until it finishes.
+function decodePurchaseWire(row: AggregatedSnapshotRow, previous: ReadonlyMap<string, string>) {
+  const wire = row.purchase_requests_wire;
+  if (!Array.isArray(wire)) throw new Error("Missing purchase snapshot");
+  const next = new Map<string, string>();
+  let bytes = 0;
+  row.purchase_requests = wire.map((entry: unknown) => {
+    if (!Array.isArray(entry) || (entry.length !== 1 && entry.length !== 2)
+        || typeof entry[0] !== "string" || !/^[a-f0-9]{64}$/.test(entry[0])) {
+      throw new Error("Invalid purchase snapshot entry");
+    }
+    const key = entry[0];
+    const json = entry.length === 1 ? previous.get(key) : JSON.stringify(entry[1]);
+    if (json === undefined) throw new Error("Unresolved purchase snapshot reference");
+    if (next.size < 2048 && bytes + json.length * 2 <= 32 * 1024 * 1024) {
+      next.set(key, json);
+      bytes += json.length * 2;
+    }
+    return entry.length === 1 ? JSON.parse(json) : entry[1];
+  });
+  delete row.purchase_requests_wire;
+  return next;
+}
+
 function buildAggregatedSnapshotSql(
   tableNames: readonly SnapshotTableName[],
   tableLimits: Partial<Record<SnapshotTableName, number>> = {},
+  usePurchaseWire = false,
 ) {
   const selectedNames = Array.from(new Set(tableNames));
   const payloadColumns = selectedNames.map((tableName) => {
+    if (usePurchaseWire && tableName === "purchase_requests" && !tableLimits[tableName]) {
+      return `coalesce((select json_agg(
+          case when digest = any($1::text[]) then json_build_array(digest)
+               else json_build_array(digest, payload) end order by sort_index asc)
+        from (
+          select sort_index, payload, encode(sha256(convert_to(payload::text, 'UTF8')), 'hex') as digest
+          from alpha_exchange.purchase_requests
+        ) as requests), '[]'::json) as purchase_requests_wire`;
+    }
     const requestedLimit = tableLimits[tableName];
     const limit = typeof requestedLimit === "number" && Number.isSafeInteger(requestedLimit) && requestedLimit > 0
       ? requestedLimit
@@ -2433,6 +2469,7 @@ async function queryReadWithRetry<T extends QueryResultRow>(
 }
 
 export class AlphaExchangeRepository {
+  private purchaseCache: ReadonlyMap<string, string> = new Map();
   private readonly pool: Pool | null;
   private usesMemoryFallback: boolean;
   private initPromise: Promise<void> | null = null;
@@ -2943,13 +2980,17 @@ export class AlphaExchangeRepository {
 
     const selectedNames = Array.from(new Set(tableNames));
     try {
+      const previous = selectedNames.includes("purchase_requests") ? this.purchaseCache : undefined;
       const result = await queryReadWithRetry<AggregatedSnapshotRow>(
         pool,
-        buildAggregatedSnapshotSql(selectedNames),
-        undefined,
+        buildAggregatedSnapshotSql(selectedNames, {}, !!previous),
+        previous ? [Array.from(previous.keys())] : undefined,
         `selected_snapshot_${selectedNames.length}`,
       );
       const row = result.rows[0];
+      if (previous && row && "purchase_requests_wire" in row) {
+        this.purchaseCache = decodePurchaseWire(row, previous);
+      }
       return attachVersion(
         snapshotFromAggregatedRow(row, selectedNames),
         Number(row?.version ?? "0"),
@@ -3931,7 +3972,13 @@ export class AlphaExchangeRepository {
       return snapshot;
     }
     try {
-      const result = await pool.query<AggregatedSnapshotRow>(buildAggregatedSnapshotSql(SNAPSHOT_TABLE_NAMES));
+      const previous = this.purchaseCache;
+      const result = await pool.query<AggregatedSnapshotRow>(
+        buildAggregatedSnapshotSql(SNAPSHOT_TABLE_NAMES, {}, true), [Array.from(previous.keys())],
+      );
+      if (result.rows[0] && "purchase_requests_wire" in result.rows[0]) {
+        this.purchaseCache = decodePurchaseWire(result.rows[0], previous);
+      }
       perf?.step(`aggregate_query(${SNAPSHOT_TABLE_NAMES.length})`);
       const row = result.rows[0];
       const snapshot = snapshotFromAggregatedRow(row, SNAPSHOT_TABLE_NAMES);
