@@ -29,5 +29,16 @@ it("preserves ordered financial payloads, nested values and empty collections th
     expect(snapshot.commissionRecords).toEqual([commission]);
     expect(snapshot.notifications).toEqual([]);
     expect(snapshot.__runtimeVersion).toBe(73);
+
+    // Caller mutations must never affect subsequent reads of unchanged rows.
+    snapshot.purchaseRequests.length = 0;
+    const warm = await repository.loadSelectedSnapshot(["purchase_requests"]);
+    expect(warm.purchaseRequests).toEqual([first, second]);
+    const changed = { ...second, messages: [{ message: "updated" }] };
+    await database.query("update alpha_exchange.purchase_requests set payload=$1::jsonb, sort_index=1 where sort_index=9", [JSON.stringify(changed)]);
+    const mixed = await repository.loadSelectedSnapshot(["purchase_requests"]);
+    expect(mixed.purchaseRequests).toEqual([changed, first]);
+    await database.exec("delete from alpha_exchange.purchase_requests");
+    expect((await repository.loadSelectedSnapshot(["purchase_requests"])).purchaseRequests).toEqual([]);
   } finally { await database.close(); }
 }, 30_000);
